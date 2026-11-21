@@ -1,0 +1,215 @@
+package artwork.thenali.models.roof_transverse_beam
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// [TEN074-01] Complete published notched-section, span and native prototype recipes; no project backend engine.
+class RoofTransverseBeam : ArtistBlenderComponent<RoofTransverseBeamSchema>(RoofTransverseBeamSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-roof-transverse-beam", "1.0.0")
+    val in_timber = input(
+        "timber",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-roof-timber-material", "1.0.0", "timber_material"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_gilt = input(
+        "gilt",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_paint_fascia = input(
+        "paint_fascia",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-roof-painted-timber-material", "1.0.0", "paint_fascia"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val out_transverse_beam = output(
+        "transverse_beam",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.roof.model.transverse_beam")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val collectionOutputs = mapOf("transverse_beam" to out_transverse_beam)
+    val componentInputs = mapOf("timber" to in_timber, "gilt" to in_gilt, "paint_fascia" to in_paint_fascia)
+    val in_source_0 = input(
+        "approved-source-0",
+        SourceFileAsset.contract,
+        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/08dabc29c4ccbeda-approved_transverse.png")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_source_1 = input(
+        "approved-source-1",
+        SourceFileAsset.contract,
+        defaultBinding = ExistingResource(
+            ResourceRef("component-inputs/tenali-court-roof-red-painting-texture/approved_ceiling.png")
+        ),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_source_2 = input(
+        "approved-source-2",
+        SourceFileAsset.contract,
+        defaultBinding = ExistingResource(
+            ResourceRef("component-inputs/tenali-court-roof-timber-grain-texture/approved_longitudinal.png")
+        ),
+        cardinality = Cardinality.exactly(1L)
+    )
+    private val parameterSnapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    // [OWN-TEN074-01] Exact original object-only identity, role and region properties; no added version or data tags.
+    private fun objectProperties(name: String, region: String) = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId) + constant("." + name)),
+        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-roof-transverse-beam")),
+        property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+        property("aurora_role", NativeMetadataType.Text, constant(name)),
+        property("aurora_material_region", NativeMetadataType.Text, constant(region)))
+    private fun objectRole(name: String, region: String) = role(from(schema.entityId) + constant("." + name),
+        nativeName = constant(name), dataName = constant(name), properties = objectProperties(name, region))
+
+    override fun buildChoice() = artistBuild {
+        files.backupVersions(0L)
+        // [TEN074-02] Original typed controls; [TEN074-03] source SHA then every exact named-material import.
+        val source = when (measurements.value(schema.sourcePath)) {
+            "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_transverse.png" -> input(in_source_0)
+            "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_ceiling.png" -> input(in_source_1)
+            "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_longitudinal.png" -> input(in_source_2)
+            else -> error("Image source is not an admitted component input: " + measurements.value(schema.sourcePath))
+        }
+        requireSource(source, SourceExpectations(SpecList.of(SourceCheck.MetadataEquals(ArtifactSourceKey.ContentSha256, measurements.value(schema.sourceSha256)))))
+        val materials = measurements.rows(schema.materialBindings).associate { row ->
+            val producer = row.binding(schema.materialBindingsItemSource)
+            val load = NamedMaterialLoadSpec.bind(inputId = row.binding(schema.materialBindingsItemId),
+                nativeName = row.binding(schema.materialBindingsItemSourceOutput),
+                producerComponent = memberBinding(producer, schema.materialBindingsItemSourceComponent),
+                producerVersion = memberBinding(producer, schema.materialBindingsItemSourceVersion),
+                entity = constant("tenali.roof.material.") + row.binding(schema.materialBindingsItemSourceOutput),
+                entityProperty = NativePropertyKey("aurora_entity_id"), method = NamedAppendProducerVersionEntityV1)
+            row.values[schema.materialBindingsItemId] to assets.namedMaterial(measurements.settings(load))
+        }
+        val root = assemblies.collection(role(from(schema.entityId), nativeName = constant("transverse_beam"), properties = roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)),
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-roof-transverse-beam")),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")), parameterSnapshot)))
+        // [TEN074-04] Signed scalar (-z,-x,y) precedes native storage; original integer-basis Euler precedes link.
+        // [TEN074-05] Original shorter zip, ordered cuts, clamped unique breaks and strict-X/half-open-Z predicate.
+        val lap = joinery.halfLaps(measurements.settings(schema.halfLap))
+        val profiles = measurements.rows(schema.geometryProfile)
+        val fillet = from(schema.geometryFilletRadiusM)
+        // [MESH-TEN074-01] Exact native topology/storage/UV stages use the published section/box recipes.
+        // [TEN074-06] [TEN074-07] Three section branches and exact connected topology are SDK-owned; choices stay visible.
+        for ((ordinal, profile) in profiles.withIndex()) {
+            val index = ordinal.toLong()
+            val originalWidth = profile.binding(schema.geometryProfileItemSectionWidthM)
+            val width = when (index) {
+                2L -> originalWidth - constant(2.0) * profile.binding(schema.geometryProfileItemRecessM)
+                3L -> originalWidth - constant(2.0) * (from(schema.geometryFloralFasciaBeadDiameterM) - from(schema.beadEmbedM))
+                else -> originalWidth
+            }
+            val region = when (index) { 0L, 3L, 4L -> "timber"; 1L, 2L -> "paint_fascia"; else -> "gilt" }
+            val uv = when (index) { 1L -> schema.redUV; 2L -> schema.fasciaUV; 4L -> schema.undersideUV; else -> BeamUVSpec.Zero.bind() }
+            val section = forms.notchedSection(measurements.settings(schema.section(lap, profile, width, uv)))
+            for (part in section.parts) {
+                val connected = part.key == NotchedSectionPartKey.ConnectedNotch
+                val name = when (val key = part.key) {
+                    NotchedSectionPartKey.Continuous -> "profile_${index}_continuous"
+                    NotchedSectionPartKey.ConnectedNotch -> "profile_${index}_connected_notched"
+                    is NotchedSectionPartKey.FreeSpan -> "profile_${index}_free_span_${key.index}"
+                }
+                val geometry = if (index == 4L && !connected)
+                    part.geometry.withMaterials(materials.getValue(region), materials.getValue(measurements.value(schema.undersideBindingMaterialInput)))
+                else part.geometry.withMaterial(materials.getValue(region))
+                val objectPart = create(geometry, objectRole(name, region), parent = root)
+                if (connected || measurements.value(fillet) != Length.metres(0.0)) {
+                    details.bevel(objectPart, measurements.settings(schema.edgeFinish(fillet, connected)))
+                    details.weightedNormals(objectPart, measurements.settings(schema.profileNormals(connected)))
+                }
+            }
+        }
+        // [TEN074-08] Original side/height/span order and original span indices; real rail boxes, not strokes.
+        val edgeHeights = measurements.value(schema.fasciaEdgeZM)
+        val edgeRadius = from(schema.fasciaEdgeRadiusM)
+        for (side in listOf(-1, 1)) for (heightIndex in 0L until edgeHeights.count) {
+            val z = from(element(schema.fasciaEdgeZM, heightIndex))
+            val spans = layout.notchSpans(measurements.settings(NotchSpanSpec.bind(joinery = lap, z = z, mode = NotchSpanMode.ContinuousAtOrAboveCutTop)))
+            val y = constant(side.toDouble()) * (from(schema.geometryBodyWidthM) / constant(2.0) - from(schema.fasciaEdgeEmbedM))
+            for (span in spans) {
+                val name = "fascia_edge_${side}_${heightIndex}_${span.index}"
+                val box = solids.axisStoredBox(measurements.settings(schema.box(constant(span.start), constant(span.end),
+                    y-edgeRadius, y+edgeRadius, z-edgeRadius, z+edgeRadius)))
+                val rail = create(box.withMaterial(materials.getValue("gilt")), objectRole(name, "gilt"), parent = root)
+                val radius = edgeRadius / constant(2.0)
+                if (measurements.value(radius) != Length.metres(0.0)) {
+                    details.bevel(rail, measurements.settings(schema.edgeFinish(radius, false)))
+                    details.weightedNormals(rail, measurements.settings(schema.profileNormals(false)))
+                }
+            }
+        }
+        val railHeight = from(schema.geometryFloralFasciaGoldMouldingRailHeightM)
+        val railDepth = from(schema.geometryFloralFasciaGoldMouldingRailNormalDepthM)
+        val beadProfile = profiles.elementAt(3)
+        val rawBeadWidth = beadProfile.binding(schema.geometryProfileItemSectionWidthM)
+        val beadLow = beadProfile.binding(element(schema.geometryProfileItemZRangeM, 0L))
+        val beadHigh = beadProfile.binding(element(schema.geometryProfileItemZRangeM, 1L))
+        val thirdDepth = railDepth / constant(3.0)
+        // Original min keeps its first operand on equal or unordered values.
+        val railRadius = if (measurements.value(thirdDepth) < measurements.value(fillet)) thirdDepth else fillet
+        for (side in listOf(-1, 1)) for ((railIndex, z) in listOf(beadHigh-railHeight/constant(2.0), beadLow+railHeight/constant(2.0)).withIndex()) {
+            val spans = layout.notchSpans(measurements.settings(NotchSpanSpec.bind(joinery = lap, z = z, mode = NotchSpanMode.Partitioned)))
+            val y = constant(side.toDouble()) * (rawBeadWidth/constant(2.0)-railDepth/constant(2.0))
+            for (span in spans) {
+                val name = "bead_edge_rail_${side}_${railIndex}_${span.index}"
+                val box = solids.axisStoredBox(measurements.settings(schema.box(constant(span.start), constant(span.end),
+                    y-railDepth/constant(2.0), y+railDepth/constant(2.0), z-railHeight/constant(2.0), z+railHeight/constant(2.0))))
+                val rail = create(box.withMaterial(materials.getValue("gilt")), objectRole(name, "gilt"), parent = root)
+                if (measurements.value(railRadius) != Length.metres(0.0)) {
+                    details.bevel(rail, measurements.settings(schema.edgeFinish(railRadius, false)))
+                    details.weightedNormals(rail, measurements.settings(schema.profileNormals(false)))
+                }
+            }
+        }
+        // [TEN074-09] Actual native mesh, material then compound stored-axis scale/smooth; remove ONLY temporary object.
+        val beadGeometry = solids.metricUVSphere(measurements.settings(schema.bead)).withMaterial(materials.getValue("gilt"))
+        val bead = assets.meshPrototype(beadGeometry, measurements.settings(schema.beadPrototype))
+        // Prototype exists and its object is already removed BEFORE original pitch division, including zero occurrences.
+        val stations = layout.centredPitch(measurements.settings(schema.beadPitch))
+        val beadRadius = from(schema.geometryFloralFasciaBeadDiameterM) / constant(2.0)
+        for (side in listOf(-1, 1)) for (station in stations) {
+            val z = measurements.value(schema.beadRowZM)
+            if (lap.isRemoved(station.position, z)) continue
+            val name = "bead_${side}_${station.index}"
+            // Y uses ORIGINAL UNADJUSTED profile[3] width. Beads retain default orientation, independent of beam storage.
+            val pose = measurements.settings(PlacementSpec.TranslationOnly.bind(translation = point3Binding(constant(station.position),
+                constant(side.toDouble()) * (rawBeadWidth/constant(2.0)-beadRadius), from(schema.beadRowZM))))
+            val occurrence = placement.place(bead, pose, InstanceId(name))
+            val beadRole = role(from(schema.entityId) + constant("." + name), nativeName = constant("Measured moulding bead"), properties = objectProperties(name, "gilt"))
+            create(occurrence, beadRole, parent = root)
+        }
+        // [TEN074-10] Explicit available PURE cut value, late DEFAULT JSON, original literal bounds convention.
+        assemblies.applyProperties(root, roleProperties(
+            property("aurora_contact_notches_json", NativeMetadataType.recipeJson(HalfLapValues.cuts, ConfigurationFormat.JSON), constant(lap.cuts)),
+            property("aurora_bounds_convention", NativeMetadataType.Text, constant("60m local-X span, measured section in Y; half-lap receiving cuts remove lower half only. Joint leaf blocks belong to intersecting saved longitudinal children."))))
+        output(out_transverse_beam, assemblies.finishCollection(root))
+    }
+    // [TEN074-99] Original first owner/truthy Collection parameter snapshot into the SAME selected source file.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
+            MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            parameterSnapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

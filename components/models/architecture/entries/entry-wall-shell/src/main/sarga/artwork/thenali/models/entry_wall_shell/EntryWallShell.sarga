@@ -1,0 +1,110 @@
+package artwork.thenali.models.entry_wall_shell
+
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+import artwork.thenali.architecture.*
+
+// Tentative typed artist example;original identities,ports and all source measurements retained.
+class EntryWallShell : ArtistBlenderComponent<EntryWallShellSchema>(EntryWallShellSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-entry-wall-shell", "1.0.0")
+    val in_wall_stone = input(
+        "wall_stone",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-stone-material", "1.0.0", "wall_stone"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val out_front_shell = output(
+        "front_shell",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.entries.model.front_shell")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val variant_front_shell = outputVariant(out_front_shell, "front")
+    val out_rear_shell = output(
+        "rear_shell",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.entries.model.rear_shell")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val variant_rear_shell = outputVariant(out_rear_shell, "rear")
+    val collectionOutputs = mapOf("front_shell" to out_front_shell, "rear_shell" to out_rear_shell)
+    val componentInputs = mapOf("wall_stone" to in_wall_stone)
+    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
+    override fun buildChoice()=artistBuild {
+        files.backupVersions(0L)
+        val stone=assets.materialByEntity(measurements.settings(schema.artistStone))
+        // [TEN013-03] All original material observations complete before either variant root.
+        val length=measurements.value(schema.lengthM);val defaultCentres=measurements.value(schema.pilasterCentresUM)
+        require(defaultCentres.size==measurements.value(schema.bayCount)+1L)
+        fun yz(field:SchemaField<SpecList<SpecList<Length>>>)=measurements.value(field).map { Point2(it[0L],it[1L]) }
+        for(v in schema.artistVariants) {
+            val eid=v.entity;val root=assemblies.collection(role(eid,nativeName=constant(v.output),properties=roleProperties(
+                property("aurora_entity_id",NativeMetadataType.Text,constant(eid)),property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-entry-wall-shell")),
+                property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0")),parameters,property("variant",NativeMetadataType.Text,constant(v.name)))))
+            val artist=MasonryArtist(this,schema.artistMasonry,root,eid,"tenali-court-entry-wall-shell",stone,prefixNativeNames=true,
+                edgeSegments=measurements.value(schema.arrisSegments),edgeAngle=measurements.value(schema.arrisAngleDeg))
+            val height=measurements.value(v.height);val centres=measurements.value(v.centres)
+            val dc=measurements.value(v.doorCentre);val dz=measurements.value(v.doorBottom);val size=measurements.value(v.doorSize)
+            val windows=measurements.rows(v.windows)
+            val openings=windows.map { row -> val c=row.values[v.windowCentre];val size=row.values[v.windowSize]
+                require(abs(c[1L])<measurements.value(schema.geometryWeldToleranceM))
+                MasonryOpening(row.values[v.windowId],c[0L]-size[0L]/2,c[0L]+size[0L]/2,c[2L]-size[1L]/2,c[2L]+size[1L]/2) }+
+                SpecList.of(MasonryOpening(v.name+"_door",dc-size[0L]/2,dc+size[0L]/2,dz,dz+size[1L]))
+            // [TEN013-09] Original count,bounds,strict top and non-overlap conditions.
+            require(openings.size==measurements.value(v.windowCount)+1L)
+            for(o in openings)require(Length.Zero<=o.left&&o.left<o.right&&o.right<=length&&Length.Zero<=o.bottom&&o.bottom<o.top&&o.top<height)
+            for(i in openings.indices)for(j in i+1L until openings.size) { val a=openings[i];val b=openings[j]
+                require(min(a.right,b.right)<=max(a.left,b.left)||min(a.top,b.top)<=max(a.bottom,b.bottom)) }
+            artist.body(height,openings)
+            // [TEN013-06/10] Opening/portal reservations and pilaster cuts precede sequential split remainders.
+            suspend fun moulding(name:String,points:SpecList<Point2>,pilasterWidth:Length?=null) {
+                val low=points.minOf { it.y };val high=points.maxOf { it.y }
+                var cuts=openings.filter { it.bottom<high&&it.top>low }.map { it.left to it.right }
+                if(name=="plinth") { val w=measurements.value(v.plinthClearance);cuts+=SpecList.of(dc-w/2 to dc+w/2) }
+                else if(low<measurements.value(v.clearanceTop)&&high>dz) { val w=measurements.value(v.mouldingClearance);cuts+=SpecList.of(dc-w/2 to dc+w/2) }
+                if(pilasterWidth!=null)cuts+=centres.map { max(Length.Zero,it-pilasterWidth/2) to min(length,it+pilasterWidth/2) }
+                for((i,span)in artist.intervals(length,cuts).withIndex())artist.profile(name+".segment_"+i.toString().padStart(2,'0'),
+                    span.first,span.second,points,measurements.value(schema.arrisSegments),measurements.value(schema.arrisAngleDeg))
+            }
+            val plinth=yz(schema.plinthYzProfileM);val cornice=yz(schema.corniceYzProfileM)
+            moulding("plinth",plinth+SpecList.of(Point2(Length.Zero,plinth.last().y),Point2.Origin),measurements.value(schema.pilasterWidthM))
+            moulding("cornice",cornice+SpecList.of(Point2(Length.Zero,cornice.first().y)),measurements.value(schema.pilasterWidthM))
+            // [TEN013-11] Independent base/cap width profiles and body/panel extrusions.
+            for((i,centre)in centres.withIndex())for((name,widthField,profileField,widthProfile)in schema.artistPilasters) {
+                val width=measurements.value(widthField);val name="pilaster_"+i.toString().padStart(2,'0')+"."+name
+                if(widthProfile!=null)artist.flared(name,centre,yz(profileField),yz(widthProfile))
+                else artist.profile(name,max(Length.Zero,centre-width/2),min(length,centre+width/2),yz(profileField),
+                    measurements.value(schema.arrisSegments),measurements.value(schema.arrisAngleDeg))
+            }
+            for(tier in measurements.rows(v.tiers))moulding("tier_"+tier.values[v.tierId],tier.values[v.tierProfile].map { Point2(it[0L],it[1L]) })
+            // [TEN013-12] The original door jamb foot reservation and casing widths remain separate.
+            val bottom=dz+measurements.value(v.footReservation);val fw=measurements.value(v.casingWidth);val projection=measurements.value(schema.civilDoorCasingProjectionM)
+            val jamb=SpecList.of(Point2(Length.Zero,bottom),Point2(-projection,bottom),Point2(-projection,dz+size[1L]+fw),Point2(Length.Zero,dz+size[1L]+fw))
+            artist.profile("door_civil_jamb_left",dc-size[0L]/2-fw,dc-size[0L]/2,jamb)
+            artist.profile("door_civil_jamb_right",dc+size[0L]/2,dc+size[0L]/2+fw,jamb)
+            artist.profile("door_civil_lintel",dc-size[0L]/2,dc+size[0L]/2,SpecList.of(Point2(Length.Zero,dz+size[1L]),
+                Point2(-projection,dz+size[1L]),Point2(-projection,dz+size[1L]+fw),Point2(Length.Zero,dz+size[1L]+fw)))
+            requireObjects(root,OwnedObjectCheck.IdentityTransforms)
+            output(collectionOutputs.getValue(v.output),assemblies.finishCollection(root))
+        }
+    }
+    override fun captureChoice()=unsupportedCapture(CaptureReason.UnobservableConstructionControls)
+}

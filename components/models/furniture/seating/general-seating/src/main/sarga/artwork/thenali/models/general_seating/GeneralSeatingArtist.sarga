@@ -1,0 +1,818 @@
+package artwork.thenali.models.general_seating
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.furniture.*
+// Complete gallery/chair composition;metric forms are generic SDK primitives,never an asset by id.
+class GeneralSeatingArtist(val art:BlenderArtwork,val v:BoundSourceView,val root:ArtworkCollection,
+    val materials:Map<String,MaterialInput>,val componentId:String) {
+    private val g=art.forms.metric(MetricFormDefaults(root,componentId,"1.0.0",v.text("entity_namespace"),materials,
+        uv=NativeDominantPlaneMetres,normals=RecalculateExterior,edgeFinish=MeasuredLiveBevelThenWeightedNormals))
+    suspend fun compose() {
+        val r = v.record("resolution");
+        val stone = v.record("stone_construction");
+        val chair = v.record("chair_geometry");
+        val ic = v.record("internal_chair")
+        val rake = tan(ic.radians("back_rake_deg"))
+        // [TEN037-05] Closed-positive-solid cleanup preserves exact source thresholds.
+        suspend fun solid(obj:ArtworkObject):ArtworkObject {
+    art.topology.cleanClosedPositive(obj,ClosedPositiveSpec(mergeDistance=Length.metres(1e-7),degenerateDistance=Length.metres(1e-7),
+        recalculateNormals=true,minimumVolume=1e-12,attributes=PreserveOrFail));return obj
+}
+        suspend fun bake(obj:ArtworkObject):ArtworkObject {
+    art.topology.realizeMesh(obj);art.details.applyModifiersInOrder(obj,PreserveOrFail);return solid(obj)
+}
+        suspend fun box(
+            role: String,
+            centre: MetreVector3,
+            size: MetreVector3,
+            region: String = "dark_rosewood",
+            radius: Double? = null
+        ) = g.box(
+            role,
+            centre,
+            size,
+            region,
+            radius ?: chair.metres("wood_edge_bevel_m"),
+            r.count("bevel_segments")
+        )
+        fun planeY(z: Double) = chair.metres("back_plane_base_y_m") - rake * (z - chair.metres("back_plane_base_z_m"))
+        suspend fun backPart(
+            role: String,
+            outline: LargeSequence<MetreVector2>,
+            depth: Double,
+            lift: Double,
+            region: String,
+            radius: Double
+        ): ArtworkObject {
+            val obj = g.prism(
+                role,
+                outline,
+                depth,
+                MetreVector3.binary32(0.0, 0.0, 0.0),
+                MetreVector3.binary32(1.0, 0.0, 0.0),
+                MetreVector3.binary32(0.0, 0.0, 1.0),
+                region,
+                radius,
+                r.count("bevel_segments")
+            )
+            art.topology.mapMetreVertices(obj) { vertex ->vertex.position.withY(vertex.position.y + planeY(vertex.position.z) + lift)
+};
+            return obj
+        }
+        // [TEN037-06] Preserve actual wood-member grain frames without object scale changes.
+        data class WoodFrame(val axis: MetreVector3, val origin: MetreVector3)
+        val woodFrames = linkedMapOf<String, WoodFrame>()
+        fun wood(
+            obj: ArtworkObject,
+            axis: MetreVector3 = MetreVector3.binary32(0.0, 0.0, 1.0),
+            origin: MetreVector3 = MetreVector3(0.0, 0.0, 0.0)
+        ): ArtworkObject {
+            woodFrames[obj.name] = WoodFrame(axis, origin);
+            return obj
+        }
+        suspend fun memberFrame(obj: ArtworkObject, frame: WoodFrame) {
+            val z = frame.axis.normalized();
+            val helper = if (abs(z.y)<0.9) MetreVector3.binary32(0.0, 1.0, 0.0) else MetreVector3.binary32(1.0, 0.0, 0.0)
+            val x = helper.cross(z).normalized();
+            val y = z.cross(x).normalized();
+            val matrix = MetricMatrix4.fromColumns(x, y, z, frame.origin)
+            art.placements.reframeMetricGeometry(obj,matrix,ReframeSpec.InverseDataThenWorldFrame)
+            art.assemblies.properties.string(obj, "physical_wood_long_grain_local_axis", "Z");
+            art.assemblies.properties.vector(obj, "actual_member_long_axis_xyz", z)
+        }
+        // [TEN037-07] Join exact cutter topology, perform self-aware Boolean subtraction,
+        // explicitly clear stale custom normals and require real removed stone volume.
+        suspend fun joinedCut(subject:ArtworkObject,cutters:List<ArtworkObject>,role:String) {
+    if(cutters.isEmpty())return
+    for(cutter in cutters)bake(cutter)
+    val cutter=art.assemblies.combineOwned(cutters,CombineOwnedSpec("construction.$role",applyWorldFrames=true,removeOrphanData=true))
+    bake(subject);val before=art.observations.signedMetreVolume(subject)
+    art.details.boolean(subject,BooleanSpec.ObjectOperand(cutter,BooleanOperation.DIFFERENCE,
+        BooleanSolver.fromSource(stone.text("boolean_solver")),useSelf=true,label="Actual recessed stone joints and diamond carving",removeOperand=true))
+    solid(subject);art.topology.clearCustomNormalsIfPresent(subject)
+    val removed=before-art.observations.signedMetreVolume(subject)
+    require(removed>stone.scalar("minimum_removed_volume_m3"))
+    art.assemblies.properties.number(subject,"actual_removed_stone_volume_m3",removed)
+}
+        // [TEN037-08] Two stepped masonry banks, exact tread tile solids and real joints.
+        val gap = stone.metres("tile_joint_gap_m");
+        val thickness = stone.metres("tread_thickness_m");
+        val embed = stone.metres("tread_bottom_embed_m");
+        val recess = stone.metres("riser_face_recess_from_nosing_m")
+        val tiers = v.count("tiers_count");
+        val depth = v.metres("tier_depth_m");
+        val tile = v.record("stone_profiles").lengths("visible_tile_size_xy_m");
+        val tileX = tile[0L].inUnit(LengthUnit.METRE);
+        val tileY = tile[1L].inUnit(LengthUnit.METRE)
+        val treadRecords = mutableListOf<ArtworkObject>();
+        val tierTops = v.metreScalars("tier_top_z_m");
+        val totalHeight = v.lengths("stone_body_width_depth_height_m")[2L].inUnit(LengthUnit.METRE)
+        fun steppedOutline(count: Long, run: Double, rise: Double): MutableList<MetreVector2> {
+            val points = mutableListOf(MetreVector2(recess, 0.0), MetreVector2(recess, rise - thickness))
+            for (index in 0L until count) {
+                val end = (index + 1L) * run;
+                points.add(MetreVector2(end, (index + 1L) * rise - thickness));
+                if (index<count - 1L) {
+                    points.add(MetreVector2(end + recess, (index + 1L) * rise - thickness));
+                    points.add(MetreVector2(end + recess, (index + 2L) * rise - thickness))
+                }
+            }
+            points.add(MetreVector2(count * run, 0.0));
+            return points
+        }
+        fun rounded(value: Double) = art.numerics.roundBinary64ToEven(value)
+        val banks = stone.metrePairs("bank_x_ranges_m")
+        for (bank in 0L until banks.size) {
+            val left = banks[bank].x;
+            val right = banks[bank].y;
+            val massLeft = if (bank == 0L) left + stone.metres("mass_outer_side_recess_m") else left
+            val massRight = if (bank == 1L) right - stone.metres("mass_outer_side_recess_m") else right;
+            val rear = tiers * depth - stone.metres("mass_rear_recess_m")
+            val outline = steppedOutline(tiers, depth, v.metres("tier_rise_m"));
+            outline[outline.lastIndex] = MetreVector2(rear, 0.0);
+            outline[outline.lastIndex - 1] = MetreVector2(rear, outline[outline.lastIndex - 1].y)
+            val body = g.prism(
+                "stone.bank.$bank.mass",
+                LargeSequence.inline(outline),
+                massRight - massLeft,
+                MetreVector3.binary32((massLeft + massRight) / 2.0, 0.0, 0.0),
+                MetreVector3.binary32(0.0, 1.0, 0.0),
+                MetreVector3.binary32(0.0, 0.0, 1.0),
+                "pale_stone",
+                0.0,
+                r.count("bevel_segments")
+            )
+            art.assemblies.properties.integer(body, "actual_stepped_tier_count", tiers)
+            box(
+                "stone.bank.$bank.base.foot_mould",
+                MetreVector3(
+                    (left + right) / 2.0,
+                    tiers * depth / 2.0,
+                    stone.metres("base_foot_moulding_height_m") / 2.0
+                ),
+                MetreVector3(right - left, tiers * depth, stone.metres("base_foot_moulding_height_m")),
+                "pale_stone",
+                stone.metres("base_foot_moulding_bevel_m")
+            )
+            for (tier in 0L until tierTops.size)
+                for (col in 0L until rounded((right - left) / tileX))
+                    for (sub in 0L until rounded(depth / tileY)) {
+                val x0 = left + col * tileX;
+                val x1 = x0 + tileX;
+                val y0 = tier * depth + sub * tileY;
+                val y1 = y0 + tileY;
+                val z = tierTops[tier]
+                val obj = box(
+                    "stone.bank.$bank.tread.$tier.$col.$sub",
+                    MetreVector3((x0 + x1) / 2.0, (y0 + y1) / 2.0, z - (thickness + embed) / 2.0),
+                    MetreVector3(tileX - gap, tileY - gap, thickness + embed),
+                    "pale_stone",
+                    v.record("stone_profiles").metres("tier_edge_bevel_m")
+                )
+                art.assemblies.properties.number(obj, "actual_tier_top_z_m", z);
+                treadRecords.add(obj)
+                    }
+            val cuts = mutableListOf<ArtworkObject>();
+            val joint = stone.metres("surface_joint_depth_m");
+            val jointWidth = v.record("stone_profiles").metres("joint_width_m")
+            for ((x, sign) in listOf(massLeft to - 1, massRight to 1)) {
+                for (index in 1L until rounded(tiers * depth / tileX)) {
+                    val y = index * tileX;
+                    val top = tierTops[min(tiers - 1L, (y / depth).toLong())] - thickness
+                    cuts.add(
+                        box(
+                            "construction.side_joint.$bank.$sign.$index",
+                            MetreVector3(x - sign * joint / 2.0, y, top / 2.0),
+                            MetreVector3(2.0 * joint, jointWidth, top + 0.001),
+                            "pale_stone",
+                            0.0
+                        )
+                    )
+                }
+                for (index in 1L until rounded(totalHeight / tileY)) {
+                    val z = index * tileY;
+                    val start = max(
+                        recess,
+                        (ceil((z + thickness) / v.metres("tier_rise_m")) - 1.0) * depth + recess
+                    )
+                    cuts.add(
+                        box(
+                            "construction.side_bed.$bank.$sign.$index",
+                            MetreVector3(x - sign * joint / 2.0, (start + tiers * depth) / 2.0, z),
+                            MetreVector3(2.0 * joint, tiers * depth - start + 0.001, jointWidth),
+                            "pale_stone",
+                            0.0
+                        )
+                    )
+                }
+            }
+            for (col in 1L until rounded((right - left) / tileX))
+                cuts.add(
+                    box(
+                        "construction.rear_joint.$bank.$col",
+                        MetreVector3(left + col * tileX, rear - joint / 2.0, totalHeight / 2.0),
+                        MetreVector3(jointWidth, 2.0 * joint, totalHeight + 0.001),
+                        "pale_stone",
+                        0.0
+                    )
+                )
+            for (row in 1L until rounded(totalHeight / tileY))
+                cuts.add(
+                    box(
+                        "construction.rear_bed.$bank.$row",
+                        MetreVector3((massLeft + massRight) / 2.0, rear - joint / 2.0, row * tileY),
+                        MetreVector3(massRight - massLeft + 0.001, 2.0 * joint, jointWidth),
+                        "pale_stone",
+                        0.0
+                    )
+                )
+            joinedCut(body, cuts, "bank.$bank.joints")
+            // [TEN037-09] All front/outer/rear nested diamonds are actual closed subtractive grooves.
+            for (side in listOf("front", "outer", "rear")) {
+                val bandDepth = stone.metres("base_band_depth_m");
+                val height = v.record("stone_profiles").metres("base_band_height_m");
+                val bottom = stone.metres("base_band_bottom_z_m")
+                val outer = if (bank == 0L) left else right;
+                val sign = if (bank == 0L) - 1 else 1
+                var origin: MetreVector3;
+                var size: MetreVector3;
+                val u: MetreVector3;
+                val outward: MetreVector3;
+                val length: Double;
+                var surface: MetreVector3
+                when (side) {
+                    "front" -> {
+                        origin = MetreVector3.binary32((left + right) / 2.0, bandDepth / 2.0, bottom + height /
+                            2.0);
+                        size = MetreVector3(right - left, bandDepth, height);
+                        u = MetreVector3.binary32(1.0, 0.0, 0.0);
+                        outward = MetreVector3.binary32(0.0, -1.0, 0.0);
+                        length = right - left;
+                        surface = MetreVector3.binary32((left + right) / 2.0, 0.0, stone.metres("diamond_centre_z_m"))
+                    }
+                    "rear" -> {
+                        origin = MetreVector3.binary32((left + right) / 2.0, tiers * depth - bandDepth / 2.0, bottom +
+                            height / 2.0);
+                        size = MetreVector3(right - left, bandDepth, height);
+                        u = MetreVector3.binary32(1.0, 0.0, 0.0);
+                        outward = MetreVector3.binary32(0.0, 1.0, 0.0);
+                        length = right - left;
+                        surface = MetreVector3.binary32((left + right) / 2.0, tiers * depth, stone.metres("diamond_centre_z_m"))
+                    } else -> {
+                        origin = MetreVector3.binary32(outer - sign * bandDepth / 2.0, tiers * depth / 2.0, bottom +
+                            height / 2.0);
+                        size = MetreVector3(bandDepth, tiers * depth, height);
+                        u = MetreVector3.binary32(0.0, 1.0, 0.0);
+                        outward = MetreVector3.binary32(sign.toDouble(), 0.0, 0.0);
+                        length = tiers * depth;
+                        surface = MetreVector3.binary32(outer, tiers * depth / 2.0, stone.metres("diamond_centre_z_m"))
+                    }
+                }
+                val topMouldZ = bottom + height;
+                val mouldY = if (side == "outer") size.y - 2.0 * bandDepth else size.y
+                box(
+                    "stone.bank.$bank.base.$side.top_mould",
+                    MetreVector3(origin.x, origin.y, topMouldZ),
+                    MetreVector3(size.x, mouldY, stone.metres("band_moulding_height_m")),
+                    "pale_stone",
+                    0.002
+                )
+                val panelRecess = stone.metres("base_panel_surface_recess_m");
+                origin -= (outward * panelRecess) / 2.0
+                size = MetreVector3(
+                    size.x - panelRecess * abs(outward.x),
+                    size.y - panelRecess * abs(outward.y),
+                    size.z - panelRecess * abs(outward.z)
+                );
+                surface -= outward * panelRecess
+                val band = box(
+                    "stone.bank.$bank.base.$side",
+                    MetreVector3(origin.x, origin.y, origin.z),
+                    size,
+                    "pale_stone",
+                    0.001
+                );
+                val diamondCuts = mutableListOf<ArtworkObject>();
+                val pitch = v.record("stone_profiles").metres("base_diamond_repeat_pitch_m");
+                val count = rounded(length / pitch)
+                for (index in 0L until count) {
+                    val c = surface + u * (-length / 2.0 + (index + 0.5) * pitch)
+                    for (
+                        (ring, key) in listOf("diamond_outer_width_height_m", "diamond_inner_width_height_m")
+                            .withIndex()
+                    ) {
+                        val wh = stone.lengths(key);
+                        val a = wh[0L].inUnit(LengthUnit.METRE) / 2.0;
+                        val b = wh[1L].inUnit(LengthUnit.METRE) / 2.0;
+                        val offset = stone.metres("diamond_stroke_radius_m") * sqrt(1.0 / a.pow(2) + 1.0 / b.pow(2));
+                        val outline=listOf(c+u*a,c+MetreVector3.binary32(0.0,0.0,b),c-u*a,c-MetreVector3.binary32(0.0,0.0,b))
+                        val diamond=art.solids.contourBand(MetricContourBandSpec(outline,centre=c,normal=outward,
+                            radialScales=listOf(1.0+offset,1.0-offset),depths=listOf(-v.record("stone_profiles").metres("base_diamond_carving_depth_m"),stone.metres("diamond_stroke_radius_m")),
+                            caps=ClosedBand,ordering=DepthThenScaleThenControl))
+                        diamondCuts.add(g.mesh("construction.diamond.$bank.$side.$index.$ring",diamond,"pale_stone"))
+                    }
+                }
+                joinedCut(band, diamondCuts, "bank.$bank.base.$side");
+                art.assemblies.properties.integer(band, "actual_diamond_pair_count", count)
+            }
+        }
+        // [TEN037-10] Real central stair mass and separately recessed-joint tread solids.
+        val stair = v.record("centre_stair");
+        val stairBody = g.prism(
+            "stone.stair.mass",
+            LargeSequence.inline(
+                steppedOutline(
+                    stair.count("risers_count"),
+                    stair.metres("tread_depth_m"),
+                    stair.metres("riser_height_m")
+                )
+            ),
+            stair.metres("width_m"),
+            MetreVector3.binary32(0.0, 0.0, 0.0),
+            MetreVector3.binary32(0.0, 1.0, 0.0),
+            MetreVector3.binary32(0.0, 0.0, 1.0),
+            "pale_stone",
+            0.0,
+            r.count("bevel_segments")
+        )
+        art.assemblies.properties.integer(stairBody, "actual_stair_riser_count", stair.count("risers_count"))
+        for (index in 0L until stair.count("risers_count")) {
+            val z = (index + 1L) * stair.metres("riser_height_m");
+            val count = rounded(stair.metres("width_m") / stair.metres("tread_recessed_joint_pitch_m"));
+            val pitch = stair.metres("width_m") / count
+            for (col in 0L until count) {
+                val obj = box(
+                    "stone.stair.tread.${index.toString().padStart(2,'0')}.$col",
+                    MetreVector3(
+                        -stair.metres("width_m") / 2.0 + (col + 0.5) * pitch,
+                        (index + 0.5) * stair.metres("tread_depth_m"),
+                        z - (thickness + embed) / 2.0
+                    ),
+                    MetreVector3(pitch - gap, stair.metres("tread_depth_m") - gap, thickness + embed),
+                    "pale_stone",
+                    stair.metres("nosing_bevel_m")
+                )
+                art.assemblies.properties.integer(obj, "actual_stair_step_index", index + 1L);
+                art.assemblies.properties.number(obj, "actual_stair_top_z_m", z);
+                treadRecords.add(obj)
+            }
+        }
+        // [TEN037-11] Bake one whole chair prototype with genuine wood-member axes.
+        val before = root.allObjects.toSet();
+        val footRoles = mutableListOf<String>();
+        val contactPairs = mutableListOf<Pair<String, String>>()
+        val feet = ic.metrePairs("feet_centres_xy_m")
+        for (index in 0L until feet.size) {
+            val x = feet[index].x;
+            val y = feet[index].y
+            val leg = wood(
+                solid(
+                    g.lathe(
+                        "chair.prototype.leg.$index",
+                        MetreVector3.binary32(x, y, 0.0),
+                        ic.metrePairs("leg_radius_z_profile_m"),
+                        "dark_rosewood",
+                        r.count("round_segments")
+                    )
+                ),
+                MetreVector3.binary32(0.0, 0.0, 1.0),
+                MetreVector3(x, y, 0.0)
+            )
+            art.assemblies.properties.boolean(leg, "internal_floor_contact", true);
+            footRoles.add(leg.name)
+            val corner = wood(
+                box(
+                    "chair.prototype.corner.$index",
+                    MetreVector3(x, y, chair.metres("corner_block_centre_z_m")),
+                    chair.metreVector64("corner_block_size_xyz_m")
+                )
+            );
+            contactPairs.add(corner.name to "chair.prototype.leg.$index")
+        }
+        val apron = chair.metreScalars("apron_z_range_m");
+        val frontRear = chair.metreScalars("front_rear_apron_y_m")
+        for (index in 0L until frontRear.size) {
+            val y = frontRear[index];
+            wood(
+                box(
+                    "chair.prototype.apron.$index",
+                    MetreVector3(0.0, y, (apron[0L] + apron[1L]) / 2.0),
+                    MetreVector3(
+                        chair.metres("apron_x_span_m"),
+                        chair.metres("apron_depth_m"),
+                        apron[1L] - apron[0L]
+                    )
+                ),
+                MetreVector3.binary32(1.0, 0.0, 0.0),
+                MetreVector3(0.0, y, (apron[0L] + apron[1L]) / 2.0)
+            )
+        }
+        val posts = chair.metreScalars("post_centres_x_m")
+        for (index in 0L until posts.size) {
+            val x = posts[index];
+            wood(
+                box(
+                    "chair.prototype.side_apron.$index",
+                    MetreVector3(x, 0.0, (apron[0L] + apron[1L]) / 2.0),
+                    MetreVector3(
+                        chair.metres("apron_depth_m"),
+                        abs(frontRear[1L] - frontRear[0L]),
+                        apron[1L] - apron[0L]
+                    )
+                ),
+                MetreVector3.binary32(0.0, 1.0, 0.0),
+                MetreVector3(x, 0.0, (apron[0L] + apron[1L]) / 2.0)
+            )
+        }
+        wood(
+            box(
+                "chair.prototype.seat_deck",
+                MetreVector3(0.0, 0.0, chair.metres("seat_deck_centre_z_m")),
+                chair.metreVector64("seat_deck_size_xyz_m")
+            ),
+            MetreVector3.binary32(1.0, 0.0, 0.0),
+            MetreVector3(0.0, 0.0, chair.metres("seat_deck_centre_z_m"))
+        )
+        val postHeights = chair.metreScalars("post_bottom_top_z_m")
+        for (index in 0L until posts.size) {
+            val x = posts[index];
+            val a = postHeights[0L];
+            val b = postHeights[1L]
+            val obj = box(
+                "chair.prototype.back_post.$index",
+                MetreVector3(x, 0.0, (a + b) / 2.0),
+                MetreVector3(chair.metres("post_width_m"), chair.metres("post_depth_m"), b - a)
+            )
+            art.topology.mapMetreVertices(obj) { vertex ->vertex.position.withY(vertex.position.y + planeY(vertex.position.z))
+}
+            wood(obj, MetreVector3.binary32(0.0, -rake, 1.0), MetreVector3(x, planeY(a), a));
+            val z = chair.metres("post_cap_centre_z_m");
+            val radius = chair.metres("post_cap_radius_m")
+            wood(
+                g.ellipsoid(
+                    "chair.prototype.post_cap.$index",
+                    MetreVector3.binary32(x, planeY(z), z),
+                    MetreVector3(radius, radius, radius),
+                    "dark_rosewood",
+                    r.count("small_segments"),
+                    r.count("small_rings")
+                ),
+                MetreVector3.binary32(0.0, -rake, 1.0),
+                MetreVector3(x, planeY(a), a)
+            )
+        }
+        val padding = chair.metreVector64("padding_width_height_depth_m");
+        val paddingZ = chair.metres("padding_centre_z_m");
+        val panel = chair.metreVector64("back_panel_width_height_depth_m");
+        val panelZ = chair.metres("back_panel_centre_z_m")
+        fun rectangle(width: Double, height: Double, z: Double) = LargeSequence.inline(
+            listOf(
+                MetreVector2(-width / 2.0, z - height / 2.0),
+                MetreVector2(width / 2.0, z - height / 2.0),
+                MetreVector2(width / 2.0, z + height / 2.0),
+                MetreVector2(-width / 2.0, z + height / 2.0)
+            )
+        )
+        wood(
+            backPart(
+                "chair.prototype.back_panel",
+                rectangle(panel.x, panel.y, panelZ),
+                panel.z,
+                0.0,
+                "dark_rosewood",
+                chair.metres("wood_edge_bevel_m")
+            ),
+            MetreVector3.binary32(1.0, 0.0, 0.0),
+            MetreVector3(0.0, planeY(panelZ), panelZ)
+        )
+        // [TEN037-12] Independent front/rear raked upholstery retains physical UV arc scale.
+        for (
+            (side, lift) in listOf(
+                "front" to chair.metres("padding_front_lift_m"),
+                "rear" to chair.metres("padding_rear_lift_m")
+            )
+        ) {
+            val obj = backPart(
+                "chair.prototype.back_padding.$side",
+                rectangle(padding.x, padding.y, paddingZ),
+                padding.z,
+                lift,
+                "crimson_cloth",
+                chair.metres("padding_bevel_m")
+            );
+            art.assemblies.properties.boolean(obj, "actual_metric_raked_back_uv", true)
+            art.uv.projectField(obj,MetricUVField { point -> MetreVector2(point.x,point.z*sqrt(1.0+rake*rake)) })
+        }
+        // [TEN037-13] Original cubic Bezier evaluation uses MetreVector2 Float32 stages;
+        // the final authored endpoint stays Binary64 until its original mesh conversion.
+        val crestEdge = mutableListOf<MetreVector2>();
+        val crestSections = chair.lengthCubes("crest_bezier_sections_xz_m")
+        for (sectionIndex in 0L until crestSections.size) {
+            val section = crestSections[sectionIndex]
+            fun control(i: Long) = MetreVector2.binary32(
+                section[i][0L].inUnit(LengthUnit.METRE),
+                section[i][1L].inUnit(LengthUnit.METRE)
+            )
+            val a = control(0L);
+            val b = control(1L);
+            val c = control(2L);
+            val d = control(3L)
+            for (index in 0L until r.count("profile_samples_per_interval")) {
+                val t = index.toDouble() / r.count("profile_samples_per_interval")
+                val p = a * (1.0 - t).pow(3) + b * (3.0 * (1.0 - t).pow(2) * t) + c * (3.0 * (1.0 - t) * t * t) +
+                d * t.pow(3);
+                crestEdge.add(MetreVector2(p.x, p.y))
+            }
+        }
+        val last = crestSections[crestSections.size - 1L];
+        val endpoint = last[last.size - 1L];
+        crestEdge.add(
+            MetreVector2(
+                endpoint[0L].inUnit(LengthUnit.METRE),
+                endpoint[1L].inUnit(LengthUnit.METRE)
+            )
+        )
+        val crestOutline = listOf(MetreVector2(crestEdge.first().x, chair.metres("crest_base_z_m"))) + crestEdge +
+        listOf(MetreVector2(crestEdge.last().x, chair.metres("crest_base_z_m")))
+        wood(
+            backPart(
+                "chair.prototype.crest",
+                LargeSequence.inline(crestOutline),
+                chair.metres("back_frame_depth_m"),
+                0.0,
+                "dark_rosewood",
+                chair.metres("crest_bevel_m")
+            ),
+            MetreVector3.binary32(1.0, 0.0, 0.0),
+            MetreVector3(0.0, planeY(chair.metres("crest_base_z_m")), chair.metres("crest_base_z_m"))
+        )
+        for (side in listOf(-1, 1)) {
+            val points = LargeSequence.inline(
+                crestEdge.map {
+                    p -> CurvePoint(
+                        MetreVector3.binary32(
+                            p.x,
+                            planeY(p.y) + side * (chair.metres("back_frame_depth_m") / 2.0 - 0.0005),
+                            p.y - 0.002
+                        )
+                    )
+                }
+            )
+            wood(
+                g.tube(
+                    "chair.prototype.crest_bead.$side",
+                    points,
+                    chair.metres("crest_bead_radius_m"),
+                    "dark_rosewood",
+                    false,
+                    r.count("curve_resolution"),
+                    false
+                ),
+                MetreVector3.binary32(1.0, 0.0, 0.0),
+                MetreVector3(0.0, planeY(chair.metres("crest_base_z_m")), chair.metres("crest_base_z_m"))
+            )
+        }
+        // [TEN037-14] Exact arm/support members and actually recessed domed brass fasteners.
+        val arms = chair.metreScalars("arm_centres_x_m");
+        val armY = chair.metreScalars("arm_y_range_m");
+        val armZ = chair.metreScalars("arm_bottom_top_z_m");
+        val supportZ = chair.metreScalars("front_support_z_range_m")
+        for (index in 0L until arms.size) {
+            val x = arms[index];
+            wood(
+                box(
+                    "chair.prototype.arm.$index",
+                    MetreVector3(x, (armY[0L] + armY[1L]) / 2.0, (armZ[0L] + armZ[1L]) / 2.0),
+                    MetreVector3(chair.metres("arm_width_m"), armY[1L] - armY[0L], armZ[1L] - armZ[0L]),
+                    radius = chair.metres("arm_bevel_m")
+                ),
+                MetreVector3.binary32(0.0, 1.0, 0.0),
+                MetreVector3(x, armY[0L], (armZ[0L] + armZ[1L]) / 2.0)
+            )
+            val y = chair.metres("front_support_centre_y_m");
+            val support = chair.metreScalars("front_support_width_depth_m")
+            wood(
+                box(
+                    "chair.prototype.front_support.$index",
+                    MetreVector3(posts[index], y, (supportZ[0L] + supportZ[1L]) / 2.0),
+                    MetreVector3(support[0L], support[1L], supportZ[1L] - supportZ[0L])
+                ),
+                MetreVector3.binary32(0.0, 0.0, 1.0),
+                MetreVector3(posts[index], y, supportZ[0L])
+            )
+            val frontFasteners = chair.metreScalars("front_fastener_z_m");
+            val fastenerRadius = ic.metres("brass_fastener_diameter_m") / 2.0
+            for (fast in 0L until frontFasteners.size)
+                g.ellipsoid(
+                    "chair.prototype.brass.front.$index.$fast",
+                    MetreVector3.binary32(posts[index], chair.metres("front_brass_y_m"), frontFasteners[fast]),
+                    MetreVector3(fastenerRadius, ic.metres("brass_fastener_relief_m"), fastenerRadius),
+                    "antique_brass",
+                    r.count("small_segments"),
+                    r.count("small_rings")
+                )
+            val sideFasteners = chair.metreScalars("side_fastener_z_m");
+            val sideX = chair.metreScalars("side_fastener_x_m_per_z");
+            val sideY = chair.metreScalars("side_fastener_y_m_per_z")
+            for (fast in 0L until sideFasteners.size)
+                g.ellipsoid(
+                    "chair.prototype.brass.side.$index.$fast",
+                    MetreVector3.binary32(
+                        (if (index == 0L) - 1 else 1) * sideX[fast],
+                        sideY[fast],
+                        sideFasteners[fast]
+                    ),
+                    MetreVector3(ic.metres("brass_fastener_relief_m"), fastenerRadius, fastenerRadius),
+                    "antique_brass",
+                    r.count("small_segments"),
+                    r.count("small_rings")
+                )
+        }
+        // [TEN037-15] Real cushion subdivision; crown only its upper half and restore metric UV.
+        val seatZ = chair.metreScalars("seat_base_top_z_m");
+        val seatSize = chair.metreScalars("seat_width_depth_m")
+        val cushion = box(
+            "chair.prototype.seat_cushion",
+            MetreVector3(0.0, 0.0, (seatZ[0L] + seatZ[1L]) / 2.0),
+            MetreVector3(seatSize[0L], seatSize[1L], seatZ[1L] - seatZ[0L]),
+            "crimson_cloth",
+            chair.metres("seat_corner_radius_m")
+        );
+        bake(cushion)
+        art.topology.subdivide(cushion,SubdivisionSpec.Edges(chair.count("cushion_subdivide_cuts"),gridFill=true,attributes=PreserveOrFail))
+        art.topology.mapMetrePositions(cushion) { p -> if(p.z>(seatZ[0L]+seatZ[1L])/2.0)
+            p.withZ(p.z+chair.metres("seat_crown_m")*max(0.0,1.0-(2.0*p.x/seatSize[0L]).pow(2))*max(0.0,1.0-(2.0*p.y/seatSize[1L]).pow(2))) else p }
+        art.topology.shading(cushion,Smooth);art.uv.project(cushion,UVSpec.NativeDominantPlaneMetres)
+        // [TEN037-16] Two-sided actual sculptural lotus carving and centre beads.
+        val petals = chair.records("lotus_petals");
+        val lotusCentre = chair.metreScalars("lotus_centre_x_z_m")
+        for (side in listOf(-1, 1)) {
+            for (index in 0L until petals.size) {
+                val petal = petals[index];
+                val start = MetreVector3.binary32(lotusCentre[0L], 0.0, lotusCentre[1L]);
+                val tip = petal.metreScalars("tip_x_z_m");
+                val axis = MetreVector3.binary32(tip[0L], 0.0, tip[1L]) - start
+                val obj = g.leaf(
+                    "chair.prototype.lotus.$side.$index",
+                    start,
+                    axis.normalized(),
+                    axis.length,
+                    petal.metres("width_m"),
+                    chair.metres("lotus_depth_m"),
+                    chair.metres("lotus_curl_m"),
+                    "dark_rosewood",
+                    r.count("leaf_length_samples"),
+                    r.count("leaf_width_samples")
+                )
+                art.topology.mapMetreVertices(obj) { vertex ->
+                    val p = vertex.position;
+                    p.withY(
+                            planeY(p.z) + side * (chair.metres("back_frame_depth_m") / 2.0 - chair.metres("lotus_root_embed_m")) -
+                            side * p.y
+                        )
+                
+}
+                solid(obj);
+                wood(
+                    obj,
+                    MetreVector3.binary32(1.0, 0.0, 0.0),
+                    MetreVector3(0.0, planeY(chair.metres("crest_base_z_m")), chair.metres("crest_base_z_m"))
+                );
+                art.assemblies.properties.boolean(obj, "actual_crest_lotus_petal", true)
+            }
+            val radius = chair.metres("lotus_centre_bead_radius_m");
+            wood(
+                g.ellipsoid(
+                    "chair.prototype.lotus.$side.bead",
+                    MetreVector3.binary32(
+                        lotusCentre[0L],
+                        planeY(lotusCentre[1L]) + side * chair.metres("back_frame_depth_m") / 2.0,
+                        lotusCentre[1L]
+                    ),
+                    MetreVector3(radius, radius / 2.0, radius),
+                    "dark_rosewood",
+                    r.count("small_segments"),
+                    r.count("small_rings")
+                ),
+                MetreVector3.binary32(1.0, 0.0, 0.0),
+                MetreVector3(0.0, planeY(chair.metres("crest_base_z_m")), chair.metres("crest_base_z_m"))
+            )
+        }
+        // [TEN037-17] Bake and triangulate actual upholstery with signed physical tangent UV;
+        // restore wood-local grain frames and bind whole-asset ownership.
+        val prototype = (root.allObjects.toSet() - before).sortedBy {
+            it.name
+        }
+        for (obj in prototype) {
+            bake(obj)
+            if (art.assemblies.properties.string(obj, "aurora_material_region") == "crimson_cloth") {
+                art.topology.triangulate(obj,TriangulationSpec.PreserveAttributes)
+                art.topology.clearCustomNormalsIfPresent(obj)
+                val policy=v.record("cloth_uv_policy")
+                art.uv.project(obj,UVSpec.SignedFaceTangents(primary=policy.vector("primary_axis_xyz"),alternate=policy.vector("alternate_axis_xyz"),
+                    alternateDotThreshold=policy.scalar("alternate_axis_dot_threshold"),positiveV=PositiveZThenY,zeroTolerance=1e-8))
+                art.topology.shading(obj,Smooth)
+                art.assemblies.properties.boolean(obj, "actual_metric_triangle_uv", true);
+                art.assemblies.properties.recordAsJson(obj, "actual_metric_uv_policy", policy, StructuredEncoding
+                    .PYTHON_JSON_SORTED_UTF8)
+            }
+            woodFrames[obj.name]?.let {
+                memberFrame(obj, it)
+            };
+            art.assemblies.properties.string(
+                obj,
+                "aurora_whole_asset_owner",
+                art.assemblies.properties.string(root, "aurora_entity_id")
+            )
+        }
+        // [TEN037-18] Rigidly instance every exact prototype part; data identity remains shared.
+        data class Prototype(val obj: ArtworkObject, val role: String, val frame: MetricMatrix4)
+        val originals = prototype.map {
+            Prototype(it, it.name.removePrefix("chair.prototype."), it.worldMatrix.copy())
+        }
+        val seats = v.records("seat_centres")
+        for (index in 0L until seats.size) {
+            val seat = seats[index];
+            val pose = MetricMatrix4.translation(seat.metreVector("centre_xyz_m")) * MetricMatrix4.rotationZ(Angle
+                .degrees(seat.angleDegrees("yaw_deg")))
+            for (record in originals) {
+                val obj = if (index == 0L) record.obj else art.assemblies.copy(record.obj, shareData = true)
+                    .also {
+                    art.assemblies.link(root, it)
+                }
+                g.own(
+                    obj,
+                    "chair." + seat.text("id") + "." + record.role,
+                    art.assemblies.properties.string(record.obj, "aurora_material_region")
+                );
+                art.placements.setMetricFrame(obj, pose * record.frame)
+                art.assemblies.properties.string(obj, "internal_chair_id", seat.text("id"));
+                art.assemblies.properties.lengths(
+                    obj,
+                    "internal_chair_centre_xyz_m",
+                    seat.lengths("centre_xyz_m"),
+                    LengthUnit.METRE
+                )
+                art.assemblies.properties.number(obj, "internal_chair_yaw_deg", seat.angleDegrees("yaw_deg"));
+                art.assemblies.properties.string(
+                    obj,
+                    "aurora_whole_asset_owner",
+                    art.assemblies.properties.string(root, "aurora_entity_id")
+                )
+            }
+        }
+        for (obj in root.allObjects.toList()) {
+            if (art.assemblies.properties.hasNonemptyString(obj, "internal_chair_id"))
+                continue;
+            bake(obj);
+            art.assemblies.properties.string(
+                obj,
+                "aurora_whole_asset_owner",
+                art.assemblies.properties.string(root, "aurora_entity_id")
+            )
+        }
+        // [TEN037-19] Exact whole-section counts, uniqueness and removal of construction roles.
+        require(
+            seats.size == v.count("total_seats") && seats.size == v.count("tiers_count") * v.count("seats_per_tier")
+        )
+        val ids = root.allObjects.map {
+            art.assemblies.properties.string(it, "aurora_entity_id")
+        };
+        require(ids.toSet().size == root.allObjects.size)
+        require(ids.none {
+            "construction." in it || "prototype." in it
+        })
+        art.assemblies.properties.integer(root, "actual_internal_chairs_count", seats.size);
+        art.assemblies.properties.integer(root, "actual_centre_stair_risers_count", stair.count("risers_count"));
+        art.assemblies.properties.integer(root, "actual_paver_count", treadRecords.size.toLong())
+        art.assemblies.properties.integer(root, "actual_internal_floor_contact_legs_count", footRoles.size * seats
+            .size);
+        art.assemblies.properties.recordAsJson(
+            root,
+            "placement_interface_json",
+            v.record("placement_interface"),
+            StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+        );
+        art.assemblies.properties.string(root, "whole_section_front_axis", "-Y")
+
+    }
+}

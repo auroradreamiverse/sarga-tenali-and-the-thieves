@@ -1,0 +1,61 @@
+package artwork.thenali.materials.gold_material
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+
+/** Exact source schema, owned material identity and parameter snapshot.
+ * One admitted source group, one new Object-coordinate occurrence.
+ * ColorType and PrincipledSpec own source sRGB and native socket defaults.
+ * The authored finish remains roughness + variation * saved modulation;
+ * the original schema rejects unmeasured tarnish. Height is metres already.
+ * The SDK owns graph creation, literal/link branches, packing and native registration.
+ */
+// [TEN098-01] Bind the complete separate schema and delegate file parsing to Sarga.
+class GoldMaterial : ArtistBlenderComponent<GoldMaterialSchema>(GoldMaterialSchema::class) {
+    override val identity = ComponentIdentity("tenali-gold-material", "1.0.0")
+    private val goldScratches = inputPort("gold_scratches", ArtworkTextureGroup.contract,
+        source = ComponentOutputRef("tenali-gold-scratch-texture", "1.0.0", "texture"),
+        cardinality = Cardinality.exactly(1L))
+    private val snapshot = snapshotProperty("aurora_parameters_json",
+        SchemaSelection("values"), ConfigurationFormat.JSON)
+    // [TEN098-02] Create one local material and preserve every ownership property and sorted parameter snapshot.
+    private val surfaceRole = role("material", nativeName = from(schema.name), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entity_id)), snapshot))
+    private val surfaceOutput = output("material", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.pillar.material.gold")), cardinality = Cardinality.exactly(1L))
+    private val heightSocket = TypedSocketKey(SocketName("height_m"), LengthType(LengthUnit.METRE), Output)
+    private val roughnessSocket = TypedSocketKey(SocketName("roughness_modulation"), ScalarType.binary64(), Output)
+
+    override fun buildChoice() = artistBuild {
+        // [TEN098-03] Require one exact versioned artifact, append all source groups, select one stable entity,
+        requireSources(measurements.settings(schema.sourceRequirements))
+        val textureCallFields = fields.savedGroup(measurements.settings(schema.textureCall(goldScratches, SpecList.of(heightSocket, roughnessSocket), OccurrenceId("gold_scratches"))))
+        val height = textureCallFields.output(heightSocket)
+        val variation = textureCallFields.output(roughnessSocket)
+        // [TEN098-06] [SURF-01] The owning recipe preserves these source construction steps and their exact declared controls.
+        val variedRoughness = fields.add(measurements.value(schema.roughness),
+            fields.multiply(variation, measurements.value(schema.roughness_variation)))
+        // [TEN098-04] [TEN098-05] The owning recipe preserves these source construction steps and their exact declared controls.
+        val finish = SurfaceFinishSpec(roughness = variedRoughness,
+            bump = BumpSpec(height, scalar(1.0), literal(Length.metres(1.0)), name = text("Metric height response")))
+        // [TEN098-07] The physical height scalar is already metres; Bump distance/strength stay one.
+        val gold = materialize(appearance.finish(
+            appearance.principled(measurements.settings(schema.surfaceRecipe), SurfaceDefaultsRef.NativeFresh), finish), surfaceRole,
+            MaterialDisplaySpec(diffuseColour = measurements.value(schema.base_color_srgb)))
+        output(surfaceOutput, gold)
+    }
+    // Original metadata is provenance; no edited-surface inverse is asserted.
+    // [TEN098-08] The Python capture scans owned metadata and fails when absent.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

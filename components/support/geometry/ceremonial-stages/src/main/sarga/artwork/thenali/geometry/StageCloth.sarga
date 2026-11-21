@@ -1,0 +1,236 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// [STAGE-28] Source hanging scallop and sinusoidal pleats retain the exact grid order.
+suspend fun StageGeometry.scallop(
+    role: String,
+    start: NativeVec3,
+    end: NativeVec3,
+    zM: Double,
+    dropM: Double,
+    folds: Double,
+    amplitudeM: Double,
+    material: String,
+    nu: Long,
+    nv: Long,
+    thicknessM: Double
+): NativeObject {
+    val along = end - start;
+    val normal = along.cross(NativeVec3.binary32(0.0, 0.0, 1.0)).normalized()
+    val vertices = context.buffers.vector3Builder();
+    val uv = context.buffers.vector2dBuilder()
+    for (j in 0L..nv) {
+        val v = j.toDouble() / nv
+        for (i in 0L..nu) {
+            val u = i.toDouble() / nu;
+            val s = sin(PI * u)
+            var p = (start + along * u).withZ(zM - dropM * s * v);
+            p += normal * (amplitudeM * sin(PI * v * folds) * s)
+            vertices.append(p);
+            uv.append(Vector2d(u * along.length, v * dropM))
+        }
+    }
+    return grid(role, vertices.freeze(), uv.freeze(), nu, nv, material, thicknessM)
+}
+
+// Ordinary immutable mathematical stations, not generated configuration containers.
+// Source interpolation is Binary64 before each explicit NativeVec3 Float32 boundary.
+private fun atVector(items: LargeSequence<ProfileStation<Double, Vector3d>>, t: Double): Vector3d {
+    for (i in 0L until items.size - 1L) {
+        val a = items[i];
+        val b = items[i + 1L];
+        if (t >= a.parameter && t <= b.parameter) {
+            val u = (t - a.parameter) / (b.parameter - a.parameter);
+            return a.value * (1.0 - u) + b.value * u
+        }
+    }
+    return items[items.size - 1L].value
+}
+private fun atScalar(items: LargeSequence<ProfileStation<Double, Double>>, t: Double): Double {
+    for (i in 0L until items.size - 1L) {
+        val a = items[i];
+        val b = items[i + 1L];
+        if (t >= a.parameter && t <= b.parameter) {
+            val u = (t - a.parameter) / (b.parameter - a.parameter);
+            return (1.0 - u) * a.value + u * b.value
+        }
+    }
+    return items[items.size - 1L].value
+}
+private fun ConfigurationRecord.stationScalars(path: String): LargeSequence<ProfileStation<Double, Double>> =
+    get(ownedScalarRowsField(FieldPath.parse(path))).mapOwned {
+    row -> require(row.size == 2L);
+    ProfileStation(row[0L], row[1L])
+}
+private fun ConfigurationRecord.radiusHeight(path: String): LargeSequence<Vector2d> = metrePairs(path)
+
+// [STAGE-29] Complete carrier-row and positive-Y graph avoidance, measured fold-layer
+// waveforms, curvature bound, physical UV arc lengths and declared-front winding.
+suspend fun StageGeometry.curtain(
+    role: String,
+    path: LargeSequence<ProfileStation<Double,
+    Vector3d>>,
+    widthProfile: LargeSequence<ProfileStation<Double,
+    Double>>,
+    dropM: Double,
+    pleats: Double,
+    amplitudeM: Double,
+    axis: NativeVec3,
+    material: String,
+    nu: Long,
+    nv: Long,
+    thicknessM: Double,
+    avoidances: LargeSequence<ConfigurationRecord> = LargeSequence.inline(emptyList()),
+    avoidancePaddingM: Double = 0.0,
+    minimumBendRadiusM: Double = 0.0,
+    avoidanceMode: String = "carrier",
+    foldLayers: LargeSequence<ConfigurationRecord> = LargeSequence.inline(emptyList())
+): NativeObject {
+    val normal = axis.cross(NativeVec3.binary32(0.0, 0.0, 1.0)).normalized();
+    val vertices = context.buffers.vector3Builder();
+    val uv = context.buffers.vector2dBuilder()
+    val vertical = context.buffers.mutableDoubles(nu + 1L, 0.0);
+    var previous: LargeSequence<NativeVec3>? = null
+    require(avoidanceMode in listOf("carrier", "positive_y_graph"))
+    if (avoidanceMode == "positive_y_graph")
+        require(abs(axis.x)>1e-6 && abs(axis.y)<1e-8 && abs(axis.z)<1e-8)
+    fun requiredRadius(avoid: ConfigurationRecord, height: Double): Double {
+        val profile = avoid.radiusHeight("radius_height_profile_m");
+        var required = if (height <= profile[0L].y) profile[0L].x else profile[profile.size - 1L].x
+        for (i in 0L until profile.size - 1L) {
+            val a = profile[i];
+            val b = profile[i + 1L];
+            if (height >= a.y && height <= b.y) {
+                required = a.x + (b.x - a.x) * (height - a.y) / max(1e-12, b.y - a.y);
+                break
+            }
+        }
+        return required + avoidancePaddingM
+    }
+    for (j in 0L..nv) {
+        val t = j.toDouble() / nv;
+        val initial = atVector(path, t);
+        var origin = NativeVec3.binary32(initial.x, initial.y, initial.z);
+        val width = atScalar(widthProfile, t)
+        // [STAGE-63] Move whole carrier rows outside measured post envelopes, preserving vertex order.
+        if (avoidanceMode == "carrier")
+            for (index in 0L until avoidances.size) {
+            val avoid = avoidances[index];
+            val centre = avoid.metreVector("centre_xyz_m");
+            val required = requiredRadius(avoid, origin.z - centre.z)
+            if (
+                avoid.flagOr("force_positive_y", false) || avoid.flagOr("force_negative_y", false)
+            ) {
+                val sign = if (avoid.flagOr("force_negative_y", false)) - 1.0 else 1.0;
+                var shift = 0.0;
+                val candidates = mutableListOf(-width / 2.0, width / 2.0)
+                if (abs(axis.x)>1e-10) {
+                    val tangentX = -sign * required * axis.y * Math.copySign(1.0, axis.x);
+                    candidates.add((centre.x + tangentX - origin.x) / axis.x)
+                }
+                for (candidate in candidates) {
+                    val along = candidate.coerceIn(-width / 2.0, width / 2.0);
+                    val point = origin + axis * along;
+                    val dx = point.x - centre.x
+                    if (abs(dx)<required)
+                        shift = max(shift, sign * (centre.y - point.y) + sqrt(required * required - dx * dx))
+                }
+                origin = origin.withY(origin.y + sign * max(0.0, shift))
+            } else {
+                val delta = origin - centre;
+                val along = delta.dot(axis);
+                val parallel = max(0.0, abs(along) - width / 2.0);
+                val signed = delta.dot(normal)
+                if (parallel<required) {
+                    val bound = sqrt(required * required - parallel * parallel);
+                    if (abs(signed)<bound)
+                        origin += normal * Math.copySign(bound - abs(signed), if (abs(signed)>1e-10) signed else 1.0)
+                }
+            }
+            }
+        // [STAGE-64] Bound gathered-fold curvature and evaluate every supplied weighted waveform.
+        var fold = amplitudeM;
+        if (minimumBendRadiusM != 0.0)
+            fold = min(fold, (width / pleats).pow(2) / (4.0 * PI * PI * minimumBendRadiusM))
+        val weights = if (foldLayers.size>0L)(0L until foldLayers.size).map {
+            index -> val layer = foldLayers[index];
+            require(layer.scalar("cycles")>0.0);
+            atScalar(layer.stationScalars("weight_profile_t"), t)
+        } else emptyList()
+        val total = weights.sumOf {
+            abs(it)
+        };
+        if (foldLayers.size>0L)
+            require(total>0.0)
+        fun wave(layer: ConfigurationRecord, u: Double): Double {
+            val angle = 2.0 * PI * u * layer.scalar("cycles") + layer.angleRadians("phase_rad")
+            if (!layer.has("shape_power"))
+                return cos(angle)
+            val power = layer.scalar("shape_power");
+            val rounding = layer.scalar("rounding_fraction");
+            require(power>0.0 && rounding>0.0)
+            val a = 0.5 * (1.0 + cos(angle));
+            return 2.0 * ((a + rounding).pow(power) - rounding.pow(power)) / ((1.0 + rounding).pow(power) - rounding
+                .pow(power)) - 1.0
+        }
+        val ringBuilder = context.buffers.vector3Builder()
+        for (i in 0L..nu) {
+            val u = i.toDouble() / nu
+            val waveValue = if (foldLayers.size>0L) {
+                var sum = 0.0;
+                for (k in 0L until foldLayers.size)
+                    sum += weights[k.toInt()] * wave(foldLayers[k], u);
+                sum / total
+            } else cos(2.0 * PI * i / nu * pleats)
+            var point = origin + axis * (width * (u - 0.5)) + normal * (fold * waveValue)
+            // [STAGE-65] Preserve folded X/Z geometry and move only necessary Y coordinates beyond supports.
+            if (avoidanceMode == "positive_y_graph")
+                for (k in 0L until avoidances.size) {
+                val avoid = avoidances[k];
+                val centre = avoid.metreVector("centre_xyz_m");
+                val required = requiredRadius(avoid, point.z - centre.z);
+                val dx = point.x - centre.x
+                if (abs(dx)<required)
+                    point = point.withY(max(point.y, centre.y + sqrt(required * required - dx * dx)))
+                }
+            ringBuilder.append(point)
+        }
+        val ring = ringBuilder.freeze();
+        var arc = 0.0
+        for (i in 0L..nu) {
+            if (i>0L)
+                arc += (ring[i] - ring[i - 1L]).length;
+            previous?.let {
+                vertical[i] += (ring[i] - it[i]).length
+            };
+            vertices.append(ring[i]);
+            uv.append(Vector2d(arc, vertical[i]))
+        };
+        previous = ring
+    }
+    val obj = grid(role, vertices.freeze(), uv.freeze(), nu, nv, material, thicknessM)
+    // [STAGE-66] Preserve the declared front side using area-weighted face orientation.
+    var weight = 0.0;
+    for (polygon in obj.mesh.polygons)
+        weight += polygon.area * polygon.normal.dot(normal)
+    if (weight<0.0) {
+        context.blender.topology.reverseFaces(
+            obj.mesh,
+            ElementSelection.allFaces(obj.mesh),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        context.blender.meshes.update(obj.mesh)
+    }
+    context.blender.properties.boolean(obj, "actual_carrier_rows_preserve_vertex_order", true);
+    context.blender.properties.boolean(obj, "actual_cloth_metric_uv", true);
+    return obj
+}

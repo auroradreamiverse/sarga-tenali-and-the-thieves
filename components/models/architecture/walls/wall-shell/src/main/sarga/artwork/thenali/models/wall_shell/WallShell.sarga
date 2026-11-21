@@ -1,0 +1,105 @@
+package artwork.thenali.models.wall_shell
+
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+import artwork.thenali.architecture.*
+
+// Tentative typed artist example;original identities,ports and all source measurements retained.
+class WallShell : ArtistBlenderComponent<WallShellSchema>(WallShellSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-wall-shell", "1.0.0")
+    val in_wall_stone = input(
+        "wall_stone",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-stone-material", "1.0.0", "wall_stone"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val out_wall_shell = output(
+        "wall_shell",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.walls.model.wall_shell")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val collectionOutputs = mapOf("wall_shell" to out_wall_shell)
+    val componentInputs = mapOf("wall_stone" to in_wall_stone)
+    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
+    override fun buildChoice()=artistBuild {
+        files.backupVersions(0L)
+        val stone=assets.materialByEntity(measurements.settings(schema.artistStone))
+        // [TEN092-03] Exact original single source precedes owned wall construction.
+        val eid="tenali.walls.model.wall_shell"
+        val root=assemblies.collection(role(eid,nativeName=constant("wall_shell"),properties=roleProperties(
+            property("aurora_entity_id",NativeMetadataType.Text,constant(eid)),
+            property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-wall-shell")),
+            property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0")),parameters)))
+        val artist=MasonryArtist(this,schema.artistMasonry,root,eid,"tenali-court-wall-shell",stone)
+        val length=measurements.value(schema.lengthM);val height=measurements.value(schema.heightM)
+        val openingRows=measurements.rows(schema.openings)
+        val openings=openingRows.map { row -> val size=row.values[schema.openingsItemRoughWidthHeightM]
+            val z=row.values[schema.openingsItemRoughZRangeM];val x=row.values[schema.openingsItemUCentreM]
+            require(abs((z[1L]-z[0L])-size[1L])<Length.metres(1e-6))
+            MasonryOpening(row.values[schema.openingsItemId],x-size[0L]/2,x+size[0L]/2,z[0L],z[1L]) }
+        val wall=artist.body(height,openings,measurements.value(schema.endRebateDepthM))
+        fun yz(field:SchemaField<SpecList<SpecList<Length>>>)=measurements.value(field).map { Point2(it[0L],it[1L]) }
+        val centres=measurements.value(schema.pilasterCentresUM)
+        // [TEN092-08] Continuous profiles stop at original sorted pilaster exclusions.
+        for((name,source,widthField)in schema.artistContinuous) {
+            val points=yz(source);val width=measurements.value(widthField)
+            val closed=points+if(name=="plinth")SpecList.of(Point2(Length.Zero,points.last().y),Point2.Origin)
+                else SpecList.of(Point2(Length.Zero,points.first().y))
+            val intervals=centres.map { max(Length.Zero,it-width/2) to min(length,it+width/2) }
+                .sortedWith(compareBy({it.first},{it.second}))
+            var previous=Length.Zero
+            for((index,span)in intervals.withIndex()) {
+                if(span.first>previous)artist.profile("continuous_"+name+"_"+
+                    (if(index==0)"terminal_start" else "segment_"+(index-1)),previous,span.first,closed)
+                previous=max(previous,span.second)
+            }
+            if(previous<length)artist.profile("continuous_"+name+"_terminal_finish",previous,length,closed)
+        }
+        // [TEN092-09] Four independently measured pilaster profiles at each original centre.
+        for((i,centre)in centres.withIndex())for((name,widthField,profileField)in schema.artistPilasters) {
+            val width=measurements.value(widthField)
+            artist.profile("pilaster_"+i.toString().padStart(2,'0')+"_"+name,
+                max(Length.Zero,centre-width/2),min(length,centre+width/2),yz(profileField))
+        }
+        for(tier in openingRows.map { it.values[schema.openingsItemVariant] }.distinct().sorted()) {
+            val members=openingRows.filter { it.values[schema.openingsItemVariant]==tier }.sortedBy { it.values[schema.openingsItemUCentreM] }
+            val z=members.first().values[schema.openingsItemRoughZRangeM]
+            for((label,height,field)in listOf(Triple("sill",z[0L],schema.tierSillYzOffsetsM),Triple("lintel",z[1L],schema.tierLintelYzOffsetsM)))
+                artist.profile(tier+"_"+label,Length.Zero,length,yz(field).map { Point2(it.x,it.y+height) })
+            val perBay=members.size/measurements.value(schema.bayCount)
+            for(bay in 0L until measurements.value(schema.bayCount)) {
+                val group=members.slice(bay*perBay,(bay+1)*perBay)
+                for(i in 0L until group.size-1L) {
+                    val centre=(group[i].values[schema.openingsItemUCentreM]+group[i+1L].values[schema.openingsItemUCentreM])/2
+                    val width=measurements.value(schema.corbelWidthM)
+                    artist.profile(tier+"_bay_"+bay.toString().padStart(2,'0')+"_corbel_"+i,
+                        centre-width/2,centre+width/2,yz(schema.corbelYzOffsetsM).map { Point2(it.x,it.y+z[1L]) })
+                }
+            }
+        }
+        // [TEN092-10] Original source count and zero/unit transform observations remain explicit.
+        require(openings.size==measurements.value(schema.openingCount));require(centres.size==measurements.value(schema.bayCount)+1L)
+        requireObjects(root,OwnedObjectCheck.IdentityTransforms)
+        output(out_wall_shell,assemblies.finishCollection(root))
+    }
+    override fun captureChoice()=unsupportedCapture(CaptureReason.UnobservableConstructionControls)
+}

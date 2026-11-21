@@ -1,0 +1,448 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.furniture.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+// Full source artistic equations/branches;managed forms,fields,casts,queries and topology are illustrative Common SDK calls.
+// [TEN083-22] Register every authored structural/frontal volume through Common's
+// checked immutable record copy, then perform real voxel union/fairing and volume,
+// dimension, nasal-union and physically overlapping curved-brow acceptance checks.
+internal suspend fun ThroneAnatomyArtist.sourceHead(role: String, registration: BoundSourceView, spec: BoundSourceView): ArtworkObject {
+    val source = v.record("source_sculpture_geometry");
+    val design = v.record("anatomical_skin_design");
+    val names = design.strings("structural_volume_names");
+    val volumes = mutableListOf<BoundSourceView>();
+    val backs = spec.records("head_back_volumes");
+    val front = design.records("frontal_volumes")
+    val originals = (0L until backs.size).map {
+        backs[it]
+    }.filter {
+        it.text("name") in names
+    } + (0L until front.size).map {
+        front[it]
+    }
+    for (row in originals) {
+        val key = if (row.has("z_registration_key")) row.text("z_registration_key") else "none";
+        var centre = row.metreVector64("centre");
+        centre = centre + MetreVector3(
+            if (row.text("name") == "nasal_bridge")
+                registration.metres("nose_x_offset_m") else if (key == "mouth_z_offset_m")
+                    registration.metres("mouth_x_offset_m") else 0.0,
+                    0.0,
+                    if (registration.has(key))
+                        registration.metres(key) else 0.0
+                    );
+        var radii = row.metreVector64("radii")
+        if (row.text("name").endsWith("upper_whisker_pad")) {
+            val extension = registration.metres("muzzle_lower_extension_m");
+            centre = centre + MetreVector3(0.0, extension * 0.5, -extension / 2.0);
+            radii = radii + MetreVector3(0.0, 0.0, extension / 2.0)
+        }
+        volumes.add(
+            art.measurements.copyBoundRecord(row) {
+                set(
+                    row.ownedLengthSequenceField(FieldPath.parse("centre")),
+                    LargeSequence.inline(
+                        listOf(
+                            Length.metres(centre.x),
+                            Length.metres(centre.y),
+                            Length.metres(centre.z)
+                        )
+                    )
+                );
+                set(
+                    row.ownedLengthSequenceField(FieldPath.parse("radii")),
+                    LargeSequence.inline(
+                        listOf(
+                            Length.metres(radii.x),
+                            Length.metres(radii.y),
+                            Length.metres(radii.z)
+                        )
+                    )
+                );
+                if (row.has("z_registration_key"))
+                    removeOptional(row.ownedStringField(FieldPath.parse("z_registration_key")))
+            }
+        )
+    }
+    val head = g.sculptVolume(
+        role,
+        LargeSequence.inline(volumes),
+        "gilt",
+        design.metres("voxel_m"),
+        design.scalar("smooth_factor"),
+        design.count("smooth_iterations"),
+        r.count("sculpt_segments"),
+        r.count("sculpt_rings")
+    );
+    val actual = outward(head);
+    val expected = design.scalars("expected_solid_volume_range_m3");
+    require(actual >= expected[0L] && actual <= expected[1L]) {
+        "Actual authored feline skin volume outside its measured range: $role $actual"
+    }
+    val ranges = design.lengthRows("expected_dimension_ranges_m");
+    for (axis in 0..2) {
+        val span = art.observations.metreVertices(head).maxOf {
+            it.position[axis]
+        } - art.observations.metreVertices(head).minOf {
+            it.position[axis]
+        };
+        require(
+            span >= ranges[axis.toLong()][0L].inUnit(LengthUnit.METRE) && span <= ranges[axis.toLong()][1L].inUnit(LengthUnit
+                .METRE)
+        ) {
+            "Actual authored feline dimension outside its measured range: $role $axis $span"
+        }
+    }
+    art.assemblies.properties.boolean(head, "actual_self_authored_continuous_anatomical_skin", true);
+    art.assemblies.properties.integer(head, "actual_authored_anatomical_volume_count", volumes.size.toLong());
+    art.assemblies.properties.string(head, "source_shape_authority", design.text("approved_source"));
+    art.assemblies.properties.string(head, "source_shape_authority_sha256", design.text("approved_source_sha256"));
+    val retention = v.record("cranial_reconstruction_geometry").record("source_face_retention");
+    protectedRays(head, registration, "continuous_authored_skin")
+    val nasal = v.record("feline_nose_geometry");
+    var centre = nasal.metreVector64("centre");
+    centre = centre + MetreVector3(
+        registration.metres("nose_x_offset_m"),
+        0.0,
+        registration.metres("nostril_z_offset_m")
+    );
+    var radii = nasal.metreVector64("radii");
+    radii = MetreVector3(radii.x * registration.scalar("nose_width_factor"), radii.y, radii.z);
+    val nose = g.ellipsoid(
+        "$role.temporary_nasal_union",
+        n(centre),
+        radii,
+        "gilt",
+        r.count("sculpt_segments"),
+        r.count("sculpt_rings")
+    );
+    triangulate(nose, "before_triangular_nasal_profile")
+    for (vertex in art.observations.metreVertices(nose)) {
+        val fraction = ((vertex.position.z - centre.z + radii.z) / (2.0 * radii.z)).coerceIn(0.0, 1.0);
+        art.topology.writeMetrePosition(
+            nose.mesh,
+            vertex.index,
+            vertex.position.withX(
+                vertex.position.x * (
+                    nasal.scalar("bottom_width_fraction") + (1.0 - nasal.scalar("bottom_width_fraction")) * fraction
+                )
+            )
+        )
+    };
+    require(art.topology.inspect(nose.mesh).edges.all {
+        it.isManifold
+    }) {
+        "Closed nasal primitive required: $role"
+    };
+    if (art.observations.signedMetreVolume(nose.mesh)<0.0)
+        art.topology.reverseFaces(
+            nose.mesh,
+            ElementSelection.allFaces(nose.mesh),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+    require(art.observations.signedMetreVolume(nose.mesh)>0.0) {
+        "Outward nasal primitive required: $role"
+    }
+    val beforeHead = outward(head);
+    val beforeNose = outward(nose);
+    val before = beforeHead + beforeNose;
+    art.observations.refresh();
+    owner.bool(
+        head,
+        nose,
+        "Actual rounded natural nasal union",
+        BooleanOperation.UNION,
+        BooleanSolver.fromSource(nasal.text("union_solver"))
+    );
+    val after = physicalVolume(head)
+    require(
+        after >= max(beforeHead, beforeNose) - retention.scalar("maximum_actual_union_volume_loss_m3")
+    ) {
+        "Actual nasal union must retain the whole anatomical head: $role $beforeHead $beforeNose $after"
+    };
+    require(before - after >= nasal.scalar("minimum_overlap_volume_m3")) {
+        "Natural nasal solid requires real facial overlap: $role " + (before - after)
+    };
+    art.assemblies.properties.boolean(head, "actual_single_natural_nasal_solid", true);
+    protectedRays(head, registration, "after_nasal_union")
+    val brow = v.record("anatomical_brow_ridges");
+    art.observations.refresh();
+    val guides = brow.metrePairs("prototype_path_xz_m");
+    val factors = brow.scalars("radius_factors")
+    for (side in listOf(-1, 1)) {
+        val path = art.values.curvePointBuilder();
+        for (index in 0L until min(guides.size, factors.size)) {
+            val x = side * guides[index].x * registration.scalar("eye_x_scale");
+            val z = guides[index].y + registration.metres("eye_z_offset_m");
+            val hit = ray(head, x, z);
+            require(hit is SurfaceHit.Found) {
+                "Brow requires actual forehead surface: $role $x $z"
+            };
+            path.append(
+                CurvePoint(
+                    n(
+                        x,
+                        hit.point.y + brow.metres("normal_y_lift_m") - brow.metres("surface_embed_m"),
+                        z
+                    ),
+                    radius = factors[index]
+                )
+            )
+        }
+        val ridge = g.tube(
+            "$role.temporary_anatomical_brow_$side",
+            path.freeze(),
+            brow.metres("radius_m"),
+            "gilt",
+            false,
+            r.count("curve_resolution"),
+            true
+        );
+        art.topology.realizeMesh(ridge);
+        art.topology.mergeByDistance(
+            ridge.mesh,
+            ElementSelection.allVertices(ridge.mesh),
+            Length.metres(brow.metres("tube_seam_weld_tolerance_m")),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        require(art.topology.inspect(ridge.mesh).edges.all {
+            it.isManifold
+        }) {
+            "Actual curved brow end caps must join their coincident tube seam: $role $side"
+        };;
+        triangulate(ridge, "before_real_brow_union");
+        val volumeHead = outward(head);
+        val volumeRidge = outward(ridge);
+        art.observations.refresh();
+        owner.bool(
+            head,
+            ridge,
+            "Actual curved anatomical brow union",
+            BooleanOperation.UNION,
+            BooleanSolver.MANIFOLD
+        );
+        val current = physicalVolume(head);
+        require(
+            current >= max(volumeHead, volumeRidge) - retention.scalar("maximum_actual_union_volume_loss_m3")
+        );
+        require(volumeHead + volumeRidge - current >= brow.scalar("minimum_union_overlap_m3")) {
+            "Actual brow must physically overlap the real skull: $role $side"
+        }
+    }
+    art.assemblies.properties.integer(head, "actual_curved_supraorbital_ridges", 2L);
+    art.assemblies.properties.boolean(head, "actual_local_reference_anatomical_sculpt", true)
+    // [TEN083-23] Genuine roaring mouth, almond eye sockets/globes/pupil recesses,
+    // nasal apertures and shallow whisker follicles retain actual surface landmarks.
+    val cut = mouthCut(registration);
+    carve(
+        head,
+        "$role.actual_roaring_mouth",
+        cut.centre,
+        cut.radii,
+        r.count("small_segments"),
+        r.count("small_rings")
+    );
+    art.assemblies.properties.boolean(head, "actual_feline_head_surface", true);
+    art.assemblies.properties.boolean(head, "actual_physical_roaring_mouth", true);
+    protectedRays(head, registration, "after_roaring_mouth_difference")
+    val regions = mutableListOf(
+        CavityRegion(cut.centre.x, cut.centre.z, cut.centre.y, cut.radii, "mouth")
+    );
+    val features = mutableListOf<FacialLandmark>();
+    val eyes = source.records("eye_features")
+    for (number in 0L until eyes.size) {
+        val spec = eyes[number];
+        val xz = spec.metreScalars("source_xz_m");
+        val x = xz[0L] * registration.scalar("eye_x_scale");
+        val z = xz[1L] + registration.metres("eye_z_offset_m");
+        art.observations.refresh();
+        val hit = ray(head, x, z);
+        require(hit is SurfaceHit.Found) {
+            "Actual registered eye surface required: $role $number"
+        };
+        val surface = hit.point.y;
+        val before = physicalVolume(head);
+        val socketZ = z + spec.metres("socket_centre_z_offset_m");
+        val socketCentre = n(x, surface + spec.metres("socket_front_offset_m"), socketZ);
+        var socketRadii = spec.metreVector64("socket_radii_m");
+        socketRadii = MetreVector3(
+            socketRadii.x * registration.scalar("eye_socket_width_factor"),
+            socketRadii.y,
+            socketRadii.z * registration.scalar("eye_socket_height_factor")
+        );
+        carve(
+            head,
+            "$role.true_eye_socket_$number",
+            d(socketCentre),
+            socketRadii,
+            r.count("small_segments"),
+            r.count("small_rings")
+        );
+        require(physicalVolume(head)<before - 1e-10) {
+            "Eye socket must remove real source sculpture: $role $number"
+        };
+        regions.add(CavityRegion(x, socketZ, surface, socketRadii, "eye"))
+        val eyeCentre = n(x, surface - spec.metres("globe_recess_m"), z);
+        val globeRadii = spec.metreVector64("globe_radii_m");
+        val eye = g.ellipsoid(
+            "$role.eye_globe_$number",
+            eyeCentre,
+            globeRadii,
+            "gilt",
+            r.count("small_segments"),
+            r.count("small_rings")
+        );
+        triangulate(eye, "before_almond_globe_field");
+        val edge = v.record("anatomical_eye_shape").scalar("globe_edge_factor")
+        for (vertex in art.observations.metreVertices(eye)) {
+            val q = ((vertex.position.x - x) / globeRadii.x).coerceIn(-1.0, 1.0);
+            art.topology.writeMetrePosition(
+                eye.mesh,
+                vertex.index,
+                vertex.position.withZ(
+                    z + (vertex.position.z - z) * (edge + (1.0 - edge) * sqrt(max(0.0, 1.0 - q * q)))
+                )
+            )
+        };
+        val front = eyeCentre.y + globeRadii.y;
+        g.carve(
+            eye,
+            "$role.true_pupil_recess_$number",
+            n(x, front + spec.metres("pupil_cut_offset_m"), z),
+            spec.metreVector64("pupil_cut_radii_m"),
+            "gilt",
+            r.count("small_segments"),
+            r.count("small_rings")
+        );
+        val pupilCentre = n(x, front - spec.metres("pupil_recess_m"), z);
+        val pupil = g.ellipsoid(
+            "$role.recessed_pupil_$number",
+            pupilCentre,
+            spec.metreVector64("pupil_radii_m"),
+            "gilt",
+            r.count("small_segments"),
+            r.count("small_rings")
+        );
+        owner.markRecess(pupil, binding.scalar("deep_recess_value"));
+        features.add(FacialLandmark("eye_$number", d(eyeCentre), d(hit.point)));
+        features.add(FacialLandmark("pupil_$number", d(pupilCentre), d(hit.point)))
+    }
+    val nostrils = source.records("nostril_features");
+    for (number in 0L until nostrils.size) {
+        val spec = nostrils[number];
+        val xz = spec.metreScalars("source_xz_m");
+        val x = xz[0L] * registration.scalar("nostril_x_scale") + registration.metres("nose_x_offset_m");
+        val z = xz[1L] + registration.metres("nostril_z_offset_m");
+        art.observations.refresh();
+        val hit = ray(head, x, z);
+        require(hit is SurfaceHit.Found) {
+            "Actual nasal surface required: $role $number"
+        };
+        val surface = hit.point.y;
+        val before = physicalVolume(head);
+        carve(
+            head,
+            "$role.true_nostril_$number",
+            MetreVector3(x, surface + spec.metres("cut_front_offset_m"), z),
+            spec.metreVector64("cut_radii_m"),
+            r.count("small_segments"),
+            r.count("small_rings")
+        );
+        require(physicalVolume(head)<before - 1e-10) {
+            "Nostril must remove actual sculpture: $role $number"
+        };
+        regions.add(CavityRegion(x, z, surface, spec.metreVector64("cut_radii_m"), "nostril"));
+        val centre = n(x, surface - spec.metres("insert_recess_m"), z);
+        val insert = g.ellipsoid(
+            "$role.recessed_nostril_$number",
+            centre,
+            spec.metreVector64("insert_radii_m"),
+            "gilt",
+            r.count("small_segments"),
+            r.count("small_rings")
+        );
+        owner.markRecess(insert, binding.scalar("deep_recess_value"));
+        features.add(FacialLandmark("nostril_$number", d(centre), d(hit.point)))
+    }
+    val whiskers = v.record("feline_whisker_incisions");
+    var number = 0L;
+    art.observations.refresh();
+    val whiskerPoints = whiskers.metrePairs("positive_x_z_m")
+    for (sign in listOf(-1, 1))
+        for (index in 0L until whiskerPoints.size) {
+        val x = sign * whiskerPoints[index].x + registration.metres("mouth_x_offset_m");
+        val z = whiskerPoints[index].y + registration.metres(whiskers.text("registration_key"));
+        val hit = ray(head, x, z);
+        require(hit is SurfaceHit.Found) {
+            "Actual muzzle surface required for follicle carving: $role $number"
+        };
+        val surface = hit.point.y;
+        val radii = whiskers.metreVector64("cut_radii_m");
+        carve(
+            head,
+            "$role.true_whisker_follicle_$number",
+            MetreVector3(x, surface + whiskers.metres("front_offset_m"), z),
+            radii,
+            r.count("small_segments"),
+            r.count("small_rings")
+        );
+        regions.add(CavityRegion(x, z, surface, radii, "whisker"));
+        val after = ray(head, x, z);
+        require(after is SurfaceHit.Found) {
+            "Real follicle must retain closed skin below its shallow cut: $role $number"
+        };
+        features.add(FacialLandmark("whisker_follicle_$number", d(after.point), d(hit.point)));
+        number++
+        };
+    art.assemblies.properties.integer(head, "actual_shallow_whisker_follicle_cuts", number);
+    triangulate(head, "after_all_facial_cuts")
+    val values = art.values.floatBuilder();
+    val edge = v.record("anatomical_eye_shape").scalar("socket_edge_factor")
+    for (vertex in art.observations.metreVertices(head)) {
+        val point = vertex.position;
+        var weight = 0.0;
+        for (region in regions) {
+            val qx = (point.x - region.x) / region.radii.x;
+            val rz = if (region.kind == "eye") region.radii.z * (edge + (1.0 - edge) * sqrt(max(0.0, 1.0 - qx *
+                qx))) else region.radii.z;
+            val d = qx * qx + ((point.z - region.z) / rz).pow(2);
+            if (
+                d<source.scalar("cavity_region_ellipse_tolerance") && point.y>region.y - region.radii.y * 1.2 &&
+                point.y<region.y + source.metres("cavity_region_y_tolerance_m")
+            )
+                weight = max(weight, source.scalar("cavity_region_recess_gain") * max(0.0, 1.0 - d * 0.25))
+        };
+        values.append(weight.toFloat())
+    }
+    art.attributes.writeFloat32Samples(
+        head.mesh,
+        binding.text("attribute"),
+        AttributeDomain.fromSource(binding.text("domain")),
+        values.freeze(),
+        type = NativeAttributeType.fromSource(binding.text("type"))
+    );
+    landmarkRecords[head] = features;
+    recordLandmarks(head, "prototype_feature_landmarks_json", features);
+    return head
+}

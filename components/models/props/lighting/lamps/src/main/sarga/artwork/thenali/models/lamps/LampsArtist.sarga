@@ -1,0 +1,362 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+
+class LampsArtist(val art:BlenderArtwork,val v:BoundSourceView,val materials:Map<String,MaterialInput>,
+    val admitted:VerifiedMaterialSelections,val componentId:String,val collectionOutputs:Map<String,OutputPortKey<BlenderCollectionAsset>>) {
+    suspend fun compose() {
+        val variants = v.records("variants")
+        val outputs = linkedMapOf<String, ArtworkCollection>()
+        // [TEN042-04] Every declared variant keeps its own collection/entity namespace.
+        for (number in 0L until variants.size) {
+            val variant = variants[number];
+            val id = variant.text("id");
+            val declaration = art.declaredOutputs.first {
+                it.name == id
+            }
+            val root=art.assemblies.collection(art.role(declaration.entities[0L].entityId,nativeName=constant(declaration.name)))
+            outputs[id]=root
+            art.assemblies.properties.string(root, "aurora_entity_id", declaration.entities[0L].entityId);
+            art.assemblies.properties.string(root, "aurora_component_id", componentId);
+            art.assemblies.properties.string(root, "aurora_component_version", "1.0.0");
+            art.assemblies.properties.string(root, "aurora_component_type", "model")
+            art.assemblies.properties.writeConfigurationSnapshot(
+                root,
+                "aurora_parameters_json",
+                v,
+                FieldPath.parse("values"),
+                StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+            )
+            art.assemblies.properties.artifactReferencesAsJson(
+                root,
+                "aurora_source_artifacts_json",
+                admitted.records,
+                StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+            )
+            art.assemblies.properties.string(root, "aurora_variant_id", id);
+            art.assemblies.properties.boolean(root, "no_preview_additions", true)
+            val g=art.forms.metric(MetricFormDefaults(root,componentId,"1.0.0",v.record("entity_namespaces").text(id),materials,
+                uv=NativeDominantPlaneMetres,normals=RecalculateExterior,edgeFinish=MeasuredLiveBevelThenWeightedNormals))
+            val parts = LampArtistGeometry(art,g,root,v,variant)
+            val r = parts.r;
+            val craft = parts.craft
+            // [TEN042-13] Standing variants retain complete sampled base/stem/finial profiles,
+            // actual lotus carving, rigid collar beads and every real hollow oil bowl.
+            if (id != "hanging_lamp") {
+                val profile = variant.metrePairs("base_body_radius_z_sampled_profile_m")
+                val body = parts.finish(
+                    g.lathe(
+                        "turned_base_and_lower_shaft",
+                        MetreVector3.binary32(0.0, 0.0, 0.0),
+                        profile,
+                        "polished_brass",
+                        r.count("lathe_segments")
+                    )
+                )
+                art.assemblies.properties.recordFieldAsJson(body, "actual_source_radius_z_knots_json", variant, "base_body_radius_z_profile_m");
+                art.assemblies.properties.vector2dSequenceAsJson(body, "actual_dense_radius_z_samples_json", profile)
+                val baseZ = variant.metreScalars("base_lotus_z_range_m");
+                parts.petalBand(
+                    "base.lotus",
+                    body,
+                    baseZ[0L],
+                    baseZ[1L],
+                    variant.count("base_petal_count"),
+                    parts.radiusAt(profile, (baseZ[0L] + baseZ[1L]) / 2.0),
+                    craft.scalar("base_leaf_width_pitch_ratio")
+                )
+                val collars = variant.records("bead_collars")
+                for (i in 0L until collars.size) {
+                    val collar = collars[i]
+                    for (index in 0L until collar.count("count")) {
+                        val angle = 2.0 * PI * index / collar.count("count");
+                        val orbit = collar.metres("orbit_radius_m");
+                        val beadRadius = collar.metres("bead_radius_m")
+                        val obj = parts.finish(
+                            g.ellipsoid(
+                                "turned_collar." + collar.text("id") + ".bead." + index.toString().padStart(2, '0'),
+                                MetreVector3.binary32(orbit * cos(angle), orbit * sin(angle), collar.metres("centre_z_m")),
+                                MetreVector3(beadRadius, beadRadius, beadRadius),
+                                "polished_brass",
+                                r.count("base_bead_segments"),
+                                r.count("base_bead_rings")
+                            )
+                        )
+                        art.assemblies.properties.string(obj, "actual_bead_collar_id", collar.text("id"));
+                        art.assemblies.properties.integer(obj, "actual_bead_collar_repeat_index", index)
+                    }
+                }
+                if (variant.has("stem_radius_z_sampled_profile_m"))
+                    parts.finish(
+                        g.lathe(
+                            "turned_upper_stem",
+                            MetreVector3.binary32(0.0, 0.0, 0.0),
+                            variant.metrePairs("stem_radius_z_sampled_profile_m"),
+                            "polished_brass",
+                            r.count("lathe_segments")
+                        )
+                    )
+                val finialProfile = variant.metrePairs("finial_radius_z_sampled_profile_m");
+                val finial = parts.finish(
+                    g.lathe(
+                        "pointed_lotus_finial",
+                        MetreVector3.binary32(0.0, 0.0, 0.0),
+                        finialProfile,
+                        "polished_brass",
+                        r.count("lathe_segments")
+                    )
+                )
+                val finialZ = variant.metreScalars("finial_lotus_z_range_m");
+                parts.petalBand(
+                    "finial.lotus",
+                    finial,
+                    finialZ[0L],
+                    finialZ[1L],
+                    craft.count("finial_petal_count"),
+                    parts.radiusAt(finialProfile, (finialZ[0L] + finialZ[1L]) / 2.0),
+                    craft.scalar("finial_leaf_width_pitch_ratio")
+                )
+                val bowls = variant.records("bowls")
+                for (index in 0L until bowls.size) {
+                    val bowl = bowls[index];
+                    val hub = if (index == bowls.size - 1L) variant.metrePairs("finial_radius_z_profile_m")[0L]
+                        .x else parts.radiusAt(variant.metrePairs("stem_radius_z_sampled_profile_m"), bowl.metres("rim_z_m"));
+                    parts.bowl("bowl.$index", bowl, hub)
+                }
+            } else {
+                // [TEN042-14] Complete hanging rose/hook/crown/petal/bowl/pendant assembly.
+                fun negativeHeight(path: String): LargeSequence<MetreVector2> {
+                    val source = variant.metrePairs(path);
+                    return source.mapOwned {
+                        MetreVector2(it.x, -it.y)
+                    }
+                }
+                val rose = parts.finish(
+                    g.lathe(
+                        "ceiling.complete_rose",
+                        MetreVector3.binary32(0.0, 0.0, 0.0),
+                        negativeHeight("rose_radius_drop_sampled_profile_m"),
+                        "polished_brass",
+                        r.count("lathe_segments")
+                    )
+                )
+                val roseZ = variant.metreScalars("rose_lotus_z_range_m");
+                parts.petalBand(
+                    "ceiling.rose_lotus",
+                    rose,
+                    roseZ[0L],
+                    roseZ[1L],
+                    variant.count("rose_petal_count"),
+                    variant.metres("rose_lotus_guide_radius_m"),
+                    craft.scalar("base_leaf_width_pitch_ratio")
+                )
+                val hook = variant.metrePairs("hook_guide_x_drop_m").mapOwned {
+                    CurvePoint(MetreVector3.binary32(it.x, 0.0, -it.y))
+                }
+                parts.finish(
+                    g.tube(
+                        "suspension.actual_hook",
+                        hook,
+                        variant.metres("hook_wire_radius_m"),
+                        "polished_brass",
+                        false,
+                        r.count("curve_resolution"),
+                        true
+                    )
+                )
+                parts.finish(
+                    g.lathe(
+                        "ceiling.turned_hook_neck",
+                        MetreVector3.binary32(0.0, 0.0, 0.0),
+                        negativeHeight("hook_neck_radius_drop_profile_m"),
+                        "polished_brass",
+                        r.count("lathe_segments")
+                    )
+                )
+                val rolled = variant.records("rose_rolled_rings")
+                for (index in 0L until rolled.size) {
+                    val item = rolled[index];
+                    parts.ring(
+                        "ceiling.rolled_rim.$index",
+                        MetreVector3.binary32(0.0, 0.0, -item.metres("drop_m")),
+                        item.metres("radius_m"),
+                        item.metres("wire_m"),
+                        MetreVector3.binary32(0.0, 0.0, 1.0)
+                    )
+                }
+                val eyeSize = variant.metreScalars("hook_eye_outer_length_width_m");
+                val eyeSection = variant.metreScalars("hook_eye_major_minor_m")
+                parts.ovalLink(
+                    "suspension.hook_eye",
+                    MetreVector3.binary32(0.0, 0.0, -variant.metres("hook_eye_centre_drop_m")),
+                    MetreVector3.binary32(0.0, 0.0, 1.0),
+                    MetreVector3.binary32(1.0, 0.0, 0.0),
+                    eyeSize[0L],
+                    eyeSize[1L],
+                    eyeSection[1L]
+                )
+                parts.finish(
+                    g.lathe(
+                        "suspension.crown_spindle",
+                        MetreVector3.binary32(0.0, 0.0, 0.0),
+                        variant.metrePairs("crown_spindle_radius_z_profile_m"),
+                        "polished_brass",
+                        r.count("lathe_segments")
+                    )
+                )
+                val crown = parts.finish(
+                    g.lathe(
+                        "suspension.complete_lotus_crown",
+                        MetreVector3.binary32(0.0, 0.0, 0.0),
+                        negativeHeight("crown_radius_drop_sampled_profile_m"),
+                        "polished_brass",
+                        r.count("lathe_segments")
+                    )
+                )
+                parts.freeCrownPetals(crown, variant.record("crown_free_petal"));
+                parts.bowl("hanging_bowl", variant.record("bowl"))
+                parts.finish(
+                    g.lathe(
+                        "bowl.complete_bottom_pendant",
+                        MetreVector3.binary32(0.0, 0.0, 0.0),
+                        negativeHeight("pendant_sampled_profile_m"),
+                        "polished_brass",
+                        r.count("lathe_segments")
+                    )
+                )
+                // [TEN042-15] Every real chain link alternates its measured frame; beads,
+                // bead bridges and upper/lower mount eyes retain exact physical attachment.
+                val chainAngles = variant.angles("chain_attachment_angles_deg");
+                val drops = variant.metreScalars("chain_endpoints_drop_m");
+                val linkSize = variant.metreScalars("chain_link_outer_length_width_m")
+                for (chain in 0L until chainAngles.size) {
+                    val angle = chainAngles[chain].inUnit(AngleUnit.RADIAN);
+                    val radial = MetreVector3.binary32(cos(angle), sin(angle), 0.0)
+                    val top = radial * variant.metres("chain_top_radius_m") + MetreVector3.binary32(0.0, 0.0, -drops[0L]);
+                    val bottom = radial * variant.metres("chain_bottom_radius_m") + MetreVector3.binary32(0.0, 0.0, -drops[1L])
+                    val axis = (bottom - top).normalized();
+                    val side = axis.cross(radial).normalized();
+                    val other = axis.cross(side).normalized();
+                    val l = linkSize[0L];
+                    val w = linkSize[1L];
+                    val offset = l / 2.0
+                    for (index in 0L until variant.count("chain_link_count_each")) {
+                        val centre = top + axis * (offset + index * variant.metres("chain_link_pitch_m"));
+                        val across = if (index % 2L == 0L) side else other;
+                        val suffix = index.toString().padStart(2, '0')
+                        val link = parts.ovalLink(
+                            "chain.$chain.link.$suffix",
+                            centre,
+                            axis,
+                            across,
+                            l,
+                            w,
+                            variant.metres("chain_wire_radius_m")
+                        )
+                        art.assemblies.properties.integer(link, "actual_chain_index", chain);
+                        art.assemblies.properties.integer(link, "actual_chain_link_index", index);
+                        art.assemblies.properties.vector(link, "actual_link_axis_world", axis);
+                        art.assemblies.properties.vector(link, "actual_link_centre_world", centre);
+                        art.assemblies.properties.number(link, "actual_link_pitch_m", variant.metres("chain_link_pitch_m"))
+                        if (index % variant.count("chain_bead_every_links") == 1L) {
+                            val radius = variant.metres("chain_bead_radius_m")
+                            val bead = parts.finish(
+                                g.ellipsoid(
+                                    "chain.$chain.bead.$suffix",
+                                    centre,
+                                    MetreVector3(radius, radius, radius),
+                                    "polished_brass",
+                                    r.count("chain_bead_segments"),
+                                    r.count("chain_bead_rings")
+                                )
+                            )
+                            art.assemblies.properties.integer(bead, "actual_chain_index", chain);
+                            art.assemblies.properties.integer(bead, "actual_chain_bead_index", index)
+                            val points = LargeSequence.inline(
+                                listOf(
+                                    CurvePoint(centre - across * (w / 2.0 - variant.metres("chain_wire_radius_m"))),
+                                    CurvePoint(centre + across * (w / 2.0 - variant.metres("chain_wire_radius_m")))
+                                )
+                            )
+                            parts.finish(
+                                g.tube(
+                                    "chain.$chain.bead_bridge.$suffix",
+                                    points,
+                                    variant.metres("chain_wire_radius_m"),
+                                    "polished_brass",
+                                    false,
+                                    r.count("curve_resolution")
+                                )
+                            )
+                        }
+                    }
+                    val mount = variant.metreScalars("mount_eye_outer_length_width_m");
+                    val mountOffset = mount[0L] / 2.0 - 4.0 * variant.metres("mount_eye_wire_radius_m")
+                    for (
+                        (name, centre) in listOf("upper" to top - axis * mountOffset, "lower" to bottom + axis *
+                            mountOffset)
+                    )
+                        parts.ovalLink(
+                            "chain.$chain.${name}_mount_eye",
+                            centre,
+                            axis,
+                            other,
+                            mount[0L],
+                            mount[1L],
+                            variant.metres("mount_eye_wire_radius_m")
+                        )
+                }
+            }
+            // [TEN042-16] Actual triangle-local metre UV, including curved wick axial
+            // guides, is calculated after all final topology has been baked/triangulated.
+            parts.finishMetricUv()
+            require(
+                root.allObjects.map {
+                    art.assemblies.properties.string(it, "aurora_entity_id")
+                }.toSet().size == root.allObjects.size
+            )
+            art.assemblies.properties.boolean(root, "actual_unlit_static_lamp", true);
+            art.assemblies.properties.recordAsJson(
+                root,
+                "actual_variant_geometry_json",
+                variant,
+                StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+            )
+            art.assemblies.properties.string(
+                root,
+                "actual_floor_or_ceiling_origin",
+                if (id == "hanging_lamp")
+                    "ceiling centreZ0, all geometry below" else "flat floor centreZ0"
+                )
+            art.assemblies.properties.recordAsJson(
+                root,
+                "placement_interface_json",
+                v.record("placement_interface"),
+                StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+            )
+        }
+
+        for((id,root)in outputs)art.output(collectionOutputs.getValue(id),art.assemblies.finishCollection(root))
+    }
+}

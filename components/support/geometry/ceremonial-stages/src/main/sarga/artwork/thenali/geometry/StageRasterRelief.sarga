@@ -1,0 +1,551 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+private data class Cell(val x: Long, val y: Long) : Comparable<Cell> {
+    override fun compareTo(other: Cell): Int = compareValuesBy(this, other, Cell::x, Cell::y)
+}
+private data class ReliefVertex(val x: Double, val y: Double, val depth: Double, val fanOwner: Cell)
+private data class PixelPoint(val x: Double, val y: Double)
+private data class PixelDepth(val x: Double, val y: Double, val depth: Double)
+
+// [STAGE-10] Full literal raster-contour algorithm: occupancy fans separate diagonal
+// contacts, shared top/bottom vertices and only exposed vertical boundary faces.
+suspend fun StageGeometry.maskRelief(
+    role: String,
+    centre: NativeVec3,
+    pixels: Pair<Long,
+    Long>,
+    rowRuns: List<MaskRun>,
+    physicalM: Pair<Double,
+    Double>,
+    depthM: Double,
+    material: String,
+    cornerInsetPx: Double = 0.0
+): NativeObject {
+    val key = MaskCacheKey(pixels, rowRuns, physicalM, depthM, material, cornerInsetPx)
+    // [STAGE-48] Reuse the exact cached undeformed mask mesh and retain source cell metadata.
+    geometryCache[key]?.let {
+        cached ->
+        val obj = context.blender.objects.createMesh(role, cached);
+        own(obj, role, material)
+        context.blender.objects.setWorldMatrix(obj, NativeMatrix4.translation(centre))
+        context.blender.properties.integers(obj, "source_mask_width_height_px", listOf(pixels.first, pixels.second))
+        context.blender.properties.integer(obj, "actual_source_mask_cells", rowRuns.sumOf {
+            it.end - it.start
+        });
+        return obj
+    }
+    val(w, h) = pixels;
+    val(wx, hz) = physicalM;
+    val cells = mutableSetOf<Cell>()
+    for (run in rowRuns)
+        for (x in run.start until run.end)
+            cells.add(Cell(x, run.row))
+    val draft = StageMeshAuthor(context);
+    val indices = mutableMapOf<ReliefVertex, Long>()
+    fun neighbours(x: Long, y: Long): Set<Cell> = setOf(Cell(x - 1L, y - 1L), Cell(x, y - 1L), Cell(x - 1L, y), Cell(x, y))
+        .intersect(cells)
+    // [STAGE-49] Separate diagonally touching occupancy fans at each lattice vertex.
+    fun vertex(point: PixelDepth, owner: Cell): Long {
+        val fanOwner = if (
+            point.x != point.x.toLong().toDouble() || point.y != point.y.toLong().toDouble()
+        ) owner else {
+            val adjacent = neighbours(point.x.toLong(), point.y.toLong());
+            val pending = mutableListOf(owner);
+            val fan = mutableSetOf<Cell>()
+            while (pending.isNotEmpty()) {
+                val cell = pending.removeAt(pending.lastIndex);
+                if (!fan.add(cell))
+                    continue
+                for (
+                    other in listOf(
+                        Cell(cell.x - 1L, cell.y),
+                        Cell(cell.x + 1L, cell.y),
+                        Cell(cell.x, cell.y - 1L),
+                        Cell(cell.x, cell.y + 1L)
+                    )
+                )
+                    if (other in adjacent && other !in fan)
+                        pending.add(other)
+            }
+            requireNotNull(fan.minOrNull())
+        }
+        val vertexKey = ReliefVertex(point.x, point.y, point.depth, fanOwner)
+        return indices.getOrPut(vertexKey) {
+            draft.vertex(
+                NativeVec3.binary32((point.x / w - 0.5) * wx, -point.depth, (0.5 - point.y / h) * hz)
+            )
+        }
+    }
+    fun face(owner: Cell, points: List<PixelDepth>) {
+        draft.face(points.map {
+            vertex(it, owner)
+        }.toLongArray())
+    }
+    for (cell in cells) {
+        val x = cell.x.toDouble();
+        val y = cell.y.toDouble()
+        // [STAGE-50] Inset only diagonal-contact corners and omit internal side walls.
+        if (cornerInsetPx != 0.0) {
+            require(cornerInsetPx > 0.0 && cornerInsetPx < 0.25)
+            val corners = listOf(
+                PixelPoint(x, y),
+                PixelPoint(x + 1.0, y),
+                PixelPoint(x + 1.0, y + 1.0),
+                PixelPoint(x, y + 1.0)
+            );
+            val polygon = mutableListOf<PixelPoint>()
+            for ((i, point) in corners.withIndex()) {
+                val adjacent = neighbours(point.x.toLong(), point.y.toLong())
+                val diagonal = adjacent.size == 2 && adjacent.all {
+                    a -> adjacent.all {
+                        b -> a == b || (a.x != b.x && a.y != b.y)
+                    }
+                }
+                if (diagonal) {
+                    val before = corners[(i + 3) % 4];
+                    val after = corners[(i + 1) % 4]
+                    polygon.add(
+                        PixelPoint(
+                            point.x + (before.x - point.x) * cornerInsetPx,
+                            point.y + (before.y - point.y) * cornerInsetPx
+                        )
+                    )
+                    polygon.add(
+                        PixelPoint(
+                            point.x + (after.x - point.x) * cornerInsetPx,
+                            point.y + (after.y - point.y) * cornerInsetPx
+                        )
+                    )
+                } else polygon.add(point)
+            }
+            face(cell, polygon.map {
+                PixelDepth(it.x, it.y, depthM)
+            });
+            face(cell, polygon.reversed().map {
+                PixelDepth(it.x, it.y, 0.0)
+            })
+            for (i in polygon.indices) {
+                val a = polygon[i];
+                val b = polygon[(i + 1) % polygon.size]
+                val hidden = when {
+                    a.y == b.y && a.y == y -> Cell(cell.x, cell.y - 1L) in cells
+                    a.y == b.y && a.y == y + 1.0 -> Cell(cell.x, cell.y + 1L) in cells
+                    a.x == b.x && a.x == x -> Cell(cell.x - 1L, cell.y) in cells
+                    a.x == b.x && a.x == x + 1.0 -> Cell(cell.x + 1L, cell.y) in cells
+                    else -> false
+                }
+                if (!hidden)
+                    face(
+                        cell,
+                        listOf(
+                            PixelDepth(b.x, b.y, 0.0),
+                            PixelDepth(b.x, b.y, depthM),
+                            PixelDepth(a.x, a.y, depthM),
+                            PixelDepth(a.x, a.y, 0.0)
+                        )
+                    )
+            }
+        } else {
+            face(
+                cell,
+                listOf(
+                    PixelDepth(x, y, depthM),
+                    PixelDepth(x + 1, y, depthM),
+                    PixelDepth(x + 1, y + 1, depthM),
+                    PixelDepth(x, y + 1, depthM)
+                )
+            )
+            face(
+                cell,
+                listOf(
+                    PixelDepth(x, y + 1, 0.0),
+                    PixelDepth(x + 1, y + 1, 0.0),
+                    PixelDepth(x + 1, y, 0.0),
+                    PixelDepth(x, y, 0.0)
+                )
+            )
+            if (Cell(cell.x - 1, cell.y) !in cells)
+                face(
+                    cell,
+                    listOf(
+                        PixelDepth(x, y, 0.0),
+                        PixelDepth(x, y, depthM),
+                        PixelDepth(x, y + 1, depthM),
+                        PixelDepth(x, y + 1, 0.0)
+                    )
+                )
+            if (Cell(cell.x + 1, cell.y) !in cells)
+                face(
+                    cell,
+                    listOf(
+                        PixelDepth(x + 1, y + 1, 0.0),
+                        PixelDepth(x + 1, y + 1, depthM),
+                        PixelDepth(x + 1, y, depthM),
+                        PixelDepth(x + 1, y, 0.0)
+                    )
+                )
+            if (Cell(cell.x, cell.y - 1) !in cells)
+                face(
+                    cell,
+                    listOf(
+                        PixelDepth(x + 1, y, 0.0),
+                        PixelDepth(x + 1, y, depthM),
+                        PixelDepth(x, y, depthM),
+                        PixelDepth(x, y, 0.0)
+                    )
+                )
+            if (Cell(cell.x, cell.y + 1) !in cells)
+                face(
+                    cell,
+                    listOf(
+                        PixelDepth(x, y + 1, 0.0),
+                        PixelDepth(x, y + 1, depthM),
+                        PixelDepth(x + 1, y + 1, depthM),
+                        PixelDepth(x + 1, y + 1, 0.0)
+                    )
+                )
+        }
+    }
+    val obj = mesh(role, draft, material);
+    context.blender.objects.setWorldMatrix(obj, NativeMatrix4.translation(centre))
+    context.blender.properties.integers(obj, "source_mask_width_height_px", listOf(w, h));
+    context.blender.properties.integer(obj, "actual_source_mask_cells", cells.size.toLong());
+    geometryCache[key] = obj.mesh
+    return obj
+}
+
+private suspend fun StageGeometry.closedVolume(obj: NativeObject, stableSummation: Boolean = false): Double {
+    require(context.blender.topology.inspect(obj.mesh).edges.all {
+        it.isManifold
+    }) {
+        "Closed inlay/stone solid required"
+    }
+    val volume = if (!stableSummation) context.blender.topology.signedVolume(obj.mesh, obj.worldMatrix) else {
+        context.blender.meshes.calculateLoopTriangles(obj.mesh)
+        val points = obj.mesh.vertices.map {
+            obj.worldMatrix * it.position
+        }
+        val origin = (0..2).map {
+            axis -> context.numerics.accurateSum(points.map {
+                it[axis].toDouble()
+            }) / points.size
+        }
+        val relative = points.map {
+            p -> (0..2).map {
+                p[it].toDouble() - origin[it]
+            }
+        }
+        val terms = obj.mesh.loopTriangles.map {
+            triangle ->
+            val a = relative[triangle.vertices[0]];
+            val b = relative[triangle.vertices[1]];
+            val c = relative[triangle.vertices[2]]
+            a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] *
+                c[0])
+        }
+        context.numerics.accurateSum(terms) / 6.0
+    }
+    require(volume>0.0) {
+        "Positive inlay/stone volume required"
+    };
+    return volume
+}
+
+public suspend fun StageGeometry.boolean(
+    target: NativeObject,
+    cutter: NativeObject,
+    name: String,
+    operation: BooleanOperation,
+    solver: BooleanSolver
+) {
+    val modifier = context.blender.modifiers.add(target, BooleanModifier(name, operation, solver, cutter))
+    context.blender.modifiers.apply(target, ModifierSelection.Only(modifier), AttributePolicy.PRESERVE_OR_FAIL)
+}
+public suspend fun StageGeometry.removeConstruction(obj: NativeObject) {
+    val data = obj.mesh;
+    context.blender.objects.remove(obj, unlink = true)
+    if (data.users == 0L)
+        context.blender.meshes.remove(data)
+}
+
+// [STAGE-11] Partition actual saved stone, intersect literal source contours, cut the
+// matching cavity and verify the complete positive-volume conservation identity.
+suspend fun StageGeometry.maskReliefOnFrontSurface(
+    role: String,
+    centre: NativeVec3,
+    pixels: Pair<Long,
+    Long>,
+    runs: List<MaskRun>,
+    physicalM: Pair<Double,
+    Double>,
+    depthM: Double,
+    material: String,
+    surface: NativeObject,
+    projection: ConfigurationRecord
+): NativeObject {
+    require(projection.text("boolean_solver") == "MANIFOLD");
+    require(projection.text("mode") == "flush_cut_inlay")
+    context.blender.modifiers.applyAllInOrder(surface, AttributePolicy.PRESERVE_OR_FAIL);
+    context.blender.evaluate.updateViewLayer()
+    val source = surface.mesh;
+    val points = source.vertices.map {
+        surface.worldMatrix * it.position
+    };
+    val faces = source.polygons.map {
+        it.vertexIndices
+    }
+    // [STAGE-51] Measure the actual closed stone before partitioning and cavity subtraction.
+    val before = closedVolume(surface)
+    fun draft(offset: NativeVec3): StageMeshAuthor {
+        val d = StageMeshAuthor(context);
+        for (p in points)
+            d.vertex(p + offset);
+        for (f in faces)
+            d.face(f);
+        return d
+    }
+    val skin = mesh(
+        "construction.$role.actual_stone",
+        draft(NativeVec3.binary32(0.0, 0.0, 0.0)),
+        material
+    )
+    val cutter = mesh(
+        "construction.$role.inner_stone",
+        draft(NativeVec3.binary32(0.0, depthM, 0.0)),
+        material
+    )
+    boolean(
+        skin,
+        cutter,
+        "Actual front stone partition",
+        BooleanOperation.DIFFERENCE,
+        BooleanSolver.MANIFOLD
+    );
+    removeConstruction(cutter)
+    require(skin.mesh.polygons.isNotEmpty()) {
+        "Actual stone partition is empty"
+    }
+    val yy = skin.mesh.vertices.map {
+        it.position.y
+    };
+    val margin = projection.metres("volume_margin_m");
+    val span = yy.max() + margin * 2.0 - yy.min()
+    val origin = centre.withY(yy.max() + margin)
+    val relief = maskRelief(
+        "construction.$role.literal_contour",
+        origin,
+        pixels,
+        runs,
+        physicalM,
+        span,
+        material,
+        projection.scalarOr("source_corner_inset_px", 0.0)
+    );
+    val base = relief.mesh
+    geometryCache.entries.removeAll {
+        it.value == base
+    }
+    boolean(
+        relief,
+        skin,
+        "Literal contour in actual stone",
+        BooleanOperation.INTERSECT,
+        BooleanSolver.MANIFOLD
+    );
+    removeConstruction(skin)
+    if (base != relief.mesh && base.users == 0L)
+        context.blender.meshes.remove(base)
+    require(relief.mesh.polygons.isNotEmpty()) {
+        "Literal inlay misses actual stone"
+    }
+    context.blender.meshes.transform(relief.mesh, NativeMatrix4.translation(origin - centre));
+    context.blender.objects.setWorldMatrix(relief, NativeMatrix4.translation(centre));
+    context.blender.evaluate.updateViewLayer()
+    val gold = closedVolume(relief);
+    val mask = runs.sumOf {
+        it.end - it.start
+    } * physicalM.first * physicalM.second / (pixels.first * pixels.second) * depthM
+    require(gold <= mask * (1.0 + projection.scalar("volume_relative_tolerance"))) {
+        "Inlay exceeds literal contour depth envelope"
+    }
+    val cavity = context.blender.objects.createMesh("construction.$role.matching_cavity", context.blender.meshes
+        .copy(relief.mesh));
+    own(
+        cavity,
+        cavity.name,
+        context.blender.properties.string(surface, "aurora_material_region")
+    );
+    context.blender.objects.setWorldMatrix(cavity, relief.worldMatrix.copy())
+    context.blender.evaluate.updateViewLayer();
+    boolean(
+        surface,
+        cavity,
+        "Exact flush inlay cavity $role",
+        BooleanOperation.DIFFERENCE,
+        BooleanSolver.MANIFOLD
+    );
+    removeConstruction(cavity)
+    // [STAGE-52] Verify actual gold volume equals removed stone within owned tolerances.
+    val after = closedVolume(surface);
+    val delta = abs(before - after - gold);
+    require(
+        delta <= max(
+            projection.scalar("volume_absolute_tolerance_m3"),
+            gold * projection.scalar("volume_relative_tolerance")
+        )
+    ) {
+        "Inlay partition lost source stone volume"
+    }
+    context.blender.meshes.rename(relief.mesh, "$role.mesh");
+    own(relief, role, material)
+    context.blender.properties.boolean(relief, "actual_front_surface_inlay", true);
+    context.blender.properties.string(relief, "actual_inlay_mode", "flush_cut_cavity")
+    context.blender.properties.number(relief, "actual_inlay_depth_m", depthM);
+    context.blender.properties.number(relief, "actual_inlay_volume_m3", gold)
+    context.blender.properties.number(relief, "stone_volume_before_inlay_m3", before);
+    context.blender.properties.number(relief, "stone_volume_after_inlay_m3", after)
+    context.blender.properties.number(relief, "actual_partition_volume_error_m3", delta);
+    context.blender.properties.integers(relief, "source_mask_width_height_px", listOf(pixels.first, pixels.second));
+    context.blender.properties.integer(relief, "actual_source_mask_cells", runs.sumOf {
+        it.end - it.start
+    })
+    return relief
+}
+
+// [STAGE-12] Work in the exact inverse-yaw frame, probe its exposed flat face,
+// cut the matching cavity, verify volume and restore the caller's world frame finally.
+suspend fun StageGeometry.maskReliefOnOrientedSurface(
+    role: String,
+    centre: NativeVec3,
+    pixels: Pair<Long,
+    Long>,
+    runs: List<MaskRun>,
+    physicalM: Pair<Double,
+    Double>,
+    depthM: Double,
+    material: String,
+    surface: NativeObject,
+    projection: ConfigurationRecord,
+    yawDegrees: Double
+): NativeObject {
+    context.blender.modifiers.applyAllInOrder(surface, AttributePolicy.PRESERVE_OR_FAIL)
+    val angle = yawDegrees * PI / 180.0;
+    var c = cos(angle);
+    var s = sin(angle)
+    // [STAGE-53] Snap exact quarter-turn rotations before native matrix storage.
+    if (abs(yawDegrees / 90.0 - round(yawDegrees / 90.0))<1e-10) {
+        c = round(c);
+        s = round(s)
+    }
+    val rotation = NativeMatrix4.binary32(
+        doubleArrayOf(c, -s, 0.0, 0.0, s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    );
+    val inverse = rotation.inverted()
+    val original = surface.worldMatrix.copy();
+    context.blender.objects.setWorldMatrix(surface, inverse * original);
+    context.blender.evaluate.updateViewLayer()
+    lateinit var relief: NativeObject;
+    var gold = 0.0;
+    var delta = 0.0;
+    val samples = mutableListOf<Double>()
+    try {
+        val before = closedVolume(surface, true);
+        val requested = inverse * centre;
+        val back = requested + NativeVec3.binary32(0.0, depthM, 0.0)
+        relief = maskRelief(
+            role,
+            back,
+            pixels,
+            runs,
+            physicalM,
+            depthM,
+            material,
+            projection.scalar("source_corner_inset_px")
+        )
+        val tree = context.blender.queries.bvhFromMesh(surface.mesh, surface.worldMatrix);
+        val tolerance = projection.metres("planar_face_tolerance_m")
+        // [STAGE-54] Probe every literal front-face vertex against the actual exposed stone face.
+        for (vertex in relief.mesh.vertices) {
+            val point = relief.worldMatrix * vertex.position;
+            if (abs(point.y - requested.y)>tolerance)
+                continue
+            val start = point - NativeVec3.binary32(0.0, projection.metres("face_probe_offset_m"), 0.0)
+            val hit = tree.ray(
+                start,
+                NativeVec3.binary32(0.0, 1.0, 0.0),
+                projection.metres("face_probe_distance_m")
+            )
+            require(hit is SurfaceHit.Found && abs(hit.point.y - requested.y) <= tolerance) {
+                "Literal inlay requires its actual flat exposed face"
+            };
+            samples.add(abs(hit.point.y - point.y))
+        }
+        require(samples.isNotEmpty());
+        gold = closedVolume(relief, true)
+        val expected = runs.sumOf {
+            it.end - it.start
+        } * physicalM.first * physicalM.second / (pixels.first * pixels.second) * depthM
+        require(
+            abs(gold - expected) <= max(
+                projection.scalar("volume_absolute_tolerance_m3"),
+                expected * projection.scalar("volume_relative_tolerance")
+            )
+        )
+        val cavity = context.blender.objects.createMesh("construction.$role.matching_cavity", context.blender
+            .meshes.copy(relief.mesh));
+        own(
+            cavity,
+            cavity.name,
+            context.blender.properties.string(surface, "aurora_material_region")
+        );
+        context.blender.objects.setWorldMatrix(cavity, relief.worldMatrix.copy())
+        for (vertex in cavity.mesh.vertices)
+            if (abs(vertex.position.y + depthM) <= tolerance)
+                context.blender.meshes.setVertex(
+                    cavity.mesh,
+                    vertex.index,
+                    vertex.position.withY(vertex.position.y - projection.metres("face_cavity_outset_m"))
+                )
+        context.blender.meshes.update(cavity.mesh)
+        boolean(
+            surface,
+            cavity,
+            "Exact flat-face source inlay $role",
+            BooleanOperation.DIFFERENCE,
+            BooleanSolver.valueOf(projection.text("flat_face_boolean_solver"))
+        );
+        removeConstruction(cavity)
+        val after = closedVolume(surface, true);
+        delta = abs(before - after - gold);
+        require(
+            delta <= max(
+                projection.scalar("volume_absolute_tolerance_m3"),
+                gold * projection.scalar("volume_relative_tolerance")
+            )
+        )
+    } finally {
+        context.blender.objects.setWorldMatrix(surface, original);
+        context.blender.evaluate.updateViewLayer()
+    }
+    context.blender.objects.setWorldMatrix(relief, rotation * relief.worldMatrix)
+    context.blender.properties.string(relief, "actual_inlay_mode", "flush_flat_face_cut_cavity");
+    context.blender.properties.number(relief, "actual_inlay_depth_m", depthM)
+    context.blender.properties.number(relief, "actual_inlay_volume_m3", gold);
+    context.blender.properties.number(relief, "actual_partition_volume_error_m3", delta)
+    context.blender.properties.number(relief, "actual_inlay_face_yaw_deg", yawDegrees);
+    context.blender.properties.integer(relief, "actual_verified_flat_face_samples", samples.size.toLong());
+    context.blender.properties.number(relief, "actual_maximum_flush_surface_error_m", samples.max())
+    context.blender.evaluate.updateViewLayer();
+    return relief
+}

@@ -1,0 +1,97 @@
+package artwork.thenali.models.wall_frieze_register
+
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.architecture.*
+
+// Tentative artist composition;original ports,resources and complete source schema retained.
+class WallFriezeRegister : ArtistBlenderComponent<WallFriezeRegisterSchema>(WallFriezeRegisterSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-wall-frieze-register", "1.0.0")
+    val in_screen_stone = input(
+        "screen_stone",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-stone-material", "1.0.0", "screen_stone"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_accent_red = input(
+        "accent_red",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_red"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_accent_teal = input(
+        "accent_teal",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_teal"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_accent_blue = input(
+        "accent_blue",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_blue"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_gilt_material = input(
+        "gilt_material",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val out_frieze_register = output(
+        "frieze_register",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.walls.model.frieze_register")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val out_frieze_unit = output(
+        "frieze_unit",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.walls.model.frieze_unit")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val collectionOutputs = mapOf("frieze_register" to out_frieze_register, "frieze_unit" to out_frieze_unit)
+
+
+    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
+    override fun buildChoice()=artistBuild {
+        val source=measurements.boundView(schema.artistBindings)
+        val materials=source.records("saved_bindings").associate { b -> b.text("input_id") to assets.materialByEntity(
+            EntityMaterialLoadSpec(inputId=b.text("input_id"),producerComponent=b.text("component_id"),producerVersion=b.text("version"),
+                output=b.text("output_name"),entity=b.text("entity_id"),entityProperty=NativePropertyKey("aurora_entity_id"),method=AppendAllThenFirstEntityV1)) }
+        assets.requireMaterialParameters(materials.getValue("screen_stone"),SpecList.of(
+            MaterialParameterMatch(FieldPath.parse("frieze_screen_finish/attribute"),from(schema.friezeFinishAttribute)),
+            MaterialParameterMatch(FieldPath.parse("frieze_screen_finish/selector_mode"),from(schema.friezeFinishMode))))
+        val artist=FriezeRegisterArtist(this,schema,materials)
+        artist.buildPrototypes()
+        for((name,eid)in listOf("frieze_register" to "tenali.walls.model.frieze_register","frieze_unit" to "tenali.walls.model.frieze_unit")) {
+            val root=assemblies.collection(role(eid,nativeName=constant(name),properties=roleProperties(
+                property("aurora_entity_id",NativeMetadataType.Text,constant(eid)),property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-wall-frieze-register")),
+                property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0")),parameters)))
+            artist.realize(name,eid,root)
+            output(collectionOutputs.getValue(name),assemblies.finishCollection(root))
+        }
+    }
+    override fun captureChoice()=artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
+            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

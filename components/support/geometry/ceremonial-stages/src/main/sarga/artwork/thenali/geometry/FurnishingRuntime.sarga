@@ -1,0 +1,126 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+
+data class FurnishingMaterials(
+    val materials: Map<String,
+    NativeMaterial>,
+    val references: List<SavedComponentArtifact>
+)
+private data class MaterialContainer(val reference: SavedComponentArtifact, val bindings: MutableList<ConfigurationRecord>)
+
+// [TEN001-03] Carpet uses this same complete checked Material/source admission block.
+// [TEN016-03] Flag uses this complete shared Material/source admission algorithm.
+// [TEN042-03] Lamps use this complete shared Material/source admission algorithm.
+// [TEN084-03] Tied drapes use the complete exact Material/source admission loop.
+// [TEN083-03] Throne uses the complete exact Material/source admission loop.
+// [TEN037-03] Shared body of the original furnishing Material admission loop:
+// exact port/version/digest, once-per-container append, stable entity/owner/parameter hash.
+// Imported sources remain ordinary declared asset inputs; no storyboard API is used.
+// [TEN043-03] Minister source uses this exact saved Material/ordinary source admission loop.
+// [TEN075-03] Royal family source uses this exact saved Material/ordinary source admission loop.
+suspend fun loadFurnishingMaterials(
+    context: BlenderBuildContext,
+    configuration: ConfigurationValues,
+    sourceInputs: (String) -> CapturedInputFile
+): FurnishingMaterials {
+    context.blender.files.setBackupVersions(0L)
+    require(context.blender.objects.all().isEmpty()) {
+        "Model authoring starts in the owning empty scene"
+    }
+    val containers = linkedMapOf<String, MaterialContainer>();
+    val records = mutableListOf<SavedComponentArtifact>();
+    val materials = linkedMapOf<String, NativeMaterial>()
+    val bindings = configuration.records("values.surface_bindings")
+    for (i in 0L until bindings.size) {
+        val binding = bindings[i];
+        val refs = context.inputs.artifacts(binding.text("input_id"));
+        require(refs.size == 1L) {
+            "One exact saved Material required: " + binding.text("input_id")
+        };
+        val ref = refs[0L]
+        require(
+            ref.componentId == binding.text("component_id") && ref.componentVersion == binding.text("version") &&
+            ref.outputName == binding.text("source_output")
+        ) {
+            "Material port identity differs"
+        }
+        require(context.files.sha256(context.artifacts.savedPath(ref)) == ref.sha256) {
+            "Material artifact digest differs"
+        }
+        records.add(ref);
+        containers.getOrPut(ref.sha256) {
+            MaterialContainer(ref, mutableListOf())
+        }.bindings.add(binding)
+    }
+    for (container in containers.values) {
+        val loaded = context.blender.libraries.appendAllMaterials(container.reference)
+        for (binding in container.bindings) {
+            val matches = loaded.filter {
+                context.blender.properties.stringOr(it, "aurora_entity_id", "") == binding.text("entity_id")
+            }
+            require(matches.size == 1) {
+                "Stable Material entity must resolve once: " + binding.text("entity_id")
+            };
+            val material = matches[0]
+            require(
+                context.blender.properties.string(material, "aurora_component_id") == binding.text("component_id")
+            ) {
+                "Material owner differs"
+            }
+            val values = context.blender.properties.readConfigurationSnapshot(material, "aurora_parameters_json", container
+                .reference.contract)
+            require(
+                context.configurationIO.sha256(values, StructuredEncoding.PYTHON_JSON_SORTED_COMPACT_UTF8) ==
+                binding.text("parameters_sha256")
+            ) {
+                "Material measurement values differ"
+            }
+            materials[binding.text("region")] = material
+        }
+    }
+    val sources = configuration.records("values.sources")
+    for (i in 0L until sources.size) {
+        val source = sources[i]
+        val admitted = sourceInputs(source.text("path"))
+        require(admitted.sha256 == source.text("sha256")) {
+            "Approved original changed"
+        }
+    }
+    return FurnishingMaterials(materials, records)
+}
+
+// [TEN001-04] Carpet uses this same complete whole-root ownership/measurement block.
+// [TEN016-04] Flag uses this complete whole-root ownership/measurement algorithm.
+// [TEN084-04] Tied drapes use the complete whole-model ownership/snapshot loop.
+// [TEN083-04] Throne uses the exact whole-model ownership/snapshot loop.
+// [TEN037-04] Exact first-output collection ownership and original measurement metadata.
+// [TEN043-04] Minister root uses this exact first-output ownership/parameter/provenance block.
+suspend fun createFurnishingRoot(context: BlenderBuildContext, materials: FurnishingMaterials): NativeCollection {
+    val declaration = context.definition.outputs[0L];
+    val root = context.blender.collections.create(declaration.name)
+    context.blender.collections.linkChild(context.blender.scene.rootCollection, root)
+    context.blender.properties.string(root, "aurora_entity_id", declaration.entities[0L].entityId)
+    context.blender.properties.string(root, "aurora_component_id", context.componentId);
+    context.blender.properties.string(root, "aurora_component_version", context.componentVersion)
+    context.blender.properties.string(root, "aurora_component_type", "model")
+    context.blender.properties.writeConfigurationSnapshot(
+        root,
+        "aurora_parameters_json",
+        context.configuration,
+        FieldPath.parse("values"),
+        StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+    )
+    context.blender.properties.artifactReferencesAsJson(
+        root,
+        "aurora_source_artifacts_json",
+        materials.references,
+        StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+    )
+    context.blender.properties.boolean(root, "no_preview_additions", true);
+    return root
+}

@@ -1,0 +1,354 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.furniture.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+// Full source artistic equations/branches;managed forms,fields,casts,queries and topology are illustrative Common SDK calls.
+// [TEN083-17] Finished rear follows actual raked padding with complete radial
+// pearl ribs, outward jewels/layered lotus, mirrored real outer arch carving and leg trim.
+internal suspend fun ThroneArtist.buildRearAndArmTrim() {
+    val rear = v.record("rear_geometry");
+    fun ry(z: Double) = ay(z) - ar.metres("depth_m") / 2.0 - detail.metres("rear_padding_thickness_m") - rear
+        .metres("surface_lift_m")
+    val designed = rear.metreScalars("central_lotus_xyz_m");
+    val centre = n(designed[0L], ry(designed[2L]), designed[2L]);
+    val ends = art.values.vector2dBuilder();
+    val profiles = ar.records("profiles");
+    val p = profiles[1L]
+    for (i in 0L until rear.count("radial_count")) {
+        val theta = PI * i / (rear.count("radial_count") - 1L);
+        ends.append(
+            MetreVector2(
+                p.metres("half_width_m") * cos(theta),
+                p.metres("spring_z_m") + (p.metres("crown_z_m") - p.metres("spring_z_m")) * sin(theta)
+            )
+        )
+    }
+    val sideZ = rear.metreScalars("side_rib_end_z_m");
+    for (sign in listOf(-1, 1))
+        for (i in 0L until sideZ.size)
+            ends.append(MetreVector2(sign * p.metres("half_width_m"), sideZ[i]));
+    val bottomX = rear.metreScalars("bottom_rib_end_x_m");
+    for (i in 0L until bottomX.size)
+        ends.append(MetreVector2(bottomX[i], ar.metres("base_z_m")))
+    val endpoints = ends.freeze();
+    for (i in 0L until endpoints.size) {
+        val point = endpoints[i];
+        val end = n(point.x, ry(point.y), point.y);
+        val suffix = i.toString().padStart(2, '0');
+        tube(
+            "rear.radial_rib.$suffix",
+            LargeSequence.inline(listOf(centre, end)),
+            rear.metres("rib_radius_m"),
+            bezier = true
+        );
+        val count = max(2L, ceil((end - centre).length / rear.metres("pearl_pitch_m")).toLong());
+        val points = art.values.vector3Builder();
+        for (k in 0L until count)
+            points.append(
+                centre.lerp(end, k.toDouble() / (count - 1L)) + n(0.0, -rear.metres("pearl_front_lift_m"), 0.0)
+            );
+        g.beads(
+            "rear.radial_rib.$suffix.pearls",
+            points.freeze(),
+            art.values.doubles(count, rear.metres("pearl_radius_m")),
+            "pearl",
+            r.count("bead_segments"),
+            r.count("bead_rings")
+        );
+        val before = root.allObjects.toSet();
+        g.jewel(
+            "rear.rib_gem.$suffix",
+            zero(),
+            detail.metreVector64("rear_rib_gem_radii_m"),
+            if (i % 2L != 0L)
+                "ruby" else "emerald",
+                j,
+                r,
+                false
+            );
+        g.bakeFrame(
+            root.allObjects.toSet() - before,
+            end,
+            n(1.0, 0.0, 0.0),
+            n(0.0, -1.0, 0.0),
+            n(0.0, 0.0, 1.0)
+        )
+    }
+    val layers = rear.records("lotus_layers");
+    for (layer in 0L until layers.size) {
+        val spec = layers[layer];
+        val before = root.allObjects.toSet();
+        g.flower(
+            "rear.central_lotus.$layer",
+            zero(),
+            rear.metres("lotus_radius_m") * spec.scalar("scale"),
+            v.record("rear_lotus_geometry"),
+            r,
+            "gilt"
+        );
+        val group = root.allObjects.toSet() - before;
+        for (obj in group)
+            art.placements.bakeMetricFrame(obj, MetricMatrix4.rotationY(Angle.radians(spec.angleRadians("phase_deg"))));
+        g.bakeFrame(
+            group,
+            centre + n(0.0, -spec.metres("lift_m"), 0.0),
+            n(1.0, 0.0, 0.0),
+            n(0.0, -1.0, 0.0),
+            n(0.0, 0.0, 1.0)
+        )
+    }
+    val mount = v.record("rear_centre_mount");
+    g.ellipsoid(
+        "rear.central_ruby.support_cup",
+        centre + n(0.0, -mount.metres("cup_centre_lift_m"), 0.0),
+        mount.metreVector64("cup_radii_m"),
+        "gilt",
+        r.count("round_segments"),
+        r.count("small_rings")
+    );
+    val gemBefore = root.allObjects.toSet();
+    g.jewel(
+        "rear.central_ruby",
+        zero(),
+        rear.metreVector64("ruby_radii_m"),
+        "ruby",
+        j,
+        r,
+        true
+    );
+    g.bakeFrame(
+        root.allObjects.toSet() - gemBefore,
+        centre + n(0.0, -detail.metres("rear_gem_lift_m"), 0.0),
+        n(1.0, 0.0, 0.0),
+        n(0.0, -1.0, 0.0),
+        n(0.0, 0.0, 1.0)
+    )
+    for (original in root.allObjects.toList()) {
+        if (
+            listOf("arch.moulding.0.", "arch.floral.0.", "arch.pearl_border.0").none {
+                role(original).startsWith(it)
+            }
+        )
+            continue;
+        val obj = copy(original, "rear." + role(original));
+        bake(obj);
+        for (vertex in art.observations.metreVertices(obj))
+            art.topology.writeMetrePosition(
+                obj.mesh,
+                vertex.index,
+                vertex.position.withY(2.0 * ay(vertex.position.z) - vertex.position.y)
+            );
+    }
+    val mg = v.record("arch_moulding_geometry")
+    for (face in listOf("front", "rear"))
+        for (sign in listOf(-1, 1)) {
+        val x = sign * (profiles[0L].metres("half_width_m") + profiles[1L].metres("half_width_m")) / 2.0;
+        val count = ceil(
+            (profiles[0L].metres("spring_z_m") - ar.metres("base_z_m")) / mg.metres("vertical_outer_flower_pitch_m")
+        ).toLong()
+        for (i in 0L until count) {
+            val z = ar.metres("base_z_m") + (i + 0.5) * (profiles[0L].metres("spring_z_m") - ar.metres("base_z_m")) /
+            count;
+            val ny = if (face == "front") 1.0 else -1.0;
+            val normal = n(0.0, ny, 0.0);
+            val before = root.allObjects.toSet();
+            g.flower(
+                "arch.$face.outer_leg.$sign." + i.toString().padStart(2, '0'),
+                zero(),
+                mg.metres("vertical_outer_flower_radius_m"),
+                orn,
+                r,
+                "gilt"
+            );
+            g.bakeFrame(
+                root.allObjects.toSet() - before,
+                n(
+                    x,
+                    ay(z) + ny * (ar.metres("depth_m") / 2.0 + mg.metres("front_lift_m")),
+                    z
+                ),
+                n(-ny, 0.0, 0.0),
+                normal,
+                n(0.0, 0.0, 1.0)
+            )
+        }
+        if (face == "rear") {
+            val zs = rear.metreScalars("vertical_jewel_z_m");
+            for (i in 0L until zs.size) {
+                val before = root.allObjects.toSet();
+                g.jewel(
+                    "rear.outer_leg.$sign.jewel.$i",
+                    zero(),
+                    rear.metreVector64("vertical_jewel_radii_m"),
+                    if (i % 2L == 0L)
+                        "ruby" else "emerald",
+                        j,
+                        r,
+                        true
+                    );
+                g.bakeFrame(
+                    root.allObjects.toSet() - before,
+                    n(x, ay(zs[i]) - ar.metres("depth_m") / 2.0 - 0.028, zs[i]),
+                    n(1.0, 0.0, 0.0),
+                    n(0.0, -1.0, 0.0),
+                    n(0.0, 0.0, 1.0)
+                )
+            }
+        }
+        }
+    // [TEN083-18] Complete side-arm pearl outlines, sloping flower friezes, both
+    // pearl rails, vertical frieze and genuine outward-mounted alternating jewels.
+    val trim = v.record("arm_trim_geometry");
+    val outline = arm.metrePairs("side_profile_yz_m");
+    val ys = trim.metreScalars("upper_y_range_m");
+    val zs = trim.metreScalars("upper_z_endpoints_m")
+    for (sign in listOf(-1, 1)) {
+        val x = sign * (
+            arm.metres("centre_x_m") + arm.metres("bolster_width_m") / 2.0 + trim.metres("outer_surface_lift_m")
+        );
+        val centres = art.values.vector3Builder()
+        for (index in 0L until outline.size) {
+            val a = outline[index];
+            val b = outline[(index + 1L) % outline.size];
+            val pa = n(x, a.x, a.y);
+            val pb = n(x, b.x, b.y);
+            val count = max(1L, ceil((pb - pa).length / trim.metres("pearl_pitch_m")).toLong());
+            for (k in 0L until count)
+                centres.append(pa.lerp(pb, k.toDouble() / count))
+        };
+        val points = centres.freeze();
+        g.beads(
+            "arm.$sign.outer_pearl_edge",
+            points,
+            art.values.doubles(points.size, trim.metres("pearl_radius_m")),
+            "pearl",
+            r.count("bead_segments"),
+            r.count("bead_rings")
+        )
+        val half = trim.metres("frieze_half_height_m");
+        g.prism(
+            "arm.$sign.outer_frieze",
+            LargeSequence.inline(
+                listOf(
+                    MetreVector2(ys[0L], zs[0L] + half),
+                    MetreVector2(ys[1L], zs[1L] + half),
+                    MetreVector2(ys[1L], zs[1L] - half),
+                    MetreVector2(ys[0L], zs[0L] - half)
+                )
+            ),
+            trim.metres("frieze_thickness_m"),
+            n(
+                sign * (arm.metres("centre_x_m") + arm.metres("bolster_width_m") / 2.0),
+                0.0,
+                0.0
+            ),
+            n(0.0, 1.0, 0.0),
+            n(0.0, 0.0, 1.0),
+            "gilt",
+            trim.metres("frieze_bevel_m"),
+            r.count("bevel_segments")
+        )
+        for (i in 0L until trim.count("flower_count")) {
+            val t = (i + 0.5) / trim.count("flower_count");
+            val y = ys[0L] * (1.0 - t) + ys[1L] * t;
+            val z = zs[0L] * (1.0 - t) + zs[1L] * t;
+            val before = root.allObjects.toSet();
+            g.flower(
+                "arm.$sign.outer_flower." + i.toString().padStart(2, '0'),
+                zero(),
+                trim.metres("flower_radius_m"),
+                v.record("arm_frieze_ornament"),
+                r,
+                "gilt"
+            );
+            g.bakeFrame(
+                root.allObjects.toSet() - before,
+                n(x, y, z),
+                n(0.0, sign.toDouble(), 0.0),
+                n(sign.toDouble(), 0.0, 0.0),
+                n(0.0, 0.0, 1.0)
+            )
+        }
+        for (edge in listOf(-1, 1)) {
+            val count = ceil(hypot(ys[1L] - ys[0L], zs[1L] - zs[0L]) / trim.metres("pearl_pitch_m")).toLong();
+            val rail = art.values.vector3Builder();
+            for (i in 0L..count) {
+                val t = i.toDouble() / count;
+                rail.append(
+                    n(
+                        x,
+                        ys[0L] * (1.0 - t) + ys[1L] * t,
+                        zs[0L] * (1.0 - t) + zs[1L] * t + edge * (half - trim.metres("frieze_pearl_edge_inset_m"))
+                    )
+                )
+            };
+            g.beads(
+                "arm.$sign.frieze_pearl_rail.$edge",
+                rail.freeze(),
+                art.values.doubles(count + 1L, trim.metres("pearl_radius_m")),
+                "pearl",
+                r.count("bead_segments"),
+                r.count("bead_rings")
+            )
+        }
+        val vertical = trim.metreScalars("vertical_frieze_z_range_m");
+        g.box(
+            "arm.$sign.vertical_frieze",
+            MetreVector3(
+                sign * (arm.metres("centre_x_m") + arm.metres("bolster_width_m") / 2.0),
+                trim.metres("vertical_frieze_y_m"),
+                (vertical[0L] + vertical[1L]) / 2.0
+            ),
+            MetreVector3(
+                trim.metres("frieze_thickness_m"),
+                trim.metres("vertical_frieze_width_m"),
+                vertical[1L] - vertical[0L]
+            ),
+            "gilt",
+            trim.metres("frieze_bevel_m"),
+            r.count("bevel_segments")
+        )
+        val gems = trim.metrePairs("gems_yz_m");
+        for (i in 0L until gems.size) {
+            val before = root.allObjects.toSet();
+            g.jewel(
+                "arm.$sign.outer_jewel.$i",
+                zero(),
+                trim.metreVector64("gem_radii_m"),
+                if (i % 2L == 0L)
+                    "emerald" else "ruby",
+                    j,
+                    r,
+                    true
+                );
+            g.bakeFrame(
+                root.allObjects.toSet() - before,
+                n(x, gems[i].x, gems[i].y),
+                n(0.0, sign.toDouble(), 0.0),
+                n(sign.toDouble(), 0.0, 0.0),
+                n(0.0, 0.0, 1.0)
+            )
+        }
+    }
+}

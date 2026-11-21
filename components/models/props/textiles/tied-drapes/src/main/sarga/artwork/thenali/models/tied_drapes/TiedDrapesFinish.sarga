@@ -1,0 +1,76 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.operation.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// [TEN084-19] Final curve conversion/topology checks, actual triangle tangent metre
+// UVs for metal/thread/gems and whole-asset identity/count/placement metadata.
+internal suspend fun TiedDrapesGeometry.finish() {
+    for (obj in root.allObjects) {
+        solid(obj)
+        if (
+            ctx.blender.properties.string(obj, "aurora_material_region") in listOf("gold_thread", "antique_brass", "emerald")
+        ) {
+            ctx.blender.topology.triangulate(
+                obj.mesh,
+                ElementSelection.allFaces(obj.mesh),
+                AttributePolicy.PRESERVE_OR_FAIL
+            );
+            ctx.blender.meshes.update(obj.mesh)
+            val layer = ctx.blender.meshes.activeUvLayer(obj.mesh) ?: ctx.blender.meshes.createUvLayer(obj.mesh, "Actual surface metres");
+            var origin = native(0.0, 0.0, 0.0)
+            for (vertex in obj.mesh.vertices)
+                origin += vertex.position;
+            origin /= obj.mesh.vertices.size;
+            val policy = v.record("metric_surface_uv_policy")
+            for (face in obj.mesh.polygons) {
+                val normal = face.normal.normalized();
+                var seed = policy.vector("primary_axis_xyz")
+                if (abs(seed.dot(normal))>policy.scalar("alternate_axis_dot_threshold"))
+                    seed = policy.vector("alternate_axis_xyz")
+                val axis = (seed - normal * seed.dot(normal)).normalized();
+                val other = normal.cross(axis).normalized()
+                for (loopIndex in face.loopIndices) {
+                    val loop = obj.mesh.loops[loopIndex];
+                    val point = obj.mesh.vertices[loop.vertexIndex].position - origin;
+                    ctx.blender.meshes.setLoopUv(
+                        layer,
+                        loop.index,
+                        NativeVec2.binary32(point.dot(axis), point.dot(other))
+                    )
+                }
+            }
+            ctx.blender.properties.boolean(obj, "actual_metric_triangle_uv", true)
+        }
+        ctx.blender.properties.string(
+            obj,
+            "aurora_whole_asset_owner",
+            ctx.blender.properties.string(root, "aurora_entity_id")
+        )
+    }
+    ctx.blender.properties.integer(root, "actual_cloth_panel_count", v.count("cloth_panel_count"));
+    ctx.blender.properties.integer(root, "actual_emerald_rosette_count", 2L);
+    ctx.blender.properties.integer(root, "actual_tassel_count", 4L);
+    ctx.blender.properties.integer(root, "actual_header_tab_count", 4L)
+    ctx.blender.properties.string(root, "actual_panel_layout", v.text("panel_layout"));
+    ctx.blender.properties.recordAsJson(
+        root,
+        "placement_interface_json",
+        v.record("placement_interface"),
+        StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+    )
+    val ids = root.allObjects.map {
+        ctx.blender.properties.string(it, "aurora_entity_id")
+    };
+    require(ids.toSet().size == ids.size)
+}

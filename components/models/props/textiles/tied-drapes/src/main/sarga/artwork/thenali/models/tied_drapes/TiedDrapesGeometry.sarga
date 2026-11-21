@@ -1,0 +1,257 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.operation.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// [TEN084-04] Whole-model identity, exact source artifacts and source measurement snapshot.
+internal class TiedDrapesGeometry(
+    val ctx: BlenderBuildContext,
+    val schema: TiedDrapesSchema,
+    val sourceInputs: (String) -> CapturedInputFile,
+    val outputClaims: (NativeCollection) -> BlenderBuildResult
+) {
+    val v = ctx.configuration.record("values");
+    val r = v.record("resolution");
+    val binding = v.record("saved_region_binding");
+    val spec = v.record("rope_geometry");
+    val rg = v.record("rosette_geometry");
+    val hg = v.record("hem_geometry");
+    val header = v.record("header_geometry")
+    lateinit var root: NativeCollection;
+    lateinit var g: StageGeometry
+    val rearRotation = NativeMatrix4.rotationZ(Angle.radians(PI))
+    fun native(x: Double, y: Double, z: Double) = NativeVec3.binary32(x, y, z)
+    fun native(p: Vector3d) = native(p.x, p.y, p.z)
+    fun vector(p: NativeVec3) = Vector3d(p.x, p.y, p.z)
+    fun points(vararg values: NativeVec3) = LargeSequence.inline(values.map {
+        CurvePoint(it)
+    })
+    suspend fun tube(
+        role: String,
+        path: LargeSequence<NativeVec3>,
+        radius: Double,
+        material: String,
+        closed: Boolean = false
+    ) = solid(
+        g.tube(
+            role,
+            path.mapOwned {
+                CurvePoint(it)
+            },
+            radius,
+            material,
+            closed,
+            r.count("curve_resolution")
+        )
+    )
+    // [TEN084-05] Original topology weld/dissolve/normals/manifold/positive-volume checks.
+    suspend fun solid(obj: NativeObject): NativeObject {
+        if (obj.kind == NativeObjectKind.CURVE)
+            ctx.blender.objects.convertToMesh(obj)
+        ctx.blender.modifiers.applyAllInOrder(obj, AttributePolicy.PRESERVE_OR_FAIL)
+        ctx.blender.topology.mergeByDistance(
+            obj.mesh,
+            ElementSelection.allVertices(obj.mesh),
+            Length.metres(r.metres("minimum_topology_distance_m")),
+            AttributePolicy.PRESERVE_OR_FAIL
+        )
+        ctx.blender.topology.dissolveDegenerate(
+            obj.mesh,
+            ElementSelection.allEdges(obj.mesh),
+            Length.metres(1e-10),
+            AttributePolicy.PRESERVE_OR_FAIL
+        )
+        ctx.blender.topology.recalculateNormals(
+            obj.mesh,
+            ElementSelection.allFaces(obj.mesh),
+            AttributePolicy.PRESERVE_OR_FAIL
+        )
+        require(ctx.blender.topology.inspect(obj.mesh).edges.all {
+            it.isManifold
+        }) {
+            "Every final drape part must close: " + obj.name
+        }
+        if (ctx.blender.topology.signedVolume(obj.mesh)<0.0)
+            ctx.blender.topology.reverseFaces(
+                obj.mesh,
+                ElementSelection.allFaces(obj.mesh),
+                AttributePolicy.PRESERVE_OR_FAIL
+            )
+        require(ctx.blender.topology.signedVolume(obj.mesh)>1e-15) {
+            obj.name + " positive volume"
+        };
+        ctx.blender.meshes.update(obj.mesh);
+        return obj
+    }
+    suspend fun attribute(obj: NativeObject, name: String, values: LargeSequence<Double>) {
+        ctx.blender.attributes.writeFloat32(obj.mesh, name, AttributeDomain.POINT, values.mapOwned {
+            it.toFloat()
+        })
+    }
+    // [TEN084-06] Cubic smooth interpolation retains every authored knot/extremum.
+    fun profile(items: LargeSequence<ProfileStation<Double, Double>>, t: Double): Double {
+        for (index in 0L until items.size - 1L) {
+            val a = items[index];
+            val b = items[index + 1L];
+            if (t >= a.parameter && t <= b.parameter) {
+                var s = (t - a.parameter) / (b.parameter - a.parameter);
+                s = s * s * (3.0 - 2.0 * s);
+                return a.value + (b.value - a.value) * s
+            }
+        }
+        return if (t<items[0L].parameter) items[0L].value else items[items.size - 1L].value
+    }
+    fun zKnots(items: LargeSequence<Vector2d>) = LargeSequence.inline(
+        (0L until items.size).map {
+            ProfileStation(
+                (v.metres("cloth_top_z_m") - items[it].y) / v.metres("cloth_drop_m"),
+                items[it].x
+            )
+        }.sortedBy {
+            it.parameter
+        }
+    )
+    // [TEN084-07] Binary64 gradient normals and separate closed front/lining layers;
+    // exact saved embroidery channels/metric UVs remain native vertex-index aligned.
+    suspend fun currentGrid(
+        role: String,
+        carrier: OwnedVector3dMatrix,
+        uv: OwnedVector2dMatrix,
+        nu: Long,
+        nv: Long,
+        embroidery: Boolean = true,
+        oneStrip: Boolean = false
+    ): NativeObject {
+        val normals = ctx.buffers.mutableVector3dMatrix(nv + 1L, nu + 1L);
+        var normalY = 0.0
+        for (j in 0L..nv)
+            for (i in 0L..nu) {
+            val down = when (j) {
+                0L -> carrier[1L, i] - carrier[0L, i];
+                nv -> carrier[nv, i] - carrier[nv - 1L, i];
+                else -> (carrier[j + 1L, i] - carrier[j - 1L, i]) / 2.0
+            };
+            val across = when (i) {
+                0L -> carrier[j, 1L] - carrier[j, 0L];
+                nu -> carrier[j, nu] - carrier[j, nu - 1L];
+                else -> (carrier[j, i + 1L] - carrier[j, i - 1L]) / 2.0
+            };
+            val n = down.cross(across);
+            normals[j, i] = n / n.length;
+            normalY += normals[j, i].y
+            }
+        require(normalY / ((nv + 1L) * (nu + 1L))<0.0)
+        val draft = StageMeshAuthor(ctx);
+        val m = (nv + 1L) * (nu + 1L)
+        for (side in 0..1)
+            for (j in 0L..nv)
+                for (i in 0L..nu) {
+            val p = if (side == 0) carrier[j, i] + normals[j, i] * v.metres("cloth_thickness_m") else carrier[j, i] -
+            normals[j, i] * v.metres("lining_thickness_m");
+            draft.vertex(native(p), Vector2d(uv[j, i].x, uv[nv, i].y - uv[j, i].y))
+                }
+        for (side in 0L..1L)
+            for (j in 0L until nv)
+                for (i in 0L until nu) {
+            val a = side * m + j * (nu + 1L) + i;
+            val face = longArrayOf(a, a + 1L, a + nu + 2L, a + nu + 1L);
+            draft.face(if (side == 0L) face.reversedArray() else face)
+                }
+        val boundary = (0L..nu).toList() + (1L..nv).map {
+            it * (nu + 1L) + nu
+        } + (nu - 1L downTo 0L).map {
+            nv * (nu + 1L) + it
+        } + (nv - 1L downTo 1L).map {
+            it * (nu + 1L)
+        }
+        for (index in boundary.indices) {
+            val a = boundary[index];
+            val b = boundary[(index + 1) % boundary.size];
+            draft.face(a, b, b + m, a + m)
+        }
+        val obj = solid(g.mesh(role, draft, "crimson_silk", true));
+        require(obj.mesh.vertices.size == 2L * m) {
+            "Carrier indexing must remain stable"
+        }
+        val regions = ctx.buffers.doubleBuilder();
+        val eu = ctx.buffers.vector2dBuilder()
+        for (j in 0L..nv) {
+            val width = uv[j, nu].x;
+            for (i in 0L..nu) {
+                val distance = if (oneStrip) uv[j, i].x - (width - v.metres("border_width_m")) / 2.0 else min(uv[j, i]
+                    .x, width - uv[j, i].x);
+                regions.append(
+                    if (embroidery && distance >= 0.0 && distance <= v.metres("border_width_m") + 1e-8)
+                        1.0 else 0.0
+                    );
+                eu.append(Vector2d(distance, uv[nv, i].y - uv[j, i].y))
+            }
+        }
+        attribute(
+            obj,
+            binding.text("lining_attribute"),
+            ctx.buffers.concat(ctx.buffers.doubles(m, 0.0), ctx.buffers.doubles(m, 1.0))
+        )
+        attribute(
+            obj,
+            binding.text("embroidery_attribute"),
+            ctx.buffers.concat(regions.freeze(), ctx.buffers.doubles(m, 0.0))
+        );
+        attribute(
+            obj,
+            binding.text("geometry_embroidery_attribute"),
+            ctx.buffers.doubles(2L * m, 0.0)
+        )
+        val embroideryUv = eu.freeze();
+        val layer = ctx.blender.meshes.createUvLayer(obj.mesh, binding.text("embroidery_uv_layer"))
+        for (loop in obj.mesh.loops) {
+            val value = embroideryUv[loop.vertexIndex % m];
+            ctx.blender.meshes.setLoopUv(layer, loop.index, NativeVec2.binary32(value.x, value.y))
+        }
+        ctx.blender.meshes.setActiveRenderUv(obj.mesh, obj.mesh.uvLayers[0L]);
+        ctx.blender.meshes.setUvRenderEnabled(layer, false)
+        ctx.blender.properties.integer(obj, "actual_metric_carrier_rows", nv + 1L);
+        ctx.blender.properties.integer(obj, "actual_primary_pleat_count", v.count("fold_count_per_panel"));
+        ctx.blender.properties.boolean(obj, "actual_numeric_embroidery_region", true)
+        ctx.blender.properties.numbers(
+            obj,
+            "actual_cloth_front_lining_thickness_m",
+            listOf(v.metres("cloth_thickness_m"), v.metres("lining_thickness_m"))
+        )
+        ctx.blender.properties.string(
+            obj,
+            "embroidery_policy",
+            "Exact saved Material owns fine1.2mmembroidery normal relief; this mesh supplies actual metreUV and explicit front/border/lining regions. No Model shader construction or duplicate raised-height claim."
+        )
+        return obj
+    }
+    suspend fun build(): BlenderBuildResult {
+        // [TEN084-03] Exact saved Material/version/measurement and admitted source digests.
+        val loaded = loadFurnishingMaterials(ctx, ctx.configuration, sourceInputs);
+        root = createFurnishingRoot(ctx, loaded);
+        g = StageGeometry(
+            ctx,
+            root,
+            ctx.componentId,
+            ctx.componentVersion,
+            v.text("entity_namespace"),
+            loaded.materials
+        )
+        buildHeader();
+        buildPanels();
+        finish();
+        return outputClaims(root)
+    }
+}

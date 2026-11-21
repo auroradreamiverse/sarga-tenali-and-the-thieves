@@ -1,0 +1,291 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.furniture.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+// Full source artistic equations/branches;managed forms,fields,casts,queries and topology are illustrative Common SDK calls.
+// [TEN083-36] Replace genuine stone geometry with closed faceted ellipse/diamond
+// cuts, copying original saved Materials and assigning actual gemstone metre UVs.
+internal suspend fun ThroneArtist.facetStones() {
+    val cut = v.record("gem_cut_geometry");
+    val rings = cut.scalarPairs("radius_y_fraction_rings");
+    val radialSegments = cut.count("radial_segments")
+    for (obj in root.allObjects.toList()) {
+        if (
+            obj.kind != ArtworkObjectKind.Mesh || !role(obj).endsWith(".stone") || art.assemblies.properties.string(obj, "aurora_material_region") !in
+            listOf("emerald", "ruby")
+        )
+            continue;
+        val old = obj.mesh;
+        val positions = old.vertices.map {
+            it.position
+        };
+        val centre = n(
+            (positions.minOf {
+                it.x
+            } + positions.maxOf {
+                it.x
+            }) / 2.0,
+            (positions.minOf {
+                it.y
+            } + positions.maxOf {
+                it.y
+            }) / 2.0,
+            (positions.minOf {
+                it.z
+            } + positions.maxOf {
+                it.z
+            }) / 2.0
+        );
+        val radii = MetreVector3(
+            (positions.maxOf {
+                it.x
+            } - positions.minOf {
+                it.x
+            }) / 2.0,
+            (positions.maxOf {
+                it.y
+            } - positions.minOf {
+                it.y
+            }) / 2.0,
+            (positions.maxOf {
+                it.z
+            } - positions.minOf {
+                it.z
+            }) / 2.0
+        );
+        val field=MetricSurfaceField.Indexed { ring,k ->
+            val theta=(k+(if(ring%2L!=0L)cut.scalar("alternate_phase_fraction")else 0.0))*2*PI/radialSegments
+            var cx=cos(theta);var sz=sin(theta)
+            if(art.assemblies.properties.stringOr(obj,"actual_stone_outline","")=="diamond") {
+                cx=Math.copySign(cx*cx,cx);sz=Math.copySign(sz*sz,sz)
+            }
+            centre+n(radii.x*rings[ring].y*cx,radii.y*rings[ring].x,radii.z*rings[ring].y*sz)
+        }
+        val shape=art.solids.surface(field,SurfaceSampling.IndexedRows(rings.size,radialSegments,
+            vIndices=0L until radialSegments,wrapV=true,caps=Flat,quadSplit=FixedACDiagonal))
+        art.topology.replaceGeometry(obj,shape,ReplaceGeometrySpec(preserveMaterialSlots=true,nativeDataName=obj.name+".faceted_mesh"))
+        art.uv.projectField(obj,MetricUVField { p -> MetreVector2(p.x,p.z) },layerName="metric gemstone UV")
+        art.assemblies.properties.boolean(obj, "actual_closed_faceted_gemstone", true);
+        art.assemblies.properties.integer(obj, "actual_gem_radial_segments", radialSegments)
+    }
+}
+// [TEN083-37] Fit both actual front-mane root-cap skins to final head triangles
+// with signed inside tests, local displacement limits and real opposing separation.
+internal suspend fun ThroneArtist.fitRootCaps() {
+    art.observations.refresh();
+    val spec = v.record("front_mane_root_cap_fit")
+    for (
+        label in listOf("crest.left", "crest.right", "crest.centre", "arm_head.-1", "arm_head.1")
+    ) {
+        val head = root.allObjects.first {
+            role(it).startsWith("sculpture.$label.") && art.assemblies.properties.booleanOr(it, "actual_feline_head_surface", false)
+        };
+        val tree = polygonTree(head)
+        for (hair in root.allObjects) {
+            if (
+                !role(hair).startsWith("sculpture.$label.") || !art.assemblies.properties.has(hair, "actual_mane_cross_section_samples")
+            )
+                continue;
+            val cross = art.assemblies.properties.integer(hair, "actual_mane_cross_section_samples");
+            val half = art.observations.metreVertices(hair).size / 2L;
+            val indices = (0L until cross).toList() + (half until half + cross).toList();
+            val inverse = hair.worldMatrix.inverted();
+            var maximum = 0.0;
+            var changed = 0L;
+            val originals = indices.associateWith {
+                hair.worldMatrix * art.observations.metreVertices(hair)[it].position
+            }
+            for (index in indices) {
+                val original = originals.getValue(index);
+                var point = original.copy();
+                val pair = if (index<half) index else index - half;
+                val outward = (originals.getValue(pair) - originals.getValue(half + pair)).normalized()
+                for (attempt in 0L until spec.count("iterations")) {
+                    val hit = tree.nearest(point);
+                    require(hit is SurfaceHit.Found);
+                    val normal = hit.normal.normalized();
+                    val signed = (point - hit.point).dot(normal);
+                    val embed = spec.metres("inside_surface_embed_m") * (if ((index<half) == (normal.dot(outward) >=
+                        0.0)) 1 else 2);
+                    if (signed <= -embed)
+                        break;
+                    point -= normal * (signed + embed)
+                }
+                val hit = tree.nearest(point);
+                require(
+                    hit is SurfaceHit.Found && (point - hit.point).dot(hit.normal) <= spec.metres("maximum_signed_outside_m")
+                ) {
+                    "Actual root cap must fit inside the local head wall: " + hair.name + " $index"
+                };
+                val displacement = (point - original).length;
+                require(displacement <= spec.metres("maximum_vertex_projection_m")) {
+                    "Root-cap correction must remain local: " + hair.name + " $index $displacement"
+                };
+                maximum = max(maximum, displacement);
+                if (displacement>1e-8)
+                    changed++;
+                art.topology.writeMetrePosition(hair.mesh, index, inverse * point)
+            };
+            require(
+                (0L until cross).all {
+                    (art.observations.metreVertices(hair)[it].position - art.observations.metreVertices(hair)[half + it].position).length >= spec
+                        .metres("minimum_opposing_skin_separation_m")
+                }
+            ) {
+                "Actual cap skins must remain physically separate: " + hair.name
+            };
+            art.assemblies.properties.integer(hair, "actual_root_cap_vertices_fitted", changed);
+            art.assemblies.properties.number(hair, "actual_root_cap_maximum_projection_m", maximum)
+        }
+    }
+}
+internal data class HeadEvidence(
+    val entity: String,
+    val vertices: Long,
+    val edges: Long,
+    val faces: Long,
+    val digest: String,
+    val badLinkCounts: Map<String,
+    Long>,
+    val volume: Double
+) {
+    fun sameGeometry(other: HeadEvidence) = entity == other.entity && vertices == other.vertices && edges == other
+        .edges && faces == other.faces && digest == other.digest && badLinkCounts == other.badLinkCounts
+}
+// [TEN083-38] Final closed/positive head evidence hashes exact native Float32
+// coordinates plus signed32 loops/sizes/starts in native byte order, then verifies
+// byte-identical owning-context candidate save/reopen before framework publication.
+internal suspend fun ThroneArtist.headEvidence(stage:String):List<HeadEvidence> {
+    val samples=art.observations.geometryEvidence(GeometryEvidenceSpec(ownerComponent=componentId,
+        requireProperty=NativeBooleanProperty("actual_feline_head_surface",true),
+        fields=NativeFloat32PositionsSigned32LoopsCountsStarts,byteOrder=NativeByteOrder,
+        requireClosedPositive=true,expectedCount=5L,sortByEntityId=true))
+    return samples.map { HeadEvidence(it.entityId,it.vertexCount,it.edgeCount,it.faceCount,it.sha256,it.nonmanifoldLinkCounts,it.signedVolume) }
+}
+internal suspend fun ThroneArtist.finish() {
+    facetStones();
+    fitRootCaps();
+    val anatomy = ThroneAnatomyArtist(this)
+    for (obj in root.allObjects) {
+        require(obj.kind in listOf(ArtworkObjectKind.Mesh, ArtworkObjectKind.Curve)) {
+            "No camera/light/empty placeholders in the Model"
+        };
+        require((0..2).all {
+            abs(obj.scale[it] - 1.0)<1e-6
+        }) {
+            "Unit scale required: " + obj.name
+        };
+        art.assemblies.properties.string(
+            obj,
+            "aurora_whole_asset_owner",
+            art.observations.entityId(root)
+        )
+    }
+    art.assemblies.properties.integer(root, "actual_complete_seated_crest_lion_count", 3L);
+    art.assemblies.properties.integer(root, "actual_lion_head_arm_count", 2L);
+    art.assemblies.properties.integer(root, "actual_feet_count", 4L);
+    art.assemblies.properties.boolean(root, "no_preview_additions", true);
+    art.assemblies.properties.string(
+        root,
+        "approved_source_profile_policy",
+        v.record("source_measurement_evidence").text("policy")
+    )
+    art.assemblies.removeOrphanData(OwnedDataKinds.MeshAndCurve)
+    val ids = root.allObjects.map {
+        art.assemblies.properties.string(it, "aurora_entity_id")
+    };
+    require(ids.toSet().size == ids.size) {
+        "Every real part needs a unique stable entity"
+    };
+    require(
+        root.allObjects.none {
+            "_seed" in role(it) || role(it).startsWith("construction.")
+        }
+    ) {
+        "No construction geometry retained"
+    }
+    for (obj in root.allObjects) {
+        if (obj.kind != ArtworkObjectKind.Mesh)
+            continue;
+        if (
+            art.assemblies.properties.booleanOr(obj, "actual_feline_head_surface", false) || art.assemblies.properties.has(obj, "actual_mane_cross_section_samples") || art.assemblies.properties.has(obj, "actual_closed_cutter_count")
+        ) {
+            anatomy.outward(obj);
+            continue
+        }
+        art.topology.mergeByDistance(
+            obj.mesh,
+            ElementSelection.allVertices(obj.mesh),
+            Length.metres(1e-7),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        art.topology.dissolveDegenerate(
+            obj.mesh,
+            ElementSelection.allEdges(obj.mesh),
+            Length.metres(1e-7),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        art.topology.recalculateExterior(
+            obj.mesh,
+            ElementSelection.allFaces(obj.mesh),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        val closed = art.topology.inspect(obj.mesh).edges.all {
+            it.isManifold
+        };
+        if (closed && art.observations.signedMetreVolume(obj.mesh)<0.0)
+            art.topology.reverseFaces(
+                obj.mesh,
+                ElementSelection.allFaces(obj.mesh),
+                AttributePolicy.PRESERVE_OR_FAIL
+            );
+    }
+    val before = headEvidence("end_of_build_before_native_save");
+    art.assemblies.properties.structuredReportAsJson(
+        root,
+        "actual_end_of_build_head_evidence_json",
+        structuredReport {
+            records("$", before) {
+                row -> string("entity_id", row.entity);
+                integer("vertices", row.vertices);
+                integer("edges", row.edges);
+                integer("faces", row.faces);
+                string("actual_geometry_sha256", row.digest);
+                record("nonmanifold_link_face_counts") {
+                    for ((key, value) in row.badLinkCounts)
+                        integer(key, value)
+                };
+                number("signed_volume_m3", row.volume)
+            }
+        },
+        rootArray = true,
+        encoding = StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+    )
+    val rootId=art.observations.entityId(root)
+    art.publication.checkpointAndReopen(CheckpointReopenSpec(loadUI=false))
+    val after=headEvidence("owning_context_native_save_reopened")
+    require(before.size==after.size&&before.indices.all { before[it].sameGeometry(after[it]) })
+    root=art.observations.collectionByEntity(rootId)
+    art.assemblies.properties.boolean(root, "actual_head_native_roundtrip_verified", true)
+}

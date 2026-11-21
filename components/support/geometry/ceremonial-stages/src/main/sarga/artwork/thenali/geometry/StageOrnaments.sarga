@@ -1,0 +1,389 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// [STAGE-39] Arc-length stationing and the source closed cylindrical fringe topology.
+suspend fun StageGeometry.hemFringe(
+    role: String,
+    path: LargeSequence<NativeVec3>,
+    pitchM: Double,
+    radiusM: Double,
+    dropM: Double,
+    material: String,
+    segments: Long
+): NativeObject {
+    val lengths = context.buffers.mutableDoubles(path.size, 0.0)
+    for (i in 1L until path.size)
+        lengths[i] = lengths[i - 1L] + (path[i] - path[i - 1L]).length
+    val count = max(2L, ceil(lengths[path.size - 1L] / pitchM).toLong() + 1L);
+    val draft = StageMeshAuthor(context);
+    var span = 0L
+    for (thread in 0L until count) {
+        val target = lengths[path.size - 1L] * thread / (count - 1L)
+        while (span<path.size - 2L && lengths[span + 1L]<target)
+            span++
+        val p = path[span].lerp(
+            path[span + 1L],
+            (target - lengths[span]) / max(1e-12, lengths[span + 1L] - lengths[span])
+        );
+        val base = draft.vertexCount
+        for (z in listOf(0.0, -dropM))
+            for (k in 0L until segments) {
+            val theta = k * 2.0 * PI / segments;
+            draft.vertex(p + NativeVec3.binary32(radiusM * cos(theta), radiusM * sin(theta), z))
+            }
+        draft.face((0L until segments).map {
+            base + it
+        }.reversed().toLongArray());
+        draft.face((0L until segments).map {
+            base + segments + it
+        }.toLongArray())
+        for (k in 0L until segments)
+            draft.face(
+                base + k,
+                base + (k + 1L) % segments,
+                base + (k + 1L) % segments + segments,
+                base + k + segments
+            )
+    }
+    return mesh(role, draft, material, true)
+}
+
+// [STAGE-40] Original radial petals and scaled centre bead, with every shape/resolution
+// supplied by the owning Model's typed configuration record.
+suspend fun StageGeometry.flower(
+    role: String,
+    centre: NativeVec3,
+    scaleM: Double,
+    cfg: ConfigurationRecord,
+    res: ConfigurationRecord,
+    material: String = "gilt"
+) {
+    val petals = cfg.count("flower_petals")
+    for (i in 0L until petals) {
+        val theta = i * 2.0 * PI / petals;
+        val axis = NativeVec3.binary32(cos(theta), 0.0, sin(theta));
+        val length = cfg.metres("leaf_length_m")
+        leaf(
+            role + ".petal_" + i.toString().padStart(2, '0'),
+            centre,
+            axis,
+            scaleM,
+            scaleM * cfg.metres("leaf_width_m") / length,
+            scaleM * cfg.metres("leaf_depth_m") / length,
+            scaleM * cfg.metres("leaf_curl_m") / length,
+            material,
+            res.count("leaf_length_samples"),
+            res.count("leaf_width_samples")
+        )
+    }
+    val radius = cfg.metres("flower_centre_radius_m") * scaleM / cfg.metres("leaf_length_m")
+    ellipsoid(
+        "$role.centre",
+        centre,
+        Vector3d(radius, radius, radius),
+        material,
+        res.count("small_segments"),
+        res.count("small_rings")
+    )
+}
+
+// [STAGE-41] Gem, closed bezel, rigid beads, pearls, carved leaves and optional
+// recursively authored ruby satellites retain their independent measured settings.
+suspend fun StageGeometry.jewel(
+    role: String,
+    centre: NativeVec3,
+    radiiM: Vector3d,
+    gemMaterial: String,
+    cfg: ConfigurationRecord,
+    res: ConfigurationRecord,
+    ornament: Boolean
+) {
+    ellipsoid(
+        "$role.stone",
+        centre,
+        radiiM,
+        gemMaterial,
+        res.count("round_segments"),
+        res.count("small_rings")
+    )
+    val points = context.buffers.curvePointBuilder();
+    val beadBuilder = context.buffers.vector3Builder();
+    val tubeRadius = cfg.metres("gilt_bezel_tube_m")
+    for (i in 0L until res.count("round_segments")) {
+        val theta = i * 2.0 * PI / res.count("round_segments")
+        points.append(
+            CurvePoint(
+                centre + NativeVec3.binary32(
+                    (radiiM.x + tubeRadius) * cos(theta),
+                    radiiM.y * 0.2,
+                    (radiiM.z + tubeRadius) * sin(theta)
+                )
+            )
+        )
+    }
+    tube(
+        "$role.bezel",
+        points.freeze(),
+        tubeRadius,
+        "gilt",
+        true,
+        res.count("curve_resolution")
+    )
+    for (i in 0L until cfg.count("gem_rim_bead_count")) {
+        val theta = i * 2.0 * PI / cfg.count("gem_rim_bead_count")
+        beadBuilder.append(
+            centre + NativeVec3.binary32(
+                (radiiM.x + 2.0 * tubeRadius) * cos(theta),
+                0.0,
+                (radiiM.z + 2.0 * tubeRadius) * sin(theta)
+            )
+        )
+    }
+    val beadMaterial = if (ornament && cfg.has("green_bezel_bead_material")) cfg.text("green_bezel_bead_material") else "gilt"
+    val beadRadius = if (ornament && cfg.has("green_bezel_bead_radius_m")) cfg.metres("green_bezel_bead_radius_m") else cfg
+        .metres("bezel_bead_radius_m")
+    val beadCentres = beadBuilder.freeze();
+    val beadRadii = context.buffers.doubles(beadCentres.size, beadRadius)
+    beads(
+        "$role.bezel_beads",
+        beadCentres,
+        beadRadii,
+        beadMaterial,
+        res.count("bead_segments"),
+        res.count("bead_rings")
+    )
+    if (ornament) {
+        for (number in 0L until cfg.count("green_leaf_pearl_count")) {
+            val theta = (number + 0.5) * 2.0 * PI / cfg.count("green_leaf_pearl_count")
+            val p = centre + NativeVec3.binary32(
+                (radiiM.x + cfg.metres("green_ornament_leaf_length_m") * 0.55) * cos(theta),
+                0.0,
+                (radiiM.z + cfg.metres("green_ornament_leaf_length_m") * 0.55) * sin(theta)
+            );
+            val radius = cfg.metres("green_leaf_pearl_radius_m")
+            ellipsoid(
+                role + ".leaf_pearl_" + number.toString().padStart(2, '0'),
+                p,
+                Vector3d(radius, radius, radius),
+                "pearl",
+                res.count("bead_segments"),
+                res.count("bead_rings")
+            )
+        }
+        for (i in 0L until cfg.count("green_ornament_leaf_count")) {
+            val theta = i * 2.0 * PI / cfg.count("green_ornament_leaf_count");
+            val axis = NativeVec3.binary32(cos(theta), 0.0, sin(theta))
+            val base = centre + NativeVec3.binary32(
+                (radiiM.x + 2.0 * tubeRadius) * axis.x,
+                radiiM.y * 0.4,
+                (radiiM.z + 2.0 * tubeRadius) * axis.z
+            )
+            leaf(
+                role + ".carved_leaf_" + i.toString().padStart(2, '0'),
+                base,
+                axis,
+                cfg.metres("green_ornament_leaf_length_m"),
+                cfg.metres("green_ornament_leaf_width_m"),
+                cfg.metres("green_ornament_leaf_depth_m"),
+                cfg.metres("green_ornament_leaf_depth_m"),
+                "gilt",
+                res.count("leaf_length_samples"),
+                res.count("leaf_width_samples")
+            )
+        }
+    }
+    val satellites = if (cfg.has("green_satellite_ruby_count")) cfg.count("green_satellite_ruby_count") else 0L
+    if (ornament && satellites != 0L)
+        for (number in 0L until satellites) {
+        val theta = number * 2.0 * PI / satellites;
+        val radius = cfg.metres("green_satellite_radius_m")
+        jewel(
+            role + ".satellite_ruby_" + number.toString().padStart(2, '0'),
+            centre + NativeVec3.binary32(radius * cos(theta), 0.0, radius * sin(theta)),
+            cfg.metreVector64("green_satellite_ruby_radii_m"),
+            "ruby",
+            cfg,
+            res,
+            false
+        )
+        }
+}
+
+// [STAGE-42] Turned measured head, fractional skirt profile and original thread sweep.
+suspend fun StageGeometry.tassel(role: String, anchor: NativeVec3, cfg: ConfigurationRecord, res: ConfigurationRecord) {
+    lathe(
+        "$role.turned_head",
+        anchor,
+        cfg.metrePairs("tassel_radius_height_profile_m"),
+        "gilt",
+        res.count("small_segments")
+    )
+    val h = cfg.metres("tassel_drop_m");
+    val r = cfg.metres("tassel_radius_m");
+    val fractions = cfg.scalarPairs("tassel_skirt_radius_height_fraction");
+    val profile = context.buffers.vector2dBuilder()
+    for (i in 0L until fractions.size)
+        profile.append(Vector2d(r * fractions[i].x, -h * fractions[i].y))
+    lathe(
+        "$role.silken_skirt",
+        anchor,
+        profile.freeze(),
+        "gilt",
+        res.count("small_segments")
+    )
+    for (i in 0L until cfg.count("tassel_thread_count")) {
+        val theta = i * 2.0 * PI / cfg.count("tassel_thread_count");
+        val co = NativeVec3.binary32(cos(theta), sin(theta), 0.0)
+        val points = LargeSequence.inline(
+            listOf(
+                CurvePoint(anchor + co * (r * 0.45) + NativeVec3.binary32(0.0, 0.0, -h * 0.35)),
+                CurvePoint(anchor + co * (r * 0.80) + NativeVec3.binary32(0.0, 0.0, -h * 0.55)),
+                CurvePoint(anchor + co * r + NativeVec3.binary32(0.0, 0.0, -h))
+            )
+        )
+        tube(
+            role + ".thread_" + i.toString().padStart(2, '0'),
+            points,
+            cfg.metres("tassel_thread_radius_m"),
+            "gilt",
+            false,
+            res.count("curve_resolution")
+        )
+    }
+}
+
+data class FittedBandFrame(
+    val centre: NativeVec3,
+    val tangent: NativeVec3,
+    val normal: NativeVec3,
+    val across: NativeVec3
+)
+
+// [STAGE-43] Interpolate supplied guides/normals, project centre and both physical
+// band edges onto actual sculpture, close its volume and retain edge beads/frames.
+suspend fun StageGeometry.fittedBand(
+    role: String,
+    target: NativeObject,
+    spec: ConfigurationRecord,
+    lift: NativeVec3,
+    material: String,
+    res: ConfigurationRecord
+): List<FittedBandFrame> {
+    context.blender.evaluate.updateViewLayer();
+    val guides = spec.metreVectors("guide_points_xyz_m");
+    val normals = spec.vectors("outward_normals_xyz")
+    val samples = mutableListOf<Pair<NativeVec3, NativeVec3>>();
+    val perInterval = spec.count("samples_per_interval")
+    for (index in 0L until guides.size - 1L)
+        for (k in 0L until perInterval) {
+        val t = k.toDouble() / perInterval;
+        samples.add(
+            (guides[index].lerp(guides[index + 1L], t) + lift) to normals[index].lerp(normals[index + 1L], t)
+                .normalized()
+        )
+        }
+    samples.add(
+        (guides[guides.size - 1L] + lift) to normals[normals.size - 1L].normalized()
+    )
+    val centres = mutableListOf<NativeVec3>();
+    val surfaceNormals = mutableListOf<NativeVec3>();
+    val distance = spec.metres("projection_distance_m")
+    for ((point, normal) in samples) {
+        val hit = context.blender.queries.objectRay(target, point + normal * (distance / 2.0), -normal, Length
+            .metres(distance));
+        require(hit is SurfaceHit.Found) {
+            "Band guide must contact the actual sculpture"
+        };
+        centres.add(hit.point);
+        surfaceNormals.add(hit.normal.normalized())
+    }
+    val draft = StageMeshAuthor(context);
+    val frames = mutableListOf<FittedBandFrame>();
+    val edgePaths = listOf(mutableListOf<NativeVec3>(), mutableListOf<NativeVec3>())
+    for (index in centres.indices) {
+        val centre = centres[index];
+        val normal = surfaceNormals[index];
+        var tangent = centres[min(index + 1, centres.lastIndex)] - centres[max(0, index - 1)];
+        tangent = (tangent - normal * tangent.dot(normal)).normalized();
+        val across = normal.cross(tangent).normalized()
+        val edges = mutableListOf<Pair<NativeVec3, NativeVec3>>()
+        for (sign in listOf(-1, 1)) {
+            val guide = centre + across * (sign * spec.metres("width_m") / 2.0);
+            val hit = context.blender.queries.objectRay(target, guide + normal * (distance / 2.0), -normal, Length
+                .metres(distance));
+            require(hit is SurfaceHit.Found) {
+                "Band edge must contact sculpture"
+            };
+            edges.add(hit.point to hit.normal.normalized())
+        }
+        val vertices = listOf(
+            edges[0].first - edges[0].second * spec.metres("embed_m"),
+            edges[1].first - edges[1].second * spec.metres("embed_m"),
+            edges[1].first + edges[1].second * spec.metres("proud_m"),
+            edges[0].first + edges[0].second * spec.metres("proud_m")
+        )
+        for (p in vertices)
+            draft.vertex(p);
+        edgePaths[0].add(vertices[3]);
+        edgePaths[1].add(vertices[2]);
+        frames.add(
+            FittedBandFrame(centre + normal * spec.metres("proud_m"), tangent, normal, across)
+        )
+    }
+    draft.face(3L, 2L, 1L, 0L)
+    for (index in 0L until centres.size - 1L)
+        for (k in 0L..3L)
+            draft.face(
+                4L * index + k,
+                4L * index + (k + 1L) % 4L,
+                4L * (index + 1L) + (k + 1L) % 4L,
+                4L * (index + 1L) + k
+            )
+    val last = 4L * (centres.size - 1L);
+    draft.face(last, last + 1L, last + 2L, last + 3L);
+    val obj = mesh(role, draft, material, true)
+    context.blender.topology.recalculateNormals(
+        obj.mesh,
+        ElementSelection.allFaces(obj.mesh),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    require(context.blender.topology.inspect(obj.mesh).edges.all {
+        it.isManifold
+    });
+    require(context.blender.topology.absoluteVolume(obj.mesh)>0.0)
+    context.blender.properties.integer(obj, "actual_fitted_band_contact_samples", 2L * centres.size)
+    for ((side, path) in edgePaths.withIndex()) {
+        tube(
+            "$role.edge_$side",
+            LargeSequence.inline(path.map {
+                CurvePoint(it)
+            }),
+            spec.metres("edge_radius_m"),
+            material,
+            false,
+            res.count("curve_resolution")
+        )
+        val stations = path.filterIndexed {
+            index, _ -> index.toLong() % spec.count("bead_station_step") == 0L
+        };
+        beads(
+            "$role.beaded_edge_$side",
+            LargeSequence.inline(stations),
+            context.buffers.doubles(stations.size.toLong(), spec.metres("bead_radius_m")),
+            material,
+            res.count("bead_segments"),
+            res.count("bead_rings")
+        )
+    }
+    return frames
+}

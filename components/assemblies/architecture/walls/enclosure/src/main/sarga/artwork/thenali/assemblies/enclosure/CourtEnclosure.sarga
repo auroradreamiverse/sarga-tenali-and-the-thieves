@@ -1,0 +1,76 @@
+package artwork.thenali.assemblies.enclosure
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+
+// [TEN007-01] Original identity and every declared input/output/resource port.
+class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosureSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-enclosure", "1.0.0")
+    private val in_side_walls = input( "side_walls", BlenderCollectionAsset.contract, source = ComponentOutputSource("tenali-court-wall-side-walls", "1.0.0", "side_walls"), cardinality = Cardinality.exactly(1L) )
+    private val in_entry_closed = input( "entry_closed", BlenderCollectionAsset.contract, source = ComponentOutputSource("tenali-court-entry-walls", "1.0.0", "entry_walls_closed"), cardinality = Cardinality.exactly(1L) )
+    private val in_entry_front_open = input( "entry_front_open", BlenderCollectionAsset.contract, source = ComponentOutputSource("tenali-court-entry-walls", "1.0.0", "entry_walls_front_open"), cardinality = Cardinality.exactly(1L) )
+    private val in_entry_both_open = input( "entry_both_open", BlenderCollectionAsset.contract, source = ComponentOutputSource("tenali-court-entry-walls", "1.0.0", "entry_walls_both_open"), cardinality = Cardinality.exactly(1L) )
+    private val out_enclosure_closed = output( "enclosure_closed", BlenderCollectionAsset.contract, entities = listOf(NativeEntityId("tenali.court.assembly.enclosure_closed")), cardinality = Cardinality.exactly(1L) )
+    private val out_enclosure_front_open = output( "enclosure_front_open", BlenderCollectionAsset.contract, entities = listOf(NativeEntityId("tenali.court.assembly.enclosure_front_open")), cardinality = Cardinality.exactly(1L) )
+    private val out_enclosure_both_open = output( "enclosure_both_open", BlenderCollectionAsset.contract, entities = listOf(NativeEntityId("tenali.court.assembly.enclosure_both_open")), cardinality = Cardinality.exactly(1L) )
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    private val commonRootProperties = roleProperties(
+        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-enclosure")),
+        property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
+        property("aurora_component_type", NativeMetadataType.Text, constant("assembly")),
+        snapshot,
+        resultProperty("aurora_source_artifacts_json", AssemblyValues.SourceRecords, NativeMetadataType.JsonText(SavedSourceRecords.schema, ConfigurationFormat.JSONSortedKeys)),
+        resultProperty("actual_bounds_xyz_m", AssemblyValues.CurrentBounds, NativeMetadataType.JsonText(ListType(ListType(LengthType(LengthUnit.METRE))), ConfigurationFormat.JSON)),
+        resultProperty("saved_child_count", AssemblyValues.SavedChildCount, NativeMetadataType.Integer),
+        resultProperty("saved_source_mesh_instance_count", AssemblyValues.SourceMeshCount, NativeMetadataType.Integer),
+        resultProperty("expected_evaluated_mesh_instances", AssemblyValues.SourceMeshCount, NativeMetadataType.Integer),
+        property("saved_child_content_preserved", NativeMetadataType.Boolean, constant(true)))
+    private val rootResultProperties = roleProperties(
+        property("bounds_method", NativeMetadataType.Text, constant("Conservative bounds of verified saved-child geometry at proper unit poses.")),
+        property("logical_mesh_identity_rule", NativeMetadataType.Text, constant("Ordered placement identity path followed by the unchanged saved source mesh entity identity.")),
+        property("representation", NativeMetadataType.Text, constant("native_packed_saved_collection_instances")))
+    private val root_enclosure_closed = role("enclosure_closed", nativeName = constant("enclosure_closed"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.enclosure_closed"))) + commonRootProperties + roleProperties(
+        property("variant", NativeMetadataType.Text, constant("enclosure_closed"))) + rootResultProperties)
+    private val root_enclosure_front_open = role("enclosure_front_open", nativeName = constant("enclosure_front_open"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.enclosure_front_open"))) + commonRootProperties + roleProperties(
+        property("variant", NativeMetadataType.Text, constant("enclosure_front_open"))) + rootResultProperties)
+    private val root_enclosure_both_open = role("enclosure_both_open", nativeName = constant("enclosure_both_open"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.enclosure_both_open"))) + commonRootProperties + roleProperties(
+        property("variant", NativeMetadataType.Text, constant("enclosure_both_open"))) + rootResultProperties)
+    override fun buildChoice() = artistBuild {
+        // [TEN007-02] [TEN007-03] [TEN007-04] [TEN007-06] One admitted source set; SDK owns native load/digest/count traversal.
+        val sources = assets.savedCollections(SavedSourcesSpec(
+            inputs = SavedCollectionInputs.of(input(in_side_walls), input(in_entry_closed), input(in_entry_front_open), input(in_entry_both_open)),
+            bindings = measurements.settings(schema.savedSources), policy = measurements.settings(schema.sourceLoading)))
+        // [TEN007-05] [TEN007-07] [TEN007-08] Exact mesh-only occurrences and selected cached/fallback bounds.
+        val variants = assemblies.savedCollectionVariants(sources, SavedCollectionVariantsSpec(
+            outputs = DeclaredCollectionOutputs.of(out_enclosure_closed, out_enclosure_front_open, out_enclosure_both_open),
+            variants = SpecList.of(measurements.settings(schema.variantEnclosureClosed(root_enclosure_closed)), measurements.settings(schema.variantEnclosureFrontOpen(root_enclosure_front_open)), measurements.settings(schema.variantEnclosureBothOpen(root_enclosure_both_open))),
+            scene = StaticAssemblySceneSpec(lifecycle = NewMetricScenePerFormalOutput, ordering = FormalOutputOrder,
+                onePerOutput = true, name = textExpression("{output}.static"), units = SceneUnitSpec.Metric(Length.metres(1.0)),
+                previewFree = true, active = FirstDeclared, removePrevious = OnlyWhenNoObjectsAndNoChildCollections),
+            counting = AssemblyCountSpec.MeshOnlyCollectionInstancesV1, bounds = measurements.settings(schema.sourceBounds),
+            // [TEN007-09] Primary library policy, both checkpoints, original relative paths and canonical rechecks.
+            storage = AssemblyStorageSpec.RequirePackedPrimarySources(checkpoints = BeforeAndAfter, relativeTo = FirstFormalOutputParent, method = NativePackAllPrimaryVerifyV1)))
+        output(out_enclosure_closed, variants["enclosure_closed"])
+        output(out_enclosure_front_open, variants["enclosure_front_open"])
+        output(out_enclosure_both_open, variants["enclosure_both_open"])
+    }
+    // [TEN007-99] First formal output entity, first source-truthy stored snapshot, same supplied capture file.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.Role(root_enclosure_closed), snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

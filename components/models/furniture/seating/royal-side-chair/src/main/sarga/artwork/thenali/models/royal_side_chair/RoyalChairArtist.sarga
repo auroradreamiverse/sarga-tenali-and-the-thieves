@@ -1,0 +1,977 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.furniture.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+class RoyalChairArtist(val art:BlenderArtwork,val source:BoundSourceView,val schema:RoyalSideChairSchema,
+    val outputs:Map<String,OutputPortKey<BlenderCollectionAsset>>,val sourceInputs:Map<String,AcceptedInput<SourceFileAsset>>) {
+    private val componentId="tenali-court-royal-side-chair"
+    // [TEN075-02] Common file binding alone loads independently locked family/variant records in this exact component/version/measurement directory.
+    private suspend fun owned(path: String, id: String): BoundSourceView {
+        val resource = when (path.substringAfterLast('/')) {
+            "court_royal_side_chairs.json" -> ResourceRef("measurement-sets/royal-side-chair/construction/court_royal_side_chairs.json")
+            "court_queen_chair.json" -> ResourceRef("measurement-sets/royal-side-chair/construction/court_queen_chair.json")
+            "court_priest_chair.json" -> ResourceRef("measurement-sets/royal-side-chair/construction/court_priest_chair.json")
+            else -> error("Internal measurement is not an admitted same-version sibling: " + path)
+        }
+        return art.measurements.boundOwnedSibling(
+            schema = schema,
+            sourceLabel = path,
+            file = resource,
+            format = ConfigurationFormat.JSON,
+            component = art.componentIdentity,
+            measurementId = id,
+            schemaVersion = 1L,
+            requireExactLogicalParent = art.measurements.logicalParent,
+            requiredSourceSuffix = ".json"
+        )
+    }
+    suspend fun compose() {
+        val selection = source;
+        val selected = selection;
+        val familyDocument = if (selected.text("measurement_kind") == "family") selection else owned(selected
+            .text("family_measurement_path"), selected.text("family_measurement_id"));
+        val family = familyDocument;
+        require(family.text("measurement_kind") == "family")
+        // Common canonical structured-value hashing supports schema-owned exclusion paths; no project JSON parser/value class is introduced.
+        val contractSha = art.measurements.canonicalDigest(
+            family,
+            StructuredEncoding.PYTHON_JSON_SORTED_COMPACT_UTF8,
+            exclude = listOf(
+                FieldPath.parse("family_contract_sha256"),
+                FieldPath.parse("variant_measurements[*].values_sha256")
+            )
+        )
+        require(
+            contractSha == family.text("family_contract_sha256") && (
+                selected.text("measurement_kind") == "family" || contractSha == selected.text("family_contract_sha256")
+            )
+        )
+        val variants = linkedMapOf<String, BoundSourceView>()
+        for (ref in family.records("variant_measurements")) {
+            require(
+                ref.text("component_id") == componentId && ref.text("version") == "1.0.0"
+            );
+            val value = if (
+                selected.text("measurement_kind") == "variant" && selected.text("variant") == ref.text("variant")
+            ) selected else owned(ref.text("measurement_path"), ref.text("measurement_id"));
+            require(
+                value.text("variant") == ref.text("variant") && art.measurements.canonicalDigest(value, StructuredEncoding
+                    .PYTHON_JSON_SORTED_COMPACT_UTF8) == ref.text("values_sha256")
+            );
+            require(
+                art.measurements.canonicalDigest(
+                    value,
+                    StructuredEncoding.PYTHON_JSON_SORTED_COMPACT_UTF8,
+                    exclude = listOf(FieldPath.parse("family_contract_sha256"))
+                ) == ref.text("geometry_values_sha256")
+            );
+            variants[ref.text("variant")] = value
+        }
+        // [TEN075-03] Admit all exact saved Materials and original source hashes from the family, before any geometry.
+        val admitted=art.assets.verifiedNamedMaterials(family.records("surface_bindings").map { b ->
+            VerifiedMaterialBindingSpec(region=b.text("region"),source=VerifiedEntityMaterialLoadSpec(inputId=b.text("input_id"),
+                producerComponent=b.text("component_id"),producerVersion=b.text("version"),output=b.text("source_output"),entity=b.text("entity_id"),
+                parameterDigest=b.text("parameters_sha256"),method=ArtifactBytesEntityOwnerStoredParametersV1,
+                entityProperty=MetadataKey.nativeProperty("aurora_entity_id",NativeMetadataType.Text),
+                parameterProperty=MetadataKey.nativeProperty("aurora_parameters_json",NativeMetadataType.Text),appendPolicy=OncePerDistinctArtifactContainer)) })
+        for(s in family.records("sources"))art.files.requireDigest(sourceInputs.getValue(s.text("path")),s.text("sha256"))
+        val materialMap=family.records("surface_bindings").associate { it.text("region") to admitted.material(it.text("region")) }
+        val r = family.record("resolution");
+        val binding = family.record("gilt_recess_binding");
+        val silk = family.record("silk_region_binding");
+        val roots = mutableListOf<ArtworkCollection>()
+        for (declaration in art.declaredOutputs) {
+            val kind = declaration.name.removeSuffix("_chair");
+            val vv = variants.getValue(kind);
+            val queen = kind == "queen"
+            // [TEN075-04] Preserve selection, independent variant identity/value hash, source provenance and contact metadata on each whole chair.
+            val root=art.assemblies.collection(art.role(declaration.entities[0L].entityId,nativeName=constant(declaration.name)))
+            roots+=root
+            art.assemblies.properties.string(root, "aurora_entity_id", declaration.entities[0L].entityId);
+            art.assemblies.properties.string(root, "aurora_component_id", componentId);
+            art.assemblies.properties.string(root, "aurora_component_version", "1.0.0");
+            art.assemblies.properties.string(root, "aurora_component_type", "model");
+            art.assemblies.properties.writeConfigurationSnapshot(
+                root,
+                "aurora_parameters_json",
+                selection,
+                FieldPath.parse("values"),
+                StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+            );
+            art.assemblies.properties.typedValue(root, "aurora_variant_measurements_json", vv, sortKeys = true);
+            art.assemblies.properties.string(root, "aurora_variant_measurement_id", "court_" + kind + "_chair");
+            art.assemblies.properties.string(
+                root,
+                "aurora_variant_measurements_sha256",
+                art.measurements.canonicalDigest(vv, StructuredEncoding.PYTHON_JSON_SORTED_COMPACT_UTF8)
+            );
+            art.assemblies.properties.artifactReferencesAsJson(
+                root,
+                "aurora_source_artifacts_json",
+                admitted.records,
+                StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+            );
+            art.assemblies.properties.typedValue(root, "contact_frame_json", vv.record("stage_interface"), sortKeys =
+                true);
+            art.assemblies.properties.boolean(root, "no_preview_additions", true)
+            // [TEN075-05] Preserve exact variant-owned camera/rake, shared materials and namespace before construction.
+            val g=art.forms.metric(MetricFormDefaults(root,componentId,"1.0.0",vv.text("entity_namespace"),materialMap,
+                uv=NativeDominantPlaneMetres,normals=RecalculateExterior,edgeFinish=MeasuredLiveBevelThenWeightedNormals))
+            val a = ChairArtist(art,g,vv,r,binding,true);
+            val fg = a.fg;
+            val bp = a.bp;
+            val arm = vv.record("arm_geometry");
+            val orn = a.ornament;
+            val w = a.width;
+            val d = a.depth;
+            val range = vv.lengths("apron_z_range_m");
+            val bottom = range[0L].inUnit(LengthUnit.METRE);
+            val top = range[1L].inUnit(LengthUnit.METRE);
+            val profile = vv.metrePairs("back_outer_profile_xz_m");
+            val padding = vv.metrePairs("back_padding_profile_xz_m")
+            suspend fun tube(
+                role: String,
+                points: LargeSequence<MetreVector3>,
+                radius: Double,
+                material: String = "gilt",
+                cyclic: Boolean = false,
+                poly: Boolean = true
+            ) = g.tube(
+                role,
+                points.curvePoints(),
+                radius,
+                material,
+                cyclic,
+                r.count("curve_resolution"),
+                poly
+            )
+            fun objects() = root.allObjects.toSet()
+            // [TEN075-12] Exact load-bearing apron, tapered sides, physical deck and measured carved feet with original flute and surface-fitting guards.
+            val cubeFaces = listOf(
+                longArrayOf(0, 2, 3, 1),
+                longArrayOf(4, 5, 7, 6),
+                longArrayOf(0, 1, 5, 4),
+                longArrayOf(2, 6, 7, 3),
+                longArrayOf(0, 4, 6, 2),
+                longArrayOf(1, 3, 7, 5)
+            )
+            for (side in listOf(-1, 1)) {
+                val half = (if (side>0) w / 2.0 else fg.metres("rear_frame_width_m") / 2.0) - fg.metres("corner_block_width_m") +
+                fg.metres("rail_join_embed_m");
+                val rail = g.prism(
+                    "frame.apron.frontback." + side,
+                    fixed2(
+                        MetreVector2(-half, bottom),
+                        MetreVector2(0.0, bottom - fg.metres("apron_centre_drop_m")),
+                        MetreVector2(half, bottom),
+                        MetreVector2(half, top),
+                        MetreVector2(-half, top)
+                    ),
+                    fg.metres("rail_depth_m"),
+                    p(
+                        y = side * (d / 2.0 - fg.metres("rail_depth_m") / 2.0 - fg.metres("rail_front_recess_m"))
+                    ),
+                    p(1.0),
+                    p(z = 1.0),
+                    "gilt",
+                    fg.metres("rail_bevel_m"),
+                    r.count("bevel_segments")
+                );
+                a.region(rail, fg.scalar("recess_value"))
+                val corners=mutableListOf<MetreVector3>()
+
+                for (z in listOf(bottom, top))
+                    for (
+                        y in listOf(
+                            -d / 2.0 + fg.metres("corner_block_depth_m") - fg.metres("rail_join_embed_m"),
+                            d / 2.0 - fg.metres("corner_block_depth_m") + fg.metres("rail_join_embed_m")
+                        )
+                    )
+                        for (inset in listOf(fg.metres("rail_depth_m"), 0.0))
+                            corners.add(p(side * (a.outerX(y) - fg.metres("rail_front_recess_m") - inset), y, z));
+                
+val draft=art.solids.cornerSolid(MetricCornerSolidSpec(corners,ordering=SourceBinaryBoxCorners))
+                g.bevel(
+                    g.mesh("frame.apron.side." + side, draft, "gilt"),
+                    fg.metres("rail_bevel_m"),
+                    r.count("bevel_segments")
+                )
+            }
+            val inset = fg.metres("deck_edge_inset_m");
+            val y0 = -d / 2.0 + inset;
+            val y1 = d / 2.0 - inset;
+            g.prism(
+                "frame.actual_seat_deck",
+                fixed2(
+                    MetreVector2(-a.outerX(y0) + inset, y0),
+                    MetreVector2(a.outerX(y0) - inset, y0),
+                    MetreVector2(a.outerX(y1) - inset, y1),
+                    MetreVector2(-a.outerX(y1) + inset, y1)
+                ),
+                fg.metres("seat_deck_thickness_m"),
+                p(
+                    z = top + fg.metres("seat_deck_lift_m") - fg.metres("seat_deck_thickness_m") / 2.0
+                ),
+                p(1.0),
+                p(y = 1.0),
+                "gilt",
+                fg.metres("rail_bevel_m"),
+                r.count("bevel_segments")
+            )
+            val footCentres = vv.metrePairs("foot_centres_xy_m");
+            val fc = vv.record("foot_carving")
+            for (number in 0L until footCentres.size) {
+                val centre = footCentres[number];
+                val dense = a.path(
+                    vv.metrePairs("foot_radius_z_profile_m").mapOwned {
+                        p(it.x, 0.0, it.y)
+                    },
+                    fc.count("samples_per_profile_span")
+                );
+                val pp = dense.mapOwned {
+                    MetreVector2(max(0.001, it.x), max(0.0, it.z))
+                };
+                val foot = g.lathe(
+                    "foot." + number + ".profile",
+                    p(centre.x, centre.y),
+                    pp,
+                    "gilt",
+                    r.count("round_segments")
+                );
+                val topZ = pp[pp.size - 1L].y
+                art.topology.mapMetreVertices(foot) { vertex ->
+                    val q = vertex.position;
+                    val dx = q.x - centre.x;
+                    val dy = q.y - centre.y;
+                    val radius = hypot(dx, dy);
+                    if (radius<1e-6)
+                        return@mapMetreVertices vertex.position;
+                    val theta = atan2(dy, dx);
+                    val gain = fc.metres("flute_depth_m") * max(0.0, sin(PI * q.z / topZ)).pow(0.65) * max(0.0, cos(fc
+                        .count("flute_count") * theta)).pow(fc.scalar("flute_power"));
+                    val factor = (radius - gain) / radius;
+                    p(centre.x + dx * factor, centre.y + dy * factor, q.z)
+                
+};;
+                a.solid(foot);
+                art.assemblies.properties.integer(foot, "actual_carved_flute_count", fc.count("flute_count"))
+                for (petal in 0L until fc.count("lotus_petal_count")) {
+                    val role = "foot." + number + ".actual_lotus_leaf." + petal;
+                    val theta = 2.0 * PI * petal / fc.count("lotus_petal_count");
+                    try {
+                        g.curvedSurfaceLeaf(
+                            role,
+                            foot,
+                            p(centre.x, centre.y),
+                            fc.metres("lotus_guide_radius_m") to fc.metres("lotus_guide_radius_m"),
+                            theta,
+                            fc.metres("lotus_root_z_m"),
+                            p(z = -1.0),
+                            fc.metres("lotus_length_m"),
+                            fc.metres("lotus_width_m"),
+                            fc.metres("lotus_depth_m"),
+                            fc.metres("lotus_curl_m"),
+                            fc.metres("lotus_surface_embed_m"),
+                            fc.metres("lotus_projection_distance_m"),
+                            fc.metres("lotus_projection_tolerance_m"),
+                            fc.count("lotus_projection_iterations"),
+                            "gilt",
+                            r.count("leaf_length_samples"),
+                            r.count("leaf_width_samples")
+                        )
+                    } catch (error: NativeSourceAssertionFailure) {
+                        if (error.sourceMessage.isNotEmpty())
+                            throw error;
+                        val matches = root.allObjects.filter {
+                            a.role(it) == role
+                        };
+                        require(matches.size == 1);
+                        a.solid(matches[0]);
+                        art.assemblies.properties.boolean(matches[0], "actual_surface_fitted_relief", true);
+                        art.assemblies.properties.number(matches[0], "actual_surface_embed_m", fc.metres("lotus_surface_embed_m"))
+                    }
+                }
+                val zs = fc.lengths("base_moulding_z_m");
+                for (end in 0L until zs.size) {
+                    val z = zs[end].inUnit(LengthUnit.METRE);
+                    var nearest = pp[0L];
+                    for (q in pp)
+                        if (abs(q.y - z)<abs(nearest.y - z))
+                            nearest = q;
+                    val points = art.values.vector3Builder();
+                    for (i in 0L until r.count("round_segments")) {
+                        val angle = 2.0 * PI * i / r.count("round_segments");
+                        points.append(
+                            p(centre.x + nearest.x * cos(angle), centre.y + nearest.x * sin(angle), z)
+                        )
+                    };
+                    tube(
+                        "foot." + number + ".base_moulding." + end,
+                        points.freeze(),
+                        fc.metres("moulding_radius_m"),
+                        cyclic = true
+                    )
+                }
+            }
+            for ((ix, side) in listOf(-1, 1).withIndex())
+                for (
+                    (iy, y) in listOf(
+                        -d / 2.0 + fg.metres("corner_block_depth_m") / 2.0,
+                        d / 2.0 - fg.metres("corner_block_depth_m") / 2.0
+                    ).withIndex()
+                ) {
+                val corners=mutableListOf<MetreVector3>()
+
+                for (z in listOf(bottom, top))
+                    for (
+                        yy in listOf(
+                            y - fg.metres("corner_block_depth_m") / 2.0,
+                            y + fg.metres("corner_block_depth_m") / 2.0
+                        )
+                    )
+                        for (inset in listOf(fg.metres("corner_block_width_m"), 0.0))
+                            corners.add(p(side * (a.outerX(yy) - inset), yy, z));
+                
+val draft=art.solids.cornerSolid(MetricCornerSolidSpec(corners,ordering=SourceBinaryBoxCorners))
+                g.bevel(
+                    g.mesh("frame.corner." + ix + "." + iy, draft, "gilt"),
+                    fg.metres("rail_bevel_m"),
+                    r.count("bevel_segments")
+                )
+                }
+            // [TEN075-13] Real MANIFOLD back aperture, independently padded faces, measured loft seat and nearest actual-cushion fitted piping.
+            val frame = a.backPrism("back.closed_gilt_frame", profile, bp.metres("depth_m"), 0.0, "gilt");
+            val hole = padding.mapOwned {
+                MetreVector2(
+                    it.x * (1.0 - bp.metres("hole_overlap_m")),
+                    it.y + bp.metres("hole_overlap_m")
+                )
+            };
+            val cutter = a.backPrism("construction.back.aperture", hole, bp.metres("depth_m") * 4.0, 0.0, "gilt");
+            a.cut(frame, cutter, BooleanSolver.MANIFOLD, applyPrior = false, deleteOrphanMesh = false);
+            a.region(frame, fg.scalar("recess_value"));
+            g.bevel(frame, bp.metres("frame_edge_round_m"), r.count("bevel_segments"));
+            a.backPrism(
+                "upholstery.back.front",
+                padding,
+                vv.metres("back_padding_depth_m"),
+                bp.metres("front_padding_centre_lift_m"),
+                "silk",
+                bp.metres("padding_bevel_m")
+            );
+            a.backPrism(
+                "upholstery.back.rear",
+                padding,
+                bp.metres("rear_padding_depth_m"),
+                bp.metres("rear_padding_centre_lift_m"),
+                "silk",
+                bp.metres("padding_bevel_m")
+            )
+            val seat = vv.record("seat_loft");
+            val surface = g.sectionLoft(
+                "upholstery.seat",
+                p(),
+                seat.lengthRows("sections"),
+                seat.scalar("section_power"),
+                "silk",
+                seat.count("segments"),
+                seat.count("samples_per_interval")
+            );
+            a.metricLoft(surface, seat.count("segments"));
+            val seam = art.values.vector3Builder();
+            val dimensions = vv.lengths("seat_clear_width_depth_m");
+            val rx = dimensions[0L].inUnit(LengthUnit.METRE) / 2.0;
+            val ry = dimensions[1L].inUnit(LengthUnit.METRE) / 2.0;
+            val rr = vv.metres("cushion_corner_radius_m")
+            for (
+                (sx, sy, begin) in listOf(
+                    Triple(1, 1, 0),
+                    Triple(-1, 1, 90),
+                    Triple(-1, -1, 180),
+                    Triple(1, -1, 270)
+                )
+            )
+                for (k in 0L..r.count("bevel_segments") * 2L) {
+                val angle = (begin + 90.0 * k / (r.count("bevel_segments") * 2L)) * PI / 180.0;
+                val y = fg.metres("seat_centre_y_m") + sy * (ry - rr) + rr * sin(angle);
+                val half = min(rx, a.outerX(y) - fg.metres("rail_depth_m"));
+                seam.append(
+                    p(
+                        sx * (half - rr) + rr * cos(angle),
+                        y,
+                        vv.metres("seat_top_z_m") - fg.metres("piping_z_drop_m")
+                    )
+                )
+                }
+            a.solid(surface);
+            val tree = g.actualSurfaceTree(surface);
+            val fitted = art.values.vector3Builder();
+            for (point in seam.freeze()) {
+                val hit = tree.nearest(point);
+                require(
+                    hit is SurfaceHit.Found && hit.distance <= fg.metres("seat_piping_max_projection_m")
+                );
+                fitted.append(hit.point + hit.normal * fg.metres("seat_piping_surface_lift_m"))
+            };
+            tube(
+                "upholstery.seat.actual_piping",
+                fitted.freeze(),
+                vv.metres("cushion_edge_piping_radius_m"),
+                "silk",
+                true,
+                false
+            )
+            // [TEN075-14] Source back castings, measured crown petals, crest gems, queen pearl spacing and complete rear reflection.
+            var before = objects();
+            for ((label, outline) in listOf("outer" to profile, "inner" to padding))
+                tube(
+                    "back.moulding." + label,
+                    outline.mapOwned {
+                    p(it.x, a.planeY(it.y) + bp.metres("depth_m") / 2.0, it.y)
+                    },
+                    fg.metres("moulding_radius_m"),
+                    cyclic = true,
+                    poly = false
+                )
+            val jewellery = vv.record("jewellery")
+            if (queen) {
+                val path = padding.mapOwned {
+                    p(
+                        it.x,
+                        a.planeY(it.y) + bp.metres("depth_m") / 2.0 + jewellery.metres("border_pearl_diameter_m") *
+                        0.28,
+                        it.y
+                    )
+                };
+                val lengths = art.values.mutableDoubles(path.size + 1L, 0.0);
+                for (i in 0L until path.size)
+                    lengths[i + 1L] = lengths[i] + (path[(i + 1L) % path.size] - path[i]).length;
+                val count = max(
+                    3L,
+                    truncate(lengths[path.size] / jewellery.metres("pearl_pitch_m")).exactCount()
+                );
+                val centres = art.values.vector3Builder();
+                for (i in 0L until count) {
+                    val distance = i * lengths[path.size] / count;
+                    var index = 0L;
+                    while (lengths[index + 1L]<distance)
+                        index++;
+                    centres.append(
+                        path[index].lerp(
+                            path[(index + 1L) % path.size],
+                            (distance - lengths[index]) / (lengths[index + 1L] - lengths[index])
+                        )
+                    )
+                };
+                g.beads(
+                    "back.pearl_inner_border",
+                    centres.freeze(),
+                    LargeSequence.generate(count) {
+                        jewellery.metres("border_pearl_diameter_m") / 2.0
+                    },
+                    "pearl",
+                    r.count("bead_segments"),
+                    r.count("bead_rings")
+                )
+            }
+            a.casting("back.source_casting", vv.record("source_numeric_reliefs.back"));
+            val crown = vv.record("crown_sculpture");
+            val petals = crown.records("petals");
+            for (i in 0L until petals.size) {
+                val petal = petals[i];
+                val start = a.backPoint(petal.pixel("root_px"), crown.metres("surface_lift_m"));
+                val end = a.backPoint(petal.pixel("tip_px"), crown.metres("surface_lift_m"));
+                val ob = a.leaf(
+                    "back.crown.petal." + i,
+                    start,
+                    end,
+                    petal.metres("width_m"),
+                    crown.metres("depth_m"),
+                    crown.metres("curl_m")
+                );
+                art.assemblies.properties.boolean(ob, "actual_source_crown_petal", true);
+                art.assemblies.properties.string(ob, "source_original_sha256", crown.text("source_sha256"));
+                art.assemblies.properties.numberRows(
+                    ob,
+                    "source_root_tip_pixels_json",
+                    LargeSequence.inline(listOf(petal.numbers("root_px"), petal.numbers("tip_px")))
+                )
+            }
+            val landmarks = vv.record("source_landmarks_px");
+            val crest = jewellery.lengths("crest_ruby_width_height_m");
+            a.jewel(
+                "back.crest_ruby",
+                a.backPoint(landmarks.pixel("crest_ruby"), orn.metres("gem_depth_m") * 0.15),
+                crest[0L].inUnit(LengthUnit.METRE),
+                crest[1L].inUnit(LengthUnit.METRE),
+                "ruby"
+            );
+            if (queen)
+                a.jewel(
+                    "back.crest_emerald",
+                    a.backPoint(landmarks.pixel("crest_emerald"), orn.metres("gem_depth_m") * 0.15),
+                    jewellery.metres("emerald_diameter_m"),
+                    jewellery.metres("emerald_diameter_m"),
+                    "emerald",
+                    "oval"
+                );
+            a.reflect(objects() - before, clean = false)
+            // [TEN075-15] Closed measured scroll supports, interpolated widths, skewed crimson rolls and measured front-cap anatomy.
+            for (sign in listOf(-1, 1)) {
+                val x = sign * arm.metres("centre_x_m")
+                for (label in listOf("front", "rear")) {
+                    val pathKey = if (label == "rear") "rear_support_path_yz_m" else "support_path_yz_m";
+                    val widthKey = if (label == "rear") "rear_support_widths_m" else "support_widths_m";
+                    val supportX = sign * arm.metres(if (label == "rear") "rear_centre_x_m" else "centre_x_m");
+                    val adjust = if (label == "rear") arm.metres("rear_support_z_adjust_m") else 0.0;
+                    val guides = arm.metrePairs(pathKey).mapOwned {
+                        p(supportX, it.x, it.y + arm.metres("support_z_lift_m") + adjust)
+                    };
+                    val path = a.path(guides);
+                    val ob = g.sweptLock(
+                        "arm." + sign + "." + label + ".closed_scroll",
+                        path,
+                        a.widths(path, arm.metreScalars(widthKey)),
+                        p(1.0),
+                        arm.metres("support_half_depth_m"),
+                        "gilt",
+                        r.count("leaf_width_samples")
+                    );
+                    a.solid(ob);
+                    for (side in listOf(-1, 1))
+                        tube(
+                            "arm." + sign + "." + label + ".edge." + side,
+                            path.mapOwned {
+                            it + p(side * arm.metres("support_half_depth_m"))
+                            },
+                            arm.metres("scroll_tube_radius_m")
+                        )
+                }
+                val sections = arm.lengthRows("roll_sections");
+                for (i in 0L until sections.size - 1L)
+                    require(
+                        sections[i][0L].inUnit(LengthUnit.METRE)>sections[i + 1L][0L].inUnit(LengthUnit.METRE)
+                    );
+                val roll = g.sectionLoft(
+                    "upholstery.arm." + sign,
+                    p(x),
+                    sections,
+                    arm.scalar("roll_section_power"),
+                    "silk",
+                    arm.count("roll_segments"),
+                    arm.count("roll_samples_per_interval")
+                );
+                art.topology.mapMetreVertices(roll) { vertex ->
+                    val q = vertex.position;
+                    val fraction = max(
+                        0.0,
+                        min(
+                            1.0,
+                            (q.y - arm.metres("roll_rear_station_y_m")) / (arm.metres("roll_front_station_y_m") -
+                                arm.metres("roll_rear_station_y_m"))
+                        )
+                    );
+                    val centreX = arm.metres("rear_centre_x_m") + (arm.metres("centre_x_m") - arm.metres("rear_centre_x_m")) *
+                    fraction;
+                    q.withX(q.x + sign * (centreX - arm.metres("centre_x_m")))
+                
+};;
+                a.metricLoft(roll, arm.count("roll_segments"));
+                a.solid(roll)
+                val z = arm.metres("front_cap_z_m");
+                val radius = arm.metres("cap_radius_m");
+                val capDepth = arm.metres("cap_depth_m");
+                val cap = g.lathe(
+                    "arm." + sign + ".front_cap",
+                    p(),
+                    fixed2(
+                        MetreVector2(radius * 0.94, -capDepth / 2.0),
+                        MetreVector2(radius, -capDepth * 0.30),
+                        MetreVector2(radius, capDepth * 0.30),
+                        MetreVector2(radius * 0.94, capDepth / 2.0)
+                    ),
+                    "gilt",
+                    r.count("round_segments")
+                );
+                art.placements.bakeMetricFrame(
+                    cap.mesh,
+                    MetricMatrix4.translation(p(x, arm.metres("front_cap_y_m"), z)) * MetricMatrix4.rotationX(PI /
+                        2.0)
+                );;
+                a.region(cap, arm.scalar("cap_ground_recess_value"));
+                val centre = p(x, arm.metres("front_cap_y_m") + capDepth / 2.0 - 0.001, z)
+                if (queen) {
+                    for (petal in 0L until arm.count("terminal_flower_petals")) {
+                        val angle = 2.0 * PI * petal / arm.count("terminal_flower_petals");
+                        val position = centre + p(
+                            arm.metres("queen_oval_petal_centre_radius_m") * sin(angle),
+                            0.0,
+                            arm.metres("queen_oval_petal_centre_radius_m") * cos(angle)
+                        );
+                        val obj = g.ellipsoid(
+                            "arm." + sign + ".terminal_rosette.petal." + petal,
+                            p(),
+                            arm.metreVector64("queen_oval_petal_radii_tangent_normal_radial_m"),
+                            "gilt",
+                            r.count("small_segments"),
+                            r.count("small_rings")
+                        );
+                        art.placements.bakeMetricFrame(obj.mesh, MetricMatrix4.translation(position) * MetricMatrix4
+                            .rotationY(angle));
+                    };
+                    val heart = orn.metres("flower_centre_radius_m");
+                    g.ellipsoid(
+                        "arm." + sign + ".terminal_rosette.heart",
+                        centre,
+                        MetreVector3(heart, heart, heart),
+                        "gilt",
+                        r.count("small_segments"),
+                        r.count("small_rings")
+                    );
+                    a.jewel(
+                        "arm." + sign + ".terminal_ruby",
+                        centre + p(y = 0.003),
+                        jewellery.metres("arm_ruby_diameter_m"),
+                        jewellery.metres("arm_ruby_diameter_m"),
+                        "ruby",
+                        "oval"
+                    )
+                } else {
+                    for (leaf in 0L until arm.count("priest_cap_leaf_count"))
+                        g.leaf(
+                            "arm." + sign + ".cap_cast_leaf." + leaf,
+                            centre + p(
+                                (leaf - (arm.count("priest_cap_leaf_count") - 1L) / 2.0) * arm.metres("priest_cap_leaf_spacing_m"),
+                                0.0,
+                                -arm.metres("priest_cap_leaf_length_m") / 2.0
+                            ),
+                            p(z = 1.0),
+                            arm.metres("priest_cap_leaf_length_m"),
+                            arm.metres("priest_cap_leaf_width_m"),
+                            arm.metres("priest_cap_leaf_depth_m"),
+                            fg.metres("leaf_curl_m"),
+                            "gilt",
+                            r.count("leaf_length_samples"),
+                            r.count("leaf_width_samples")
+                        );
+                    art.observations.refresh();
+                    val points = art.values.vector3Builder();
+                    for (i in 0L until arm.count("priest_cap_spiral_samples")) {
+                        val t = i.toDouble() / (arm.count("priest_cap_spiral_samples") - 1L);
+                        val angle = t * arm.scalar("priest_cap_spiral_turns") * 2.0 * PI;
+                        val radius = arm.metres("priest_cap_spiral_radius_m") * (1.0 - 0.92 * t);
+                        val y = arm.metres("front_cap_y_m") + radius * cos(angle);
+                        val zz = z + radius * sin(angle);
+                        val hit = art.observations.rayCast(cap, p(x + sign * 0.5, y, zz), p(-sign.toDouble()), 1.0);
+                        require(hit is SurfaceHit.Found);
+                        points.append(hit.point + hit.normal * arm.metres("priest_cap_spiral_surface_lift_m"))
+                    };
+                    tube(
+                        "arm." + sign + ".actual_cap_volute",
+                        points.freeze(),
+                        arm.metres("scroll_tube_radius_m"),
+                        poly = false
+                    )
+                }
+                for (side in listOf(-1, 1)) {
+                    val centre = arm.xy("bottom_spiral_centre_yz_m");
+                    val points = art.values.vector3Builder();
+                    for (i in 0L until arm.count("bottom_spiral_steps")) {
+                        val t = i.toDouble() / (arm.count("bottom_spiral_steps") - 1L);
+                        val angle = t * arm.scalar("bottom_spiral_turns") * 2.0 * PI;
+                        val radius = arm.metres("bottom_spiral_radius_m") * (1.0 - 0.9 * t);
+                        points.append(
+                            p(
+                                x + side * (arm.metres("support_half_depth_m") - 0.001),
+                                centre.x + radius * cos(angle),
+                                centre.y + radius * sin(angle)
+                            )
+                        )
+                    };
+                    tube(
+                        "arm." + sign + ".lower_spiral." + side,
+                        points.freeze(),
+                        arm.metres("scroll_tube_radius_m")
+                    )
+                }
+            }
+            // [TEN075-16] Priest leaves fit every skin vertex to the one exact actual closed arm support.
+            if (!queen) {
+                art.observations.refresh();
+                for (sign in listOf(-1, 1)) {
+                    val supports = root.allObjects.filter {
+                        a.role(it) == "arm." + sign + ".front.closed_scroll"
+                    };
+                    require(supports.size == 1);
+                    val support = supports[0];
+                    val zs = arm.metreScalars("leaf_centres_z_m");
+                    for (i in 0L until zs.size) {
+                        val x = sign * arm.metres("centre_x_m");
+                        val hit = art.observations.rayCast(support, p(x, 2.0, zs[i]), p(y = -1.0), 4.0);
+                        require(hit is SurfaceHit.Found);
+                        val centre = p(x, hit.point.y - arm.metres("leaf_embed_m"), zs[i]);
+                        val obj = g.leaf(
+                            "arm." + sign + ".actual_fitted_leaf." + i,
+                            centre,
+                            p((if (i % 2L != 0L) - 1 else 1) * 0.25, 0.0, 1.0).normalized(),
+                            arm.metres("leaf_length_m"),
+                            arm.metres("leaf_width_m"),
+                            arm.metres("leaf_depth_m"),
+                            fg.metres("leaf_curl_m"),
+                            "gilt",
+                            r.count("leaf_length_samples"),
+                            r.count("leaf_width_samples")
+                        );
+                        art.topology.mapMetreVertices(obj) { vertex ->
+                            val q = vertex.position;
+                            val offset = q.y - centre.y;
+                            val fitted = art.observations.rayCast(support, p(q.x, 2.0, q.z), p(y = -1.0), 4.0);
+                            require(fitted is SurfaceHit.Found);
+                            q.withY(fitted.point.y + offset - arm.metres("leaf_embed_m"))
+                        
+};;
+                        a.solid(obj);
+                        art.assemblies.properties.string(
+                            obj,
+                            "actual_support_entity",
+                            art.assemblies.properties.string(support, "aurora_entity_id")
+                        );
+                        art.assemblies.properties.number(obj, "actual_surface_embed_m", arm.metres("leaf_embed_m"))
+                    }
+                }
+            }
+            // [TEN075-17] Complete front/rear apron mouldings, pearls, separately calibrated casts and physical corner gemstone projection/reflection.
+            for (side in listOf(-1, 1)) {
+                val span = if (side>0) w else fg.metres("rear_frame_width_m")
+                for ((edge, z) in listOf("top" to top, "bottom" to bottom)) {
+                    val points = art.values.vector3Builder();
+                    for (i in 0L..r.count("round_segments")) {
+                        val x = -span / 2.0 + span * i / r.count("round_segments");
+                        val drop = if (edge == "bottom") fg.metres("apron_centre_drop_m") * cos(PI * x / span)
+                            .pow(2) else 0.0;
+                        points.append(p(x, side * fg.metres("apron_front_y_m"), z - drop))
+                    };
+                    tube(
+                        "apron." + side + ".moulding." + edge,
+                        points.freeze(),
+                        fg.metres("moulding_radius_m")
+                    )
+                }
+                if (queen) {
+                    val count = max(3L, truncate(span / jewellery.metres("pearl_pitch_m")).exactCount());
+                    g.beads(
+                        "apron." + side + ".pearl_top",
+                        LargeSequence.generate(count) {
+                            i -> p(
+                                -span / 2.0 + span * i / (count - 1L),
+                                side * (fg.metres("apron_front_y_m") + 0.002),
+                                top + fg.metres("moulding_radius_m")
+                            )
+                        },
+                        LargeSequence.generate(count) {
+                            jewellery.metres("border_pearl_diameter_m") / 2.0
+                        },
+                        "pearl",
+                        r.count("bead_segments"),
+                        r.count("bead_rings")
+                    )
+                }
+                a.casting(
+                    "apron." + side + ".source_casting",
+                    vv.record("source_numeric_reliefs." + if (side>0) "apron" else "rear")
+                );
+                val rubyCentre = a.frontPoint(
+                    landmarks.pixel("apron_ruby"),
+                    if (side<0)
+                        - side * fg.metres("apron_front_y_m") else fg.metres("apron_front_y_m")
+                    );
+                if (side>0) {
+                    val size = jewellery.lengths("apron_ruby_width_height_m");
+                    a.jewel(
+                        "apron.front_ruby",
+                        rubyCentre + p(y = 0.008),
+                        size[0L].inUnit(LengthUnit.METRE),
+                        size[1L].inUnit(LengthUnit.METRE),
+                        "ruby"
+                    )
+                }
+                for (sign in listOf(-1, 1))
+                    if (queen) {
+                    val centre = if (side>0) a.frontPoint(
+                        landmarks.numericPairs("corner_emeralds")[if (sign>0) 0L else 1L],
+                        fg.metres("apron_front_y_m")
+                    ) else {
+                        val rc = vv.record("source_rear_camera");
+                        val target = rc.numericPairs("corner_emerald_pixels")[if (sign>0) 1L else 0L];
+                        val angle = rc.radians("down_angle_deg");
+                        p(
+                            (target.x - rc.scalar("principal_x_px")) / rc.scalar("pixels_per_m"),
+                            -fg.metres("apron_front_y_m"),
+                            (
+                                (rc.scalar("principal_y_px") - target.y) / rc.scalar("pixels_per_m") + fg.metres("apron_front_y_m") *
+                                sin(angle)
+                            ) / cos(angle)
+                        )
+                    };
+                    before = objects();
+                    a.jewel(
+                        "apron." + side + ".corner_emerald." + sign,
+                        p(centre.x, abs(centre.y), centre.z),
+                        jewellery.metres("emerald_diameter_m"),
+                        jewellery.metres("emerald_diameter_m") * 1.12,
+                        "emerald"
+                    );
+                    if (side<0)
+                        a.map(objects() - before, {
+                        p(it.x, -it.y, it.z)
+                        }, clean = false)
+                    }
+            }
+            // [TEN075-18] Independent physical-scale side cast, mirrored copy and fitted side emerald frames preserve all source identities.
+            val sideCast = a.casting("apron.side.-1.source_casting", vv.record("source_numeric_reliefs.side"));
+            val other = art.assemblies.copy(sideCast, copyData = true);
+            art.assemblies.link(root, other);
+            g.own(other, "apron.side.1.source_casting", "gilt");
+            art.topology.mapMetreVertices(other) { vertex ->vertex.position.withX(-vertex.position
+                    .x)
+};
+            for (side in listOf(-1, 1)) {
+                for ((label, z) in listOf("top" to top, "bottom" to bottom))
+                    tube(
+                        "apron.side." + side + ".moulding." + label,
+                        fixed3(
+                            p(side * (a.outerX(-d / 2.0) + 0.001), -d / 2.0, z),
+                            p(side * (a.outerX(d / 2.0) + 0.001), d / 2.0, z)
+                        ),
+                        fg.metres("moulding_radius_m")
+                    )
+                if (queen) {
+                    val count = max(3L, truncate(d / jewellery.metres("pearl_pitch_m")).exactCount());
+                    g.beads(
+                        "apron.side." + side + ".pearl_top",
+                        LargeSequence.generate(count) {
+                            i -> val y = -d / 2.0 + d * i / (count - 1L);
+                            p(side * (a.outerX(y) + 0.002), y, top + fg.metres("moulding_radius_m"))
+                        },
+                        LargeSequence.generate(count) {
+                            jewellery.metres("border_pearl_diameter_m") / 2.0
+                        },
+                        "pearl",
+                        r.count("bead_segments"),
+                        r.count("bead_rings")
+                    );
+                    val sc = vv.record("source_side_camera");
+                    val pixels = sc.numericPairs("corner_emerald_pixels");
+                    for (i in 0L until pixels.size) {
+                        val pixel = pixels[i];
+                        val y = (sc.scalar("principal_x_px") - pixel.x) / sc.scalar("pixels_per_m");
+                        val x = -a.sideSupport(y) - jewellery.metres("side_gem_surface_lift_m");
+                        val z = (
+                            (sc.scalar("principal_y_px") - pixel.y) / sc.scalar("pixels_per_m") - x * sin(sc.radians("down_angle_deg"))
+                        ) / cos(sc.radians("down_angle_deg"));
+                        before = objects();
+                        a.jewel(
+                            "apron.side." + side + ".corner_emerald." + i,
+                            p(),
+                            jewellery.metres("emerald_diameter_m"),
+                            jewellery.metres("emerald_diameter_m") * 1.12,
+                            "emerald"
+                        );
+                        val transform = MetricMatrix4.translation(p(-side * x, y, z)) * MetricMatrix4.rotationZ(-side *
+                            PI / 2.0 - atan((w - fg.metres("rear_frame_width_m")) / (2.0 * d)));
+                        for (obj in objects() - before)
+                            art.placements.setMetricFrame(obj, transform * obj.worldMatrix)
+                    }
+                }
+            }
+            // [TEN075-19] Bake every actual world frame into data and prove world vertices remain within the original 1e-6 tolerance.
+            for (obj in root.allObjects.toList())
+                if (obj.worldMatrix != MetricMatrix4.identity()) {
+                val transform = obj.worldMatrix.copy();
+                val old = if (obj.kind == ArtworkObjectKind.Mesh) art.observations.metreVertices(obj).mapOwned {
+                    transform * it.position
+                } else null;
+                art.placements.bakeMetricFrame(obj, transform);
+                art.placements.setMetricFrame(obj, MetricMatrix4.identity());
+                if (old != null) {
+                    var maximum = 0.0;
+                    for (vertex in art.observations.metreVertices(obj))
+                        maximum = max(maximum, (vertex.position - old[vertex.index]).length);
+                    require(maximum<1e-6)
+                }
+                }
+            // [TEN075-20] Convert silk curves only, preserve remaining curves, apply silk modifiers, normalize closed meshes and stamp exact numeric saved-silk variants.
+            for (obj in root.allObjects.toList())
+                if (
+                    obj.kind == ArtworkObjectKind.Curve && art.assemblies.properties.stringOr(obj, "aurora_material_region", "") ==
+                    "silk"
+                )
+                    art.topology.realizeMesh(obj)
+            for (obj in root.allObjects.toList()) {
+                require(
+                    obj.kind in setOf(ArtworkObjectKind.Mesh, ArtworkObjectKind.Curve) && obj.scale.all {
+                        abs(it - 1.0)<1e-7
+                    } && !obj.hasAnimationData
+                );
+                if (obj.kind == ArtworkObjectKind.Mesh) {
+                    val isSilk = art.assemblies.properties.stringOr(obj, "aurora_material_region", "") == "silk";
+                    if (isSilk) {
+                        art.assemblies.selectActive(obj);
+                        art.details.applyModifiersInOrder(obj, AttributePolicy.PRESERVE_OR_FAIL)
+                    };
+                    a.solid(obj);
+                    if (isSilk) {
+                        art.attributes.write(obj,AttributeSpec.SourceScalar(silk.text("attribute"),silk.text("type"),silk.text("domain"),
+                            art.fields.literal(silk.scalar(if(queen)"queen_value"else"priest_value"))))
+                        art.assemblies.properties.string(obj, "actual_numeric_upholstery_region", kind)
+                    }
+                };
+                art.assemblies.properties.string(obj, "aurora_whole_asset_owner", declaration.entities[0L].entityId)
+            }
+            val localIds = hashSetOf<String>();
+            var localCount = 0L;
+            for (obj in root.allObjects) {
+                localIds += art.assemblies.properties.string(obj, "aurora_entity_id");
+                localCount++
+            };
+            require(localIds.size.toLong() == localCount);
+            art.assemblies.properties.string(root, "actual_whole_chair_variant", kind);
+            art.assemblies.properties.integer(root, "actual_feet_count", 4L);
+            art.assemblies.properties.integer(root, "actual_crest_lions_count", 0L);
+            art.assemblies.properties.integer(root, "actual_animal_arm_heads_count", 0L)
+        }
+        // [TEN075-21] Remove unused native mesh/curve data only after both variants and prove global owner/entity uniqueness.
+        art.assemblies.removeOrphanData(OwnedDataKinds.MeshAndCurve)
+        require(roots.size == 2);
+        val ids = hashSetOf<String>();
+        var objects = 0L;
+        for (root in roots)
+            for (obj in root.allObjects) {
+            ids += art.assemblies.properties.string(obj, "aurora_entity_id");
+            objects++
+            };
+        require(ids.size.toLong() == objects)
+        for((declaration,root)in art.declaredOutputs.zip(roots))art.output(outputs.getValue(declaration.name),art.assemblies.finishCollection(root))
+    }
+}

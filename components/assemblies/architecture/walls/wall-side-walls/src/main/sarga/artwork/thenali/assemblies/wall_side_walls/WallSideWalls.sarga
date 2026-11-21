@@ -1,0 +1,109 @@
+package artwork.thenali.assemblies.wall_side_walls
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.authoring.abs
+
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+
+// [TEN094-01] Exact original component, ports, entities and captured ordinary resources.
+class WallSideWalls : ArtistBlenderComponent<WallSideWallsSchema>(WallSideWallsSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-wall-side-walls", "1.0.0")
+    private val in_side_wall = input( "side_wall", BlenderCollectionAsset.contract, source = ComponentOutputSource("tenali-court-wall-side-wall", "1.0.0", "side_wall"), cardinality = Cardinality.exactly(1L) )
+    private val out_side_walls = output( "side_walls", BlenderCollectionAsset.contract, entities = listOf(NativeEntityId("tenali.walls.assembly.side_walls")), cardinality = Cardinality.exactly(1L) )
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    private val collectionOutputs = mapOf("side_walls" to out_side_walls)
+    private val rootRole = role(from(schema.entityId), nativeName = from(schema.name), properties = roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)),
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-side-walls")),
+            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
+            property("aurora_component_type", NativeMetadataType.Text, constant("assembly")),
+            snapshot,
+            resultProperty("aurora_source_artifacts_json", AssemblyValues.SourceRecords, NativeMetadataType.JsonText(SavedSourceRecords.schema, ConfigurationFormat.JSONSortedKeys)),
+            resultProperty("actual_bounds_xyz_m", AssemblyValues.CurrentBounds, NativeMetadataType.JsonText(ListType(ListType(LengthType(LengthUnit.METRE))), ConfigurationFormat.JSON)),
+            property("saved_child_count", NativeMetadataType.Integer, constant(2L)),
+            property("saved_grandchild_count", NativeMetadataType.expressionNumber(), sourceNumbers.bind(sourceNumbers.integer(2L) * sourceNumbers.input(from(schema.expectedSourceSavedChildren)))),
+            resultProperty("evaluated_mesh_instance_count", AssemblyValues.EvaluatedMeshCount, NativeMetadataType.Integer),
+            property("saved_child_geometry_preserved", NativeMetadataType.Boolean, constant(true)),
+            property("window_count", NativeMetadataType.SourceNumeric, from(schema.totalWindowCount)),
+            property("mural_panel_count", NativeMetadataType.SourceNumeric, from(schema.totalMuralPanelCount)),
+            property("medallion_count", NativeMetadataType.SourceNumeric, from(schema.totalMedallionCount)),
+            property("rigid_unit_scale_and_painting_handedness_preserved", NativeMetadataType.Boolean, constant(true)),
+            property("representation", NativeMetadataType.Text, constant("genuine_saved_collection_instances"))))
+    override fun buildChoice() = artistBuild {
+        // [TEN094-02] [TEN094-03] Open exactly the saved whole scene; retain units and canonical opened-file receipt checks.
+        val sources = assets.savedCollections(SavedSourcesSpec(
+            inputs = SavedCollectionInputs.of(input(in_side_wall)),
+            bindings = measurements.settings(schema.savedSources), policy = measurements.settings(schema.sourceLoading)))
+        val source = sources[measurements.value(schema.savedBindingInputId)]
+        val fields = schema.wallProjection.fields
+        val saved = assets.parameters(source, schema.wallSourceView)
+        val eps = measurements.value(schema.interfaceToleranceM)
+        if (measurements.has(schema.savedBindingParametersSha256))
+            requireSource(input(in_side_wall), SourceExpectations(SpecList.of(SourceCheck.ConfigurationHash(
+                MetadataKey.configurationField<ConfigurationSnapshot>("aurora_parameters_json", ""), measurements.value(schema.savedBindingParametersSha256), CanonicalJSONSortedCompactUTF8SHA256))))
+        require(!(abs(saved.values[fields.rear_join_u_m] - saved.values[fields.front_join_u_m] - measurements.value(schema.lengthM)) > eps))
+        require(!(abs(saved.values[fields.floor_z_m] - measurements.value(schema.floorContactZM)) > eps))
+        require(!(abs(saved.values[fields.roof_z_m] - measurements.value(schema.roofContactZM)) > eps))
+        require(sourceNumbers.equal(sourceNumbers.input(from(schema.totalWindowCount)), sourceNumbers.integer(2L) * sourceNumbers.input(saved.binding(fields.slot_count))))
+        require(sourceNumbers.equal(sourceNumbers.input(from(schema.totalMedallionCount)), sourceNumbers.integer(2L) * sourceNumbers.input(saved.binding(fields.medallion_count))))
+        require(sourceNumbers.equal(sourceNumbers.input(from(schema.totalMuralPanelCount)), sourceNumbers.integer(2L) * sourceNumbers.input(saved.binding(fields.mural_panel_count))))
+        assemblies.unlinkSceneContent(SceneUnlinkSpec.RootCollectionsOnly)
+        val root = assemblies.collection(rootRole)
+        val front = measurements.value(schema.endWallContactsFrontYM); val rear = measurements.value(schema.endWallContactsRearYM)
+        require(!(abs(rear - front - measurements.value(schema.lengthM)) > eps))
+        val rows = measurements.rows(schema.instances)
+        require(rows.size == 2L)
+        val placed = mutableListOf<ArtworkObject>()
+        // [TEN094-04] Validate authored poses, then use independently derived expected inward poses for native placement.
+        for ((index, row) in rows.withIndex()) {
+            val p = row.values[schema.instancesItemTranslationXyzM]
+            val rotation = row.values[schema.instancesItemRotationXyzDeg]
+            val expectedX = if (index == 0L) -measurements.value(schema.insideFaceSeparationM)/2.0 else measurements.value(schema.insideFaceSeparationM)/2.0
+            val expectedY = if (index == 0L) front else rear
+            require(row.values[schema.instancesItemInputId] == measurements.value(schema.savedBindingInputId))
+            measurements.value(exactUnitScaleBinding(row.binding(schema.instancesItemScaleXyz)))
+            require(!(abs(p[0L] - expectedX) > eps || abs(p[1L] - expectedY) > eps || abs(p[2L] - measurements.value(schema.floorContactZM)) > eps))
+            require(rotation[0L] == 0.0 && rotation[1L] == 0.0 && rotation[2L] == (if (index == 0L) 90.0 else -90.0))
+            val entity = from(schema.entityId) + constant(".") + row.binding(schema.instancesItemId)
+            val occurrenceRole = role(entity, nativeName = from(schema.name) + constant(".") + row.binding(schema.instancesItemId), properties = roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, entity),
+            property("aurora_source_entity_id", NativeMetadataType.Text, from(schema.savedBindingEntityId)),
+            property("aurora_source_component_id", NativeMetadataType.Text, from(schema.savedBindingComponentId)),
+            property("aurora_source_component_version", NativeMetadataType.Text, from(schema.savedBindingVersion)),
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-side-walls")),
+            property("aurora_component_type", NativeMetadataType.Text, constant("assembly")),
+            property("aurora_child_instance_json", NativeMetadataType.JsonText(schema.instancesItemType, ConfigurationFormat.JSONSortedKeys), row.snapshot(ConfigurationFormat.JSONSortedKeys))))
+            val pose = placement.savedRigid(SavedRigidPlacementSpec(translation = NativeTranslationSpec.Single(Point3(expectedX, expectedY, measurements.value(schema.floorContactZM))),
+                eulerXYZ = AngleVector3.degrees(0, 0, if (index == 0L) 90 else -90), scale = ScalarVector3(1, 1, 1),
+                determinantTolerance = measurements.value(schema.determinantTolerance), method = NativeTranslationEulerXYZV1))
+            placed += assets.instanceSavedCollection(source, root, occurrenceRole, pose)
+        }
+        // [TEN094-05] Stored-corner union and real GLOBAL showSelf count remain independent observations.
+        val observed = assemblies.observeSavedPlacements(SpecList.from(placed), measurements.settings(schema.placedBounds))
+        val evaluated = assemblies.observeSceneMeshes(SceneMeshObservationSpec(method = CurrentDepsgraphMeshesV1, showSelf = MissingAsTrue))
+        requireObservedCount(evaluated, CountComparisonSpec(expected = sourceNumeric(from(schema.expectedSourceMeshCount) * constant(2L)), method = PythonNumericEqualityV1))
+        require(!(abs(observed.bounds.axis(Axis.Z).minimum - measurements.value(schema.floorContactZM)) > eps || abs(observed.bounds.axis(Axis.Z).maximum - measurements.value(schema.roofContactZM)) > eps))
+        assets.verifySavedSources(sources)
+        output(out_side_walls, assemblies.finishCollection(root, observed, sourceRecords = sources.records, evaluatedMeshCount = evaluated))
+    }
+    // [TEN094-99] First native source-truthy stored record; original selector and same JSON/YAML file.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.Role(rootRole), snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

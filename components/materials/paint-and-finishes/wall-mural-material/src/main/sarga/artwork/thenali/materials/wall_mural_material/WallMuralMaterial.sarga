@@ -1,0 +1,124 @@
+package artwork.thenali.materials.wall_mural_material
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+/** Exact admitted painting, stone and gilt sources and their independent expectations.
+ * SDK surface projection copies the actual saved gilt closure and declared boundary adaptation.
+ * One physical normal drives the flat blue and diffuse pigment/ink branches.
+ * Distinct ordered BSDF mixtures retain optional leaf/pigment controls and authored ink equations.
+ * Material coordinates preserve the explicit enable-factor blend and X/Z fallback.
+ */
+// [TEN089-01] Bind the full separate schema; framework owns all configuration parsing and publication.
+class WallMuralMaterial : ArtistBlenderComponent<WallMuralMaterialSchema>(WallMuralMaterialSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-wall-mural-material", "1.0.0")
+    private val paintingInput = inputPort("mural_painting", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-wall-mural-painting-texture", "1.0.0", "mural_painting"), cardinality = Cardinality.exactly(1L))
+    private val stoneInput = inputPort("stone_grain", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-wall-stone-grain-texture", "1.0.0", "stone_grain"), cardinality = Cardinality.exactly(1L))
+    private val giltInput = materialInput("gilt_material", source = ComponentOutputRef("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"), cardinality = Cardinality.exactly(1L))
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
+    private val giltRole = role("saved-gilt", nativeName = constant("mural_material.saved_gilt"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.material.mural_material.saved_gilt")),
+        property("saved_source_entity_id", NativeMetadataType.Text, fromSource(SourceValueRef(giltInput, MetadataKey.nativeProperty<String>("aurora_entity_id")))),
+        property("saved_source_parameters_json", NativeMetadataType.Text, fromSource(SourceValueRef(giltInput, MetadataKey.nativeProperty<String>("aurora_parameters_json"))))))
+    private val bsdfRole = role("surface", nativeName = constant("mural_material.BSDF"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.material.mural_material.bsdf")),
+        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-mural-material")), snapshot))
+    private val surfaceRole = role("mural_material", nativeName = constant("mural_material"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.material.mural_material")),
+        property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")), snapshot))
+    private val surfaceOutput = output("mural_material", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.walls.material.mural_material")), cardinality = Cardinality.exactly(1L))
+    private val giltCoordinates = TextureInputSpec(SocketId("gilt-coordinates"), SocketName("Coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
+    private val rest = TextureInputSpec(SocketId("rest"), SocketName("Rest coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
+    private val artwork = TextureInputSpec(SocketId("artwork"), SocketName("Artwork coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
+    private val colourSocket = TypedSocketKey(SocketName("base_color"), ColorType(), Output)
+    private val maskSocket = TypedSocketKey(SocketName("gold_mask"), ScalarType.binary64(), Output)
+    private val heightSocket = TypedSocketKey(SocketName("height"), LengthType(LengthUnit.METRE), Output)
+
+    override fun buildChoice() = artistBuild {
+        // [TEN089-02] Require exact saved painting, stone and gilt identities before using any native group.
+        requireSources(measurements.settings(schema.sourceRequirements))
+        requireSource(input(paintingInput), SourceExpectations(SpecList.of(
+            SourceCheck.MetadataEquals(MetadataKey.configurationField<LargeSequence<Length>>("aurora_parameters_json", "physical_artwork_length_height_m"), measurements.value(schema.source_domain_length_height_m)),
+            SourceCheck.MetadataEquals(MetadataKey.configurationField<Length>("aurora_parameters_json", "height_amplitude_m"), measurements.value(schema.fine_bump_height_m)))))
+        // [TEN089-03] [SURF-04] The owning recipe preserves these source construction steps and their exact declared controls.
+        val sourceGilt = appearance.savedSurface(SurfaceProjectionSpec(source = input(giltInput),
+            selection = SurfaceOutputSelection.ActiveSurface, coordinates = SurfaceCoordinateBinding(giltCoordinates, ObjectCoordinates, MetricObjectEndpointV1),
+            copy = CopyNodesSharedGroupsAndImages, terminals = SurfaceTerminalPolicy.ExtractSurface,
+            unused = PreserveDeclared, method = NativeSurfaceClosureV1))
+        val giltGroup = realizeSurfaceGroup(appearance.surfaceGroup(SurfaceGroupSpec(fakeUser = literal(true), name = text("mural_material.saved_gilt"),
+            inputs = SpecList.of(giltCoordinates), outputs = SpecList.of(SurfaceGroupOutputSpec.BSDF(SocketId("BSDF"), SocketName("BSDF"), sourceGilt)),
+            method = OrderedNativeSurfaceGroupV1)), giltRole)
+        val artworkDomain = CoordinateSpec.Input(ShaderFieldSpec.Input(artwork))
+        val restDomain = CoordinateSpec.Input(ShaderFieldSpec.Input(rest))
+        val paintFields = fields.savedGroup(measurements.settings(schema.paintingCall(paintingInput, SpecList.of(colourSocket, maskSocket, heightSocket), artworkDomain)))
+        val paintColour = paintFields.output(colourSocket)
+        val goldMask = paintFields.output(maskSocket)
+        val paintHeight = paintFields.output(heightSocket)
+        val grainHeight = fields.saved(measurements.settings(schema.stoneField(stoneInput, heightSocket, restDomain,
+            BindingOccurrence.NewOccurrence("Exact saved stone microstructure"))))
+        val savedLeaf = fields.named(appearance.useSurfaceGroup(giltGroup,
+            SurfaceGroupBindings(SpecList.of(groupBinding(giltCoordinates, restDomain))), SocketId("BSDF")), text("Exact reviewed gilt closure"))
+        // [TEN089-04] Flush blue pigment preserves every BSDF value and clamps combined physical painting/stone height.
+        val combinedHeight = fields.add(paintHeight, fields.multiply(grainHeight, measurements.value(schema.stone_height_weight)))
+        val lower = fields.maximum(combinedHeight, -measurements.value(schema.fine_bump_height_m))
+        val height = fields.minimum(lower, measurements.value(schema.fine_bump_height_m))
+        val normal = appearance.bumpNormal(BumpSpec(height, scalar(1.0), literal(Length.metres(1.0))))
+        val blue = appearance.principled(PrincipledSpec.patch(shaderName = text("Flush blue pigment"), baseColour = fields.input(paintColour),
+            roughness = measurements.value(schema.blue_roughness), metallic = measurements.value(schema.blue_metallic), ior = measurements.value(schema.ior),
+            specularIorLevel = measurements.value(schema.blue_specular_ior_level),
+            coat = CoatSpec.patch(weight = measurements.value(schema.coat_weight), roughness = measurements.value(schema.coat_roughness)), normal = normal), SurfaceDefaultsRef.NativeFresh)
+        // [TEN089-05] Preserve optional gold pigment/leaf split and exact luminance-derived, gold-masked ink detail.
+        val pigment = fields.named(appearance.diffuse(DiffuseSpec(fields.input(paintColour), measurements.value(schema.pigmentRoughness), normal)),
+            text("Wall-owned source-colour golden pigment"))
+        val gold = fields.named(appearance.mix(measurements.value(schema.leafFraction), pigment, savedLeaf, NativeMixShaderV1),
+            text("Wall-owned painted gold and saved leaf finish"))
+        val primary = fields.named(appearance.mix(goldMask, blue, gold, NativeMixShaderV1), text("Saved gold region over flat blue painting"))
+        val luminance = fields.luminance(paintColour)
+        val referenceColour = measurements.value(schema.source_gold_reference_srgb)
+        val reference = (referenceColour.red * scalar(0.2126) + referenceColour.green * scalar(0.7152)) + referenceColour.blue * scalar(0.0722)
+        val dark = fields.subtract(scalar(1.0), fields.divide(luminance, reference))
+        val zeroLimited = fields.maximum(dark, scalar(0.0))
+        val unitLimited = fields.minimum(zeroLimited, scalar(1.0))
+        val inkCoverage = fields.multiply(fields.multiply(unitLimited, goldMask),
+            measurements.value(schema.ink_detail_weight) * measurements.value(schema.ink_detail_contrast_gain))
+        val detail = fields.minimum(inkCoverage, scalar(1.0))
+        val ink = fields.named(appearance.diffuse(DiffuseSpec(measurements.value(schema.ink_colour_srgb), measurements.value(schema.blue_roughness), normal)),
+            text("Source painting ink, flush over gold leaf"))
+        val finish = fields.named(appearance.mix(detail, primary, ink, NativeMixShaderV1), text("Retained painting ink detail"))
+        val surface = realizeSurfaceGroup(appearance.surfaceGroup(SurfaceGroupSpec(fakeUser = literal(true), name = text("mural_material.BSDF"),
+            inputs = SpecList.of(rest, artwork), outputs = SpecList.of(
+                SurfaceGroupOutputSpec.BSDF(SocketId("BSDF"), SocketName("BSDF"), finish),
+                SurfaceGroupOutputSpec.Colour(SocketId("paint"), SocketName("Paint color"), paintColour),
+                SurfaceGroupOutputSpec.Scalar(SocketId("gold"), SocketName("Gold mask"), goldMask),
+                SurfaceGroupOutputSpec.Quantity(SocketId("height"), SocketName("Height (metres)"), LengthType(LengthUnit.METRE), height)),
+            method = OrderedNativeSurfaceGroupV1)), bsdfRole)
+        // [TEN089-06] Artwork metric override retains X/Z fallback and separate Object rest coordinates.
+        val fallback = CoordinateSpec.Projected(CoordinateSpec.ObjectShadedCurrent, AxisPair.XZ, literal(true))
+        val attribute = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_artwork_attribute),
+            PhysicalVector3Type(LengthUnit.METRE), Geometry, Vector, QualifiedNativeDefault))
+        val enabled = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_artwork_enabled_attribute),
+            ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault))
+        val selected = CoordinateSpec.Input(fields.mixVector(enabled, fields.coordinates(fallback), attribute, literal(true)))
+        val material = materialize(appearance.useSurfaceGroup(surface,
+            SurfaceGroupBindings(SpecList.of(groupBinding(rest, CoordinateSpec.ObjectShadedCurrent), groupBinding(artwork, selected))), SocketId("BSDF")),
+            surfaceRole, MaterialDisplaySpec(diffuseColour = measurements.value(schema.blue_colour_srgb)))
+        output(surfaceOutput, material)
+    }
+    // Only the declared stored parameter snapshot is captured.
+    // [TEN089-07] Original capture scans owned parameter JSON and fails if no record exists.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

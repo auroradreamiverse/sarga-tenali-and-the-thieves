@@ -1,0 +1,676 @@
+package artwork.thenali.architecture
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+enum class ArtistTrimDirection { HORIZONTAL,VERTICAL }
+data class ArtistTrimArtwork(val direction:ArtistTrimDirection,val originX:Length,val originZ:Length,val fixedAcross:Length?=null)
+data class ArtistRect(val a:Length,val b:Length,val c:Length,val d:Length) {
+    fun contains(x:Length,z:Length)=a<=x&&x<=b&&c<=z&&z<=d
+}
+/** Typed source views are Common-owned bindings to declared original fields.
+ * This project class contains only placement,profile equations and material intent;
+ * clipping,mesh topology,UV/attributes and native lifecycle remain framework operations.
+ */
+class TrimSculptureArtist(val art:BlenderArtwork,val v:BoundSourceView,val root:ArtworkCollection,
+    val entity:String,val component:String,val materials:Map<String,MaterialInput>) {
+    private fun m(path:String):Length=v.length(path)
+    private fun n(path:String):Scalar=v.scalar(path)
+    private fun count(path:String):Long=v.integer(path)
+    private fun text(path:String):String=v.text(path)
+    private fun rows(path:String):SpecList<SpecList<Length>>=v.lengthRows(path)
+    private fun lengths(path:String):SpecList<Length>=v.lengths(path)
+    private fun records(path:String):SpecList<BoundSourceView>=v.records(path)
+    private fun strings(path:String):SpecList<String>=v.strings(path)
+    private fun scope(path:String):BoundSourceView=v.scope(path)
+    private fun selected(path:String):BoundSourceView=v
+    val parts=mutableListOf<ArtworkObject>()
+    private val length=m("length_m")
+    private val epsilon=m("geometry_rules/interface_clearance_m")
+    private val windows=rows("window_frame_exclusion_rects_u_z_m").map { ArtistRect(it[0L]-epsilon,it[1L]+epsilon,it[2L]-epsilon,it[3L]+epsilon) }
+    private val exclusions=windows+SpecList.of(lengths("separate_frieze_exclusion_z_range_m"),lengths("separate_mural_face_exclusion_z_range_m"))
+        .map { ArtistRect(Length.Zero,length,it[0L],it[1L]) }
+    private val capital=scope("capital")
+    private val foliage=capital.scope("foliage")
+    private fun point(x:Length,y:Length,z:Length)=Point3(x,y,z)
+    private fun partRole(name:String)=art.role(entity+"."+name,nativeName=constant(name),properties=roleProperties(
+        property("aurora_entity_id",NativeMetadataType.Text,constant(entity+"."+name)),
+        property("aurora_component_id",NativeMetadataType.Text,constant(component))))
+    private fun setFaceScalar(obj:ArtworkObject,key:String,value:Scalar)=art.attributes.write(obj,AttributeSpec.FaceScalar(key,art.fields.literal(value)))
+    private suspend fun part(name:String,shape:GeometryRecipe,materialInput:String="gilt_material",smooth:Boolean=false,artwork:ArtistTrimArtwork?=null,art:ArtistTrimArtwork?=artwork):ArtworkObject? {
+        val substrate=strings("mount_finish_parts").any { it in name }
+        val key=if(substrate)text("mount_finish_material_input") else materialInput
+        val candidate=this.art.create(shape.withMaterial(materials.getValue(key)),partRole(name),parent=root)
+        this.art.topology.clean(candidate,CleanTopologySpec(mergeDistance=Length.metres(1e-8),
+            degenerateDistance=Length.metres(1e-10),recalculateNormals=true))
+        // [TEN014-03/04] [TEN086-03/04] Actual current bounds,source overlap/padding/solver;
+        // SDK owns temporary cutter and zero-face deletion. Result is nonmutating material selection.
+        val obj=this.art.details.excludeRectangles(candidate,RectangularExclusionSpec(windows,
+            overlapTolerance=m("geometry_rules/clip_overlap_tolerance_m"),depthPadding=m("geometry_rules/clip_depth_padding_m"),
+            solver=NativeBooleanSolver.fromSource(text("geometry_rules/window_exclusion_solver")),
+            cutterName="_aurora_trim_exclusion_tool",modifierName="Owned required window exclusion",
+            countOwner=root,countProperty="constructive_window_cut_count",removeEmpty=true))?:return null
+        this.art.appearance.assign(obj,materials.getValue(key),MaterialAssignmentSpec.OneSlotAllFaces)
+        this.art.topology.shading(obj,if(smooth)Smooth else Flat)
+        if(art!=null) {
+            val field=SurfaceField { p -> if(art.direction==ArtistTrimDirection.HORIZONTAL)
+                Point3(p.x-art.originX,art.fixedAcross?:p.z-art.originZ,Length.Zero)
+                else Point3(p.z-art.originZ,p.x-art.originX,Length.Zero) }
+            this.art.attributes.write(obj,AttributeSpec.CornerVector(text("metric_artwork_attribute"),field))
+            this.art.attributes.write(obj,AttributeSpec.CornerScalar(text("metric_artwork_enabled_attribute"),scalar(1.0)))
+            setFaceScalar(obj,text("floral_band_attribute"),scalar(1.0))
+            if(art.direction==ArtistTrimDirection.VERTICAL)setFaceScalar(obj,text("shaft_trellis_region/attribute"),n("shaft_trellis_region/selector_value"))
+        }
+        if(substrate)setFaceScalar(obj,text("mount_finish_attribute"),n("mount_finish_mode"))
+        if(art?.fixedAcross!=null)setFaceScalar(obj,text("geometry_rules/edge_extension_finish_attribute"),n("geometry_rules/edge_extension_finish_mode"))
+        this.art.assemblies.applyProperties(obj,roleProperties(property("artwork_edge_extension",NativeMetadataType.Boolean,constant(art?.fixedAcross!=null))))
+        parts+=obj;return obj
+    }
+    private fun boxData(a:Length,b:Length,c:Length,d:Length,y0:Length,y1:Length)=art.solids.box(BoxSpec.Bounds(Bounds3Spec(a,b,y0,y1,c,d,LocalIdentity)))
+    private suspend fun box(name:String,x0:Length,x1:Length,z0:Length,z1:Length,y0:Length,y1:Length,
+        material:String="gilt_material",art:ArtistTrimArtwork?=null):ArtworkObject? {
+        if(x1-x0<Length.metres(1e-7)||z1-z0<Length.metres(1e-7))return null
+        return part(name,boxData(x0,x1,z0,z1,y0,y1),material,art=art)
+    }
+    private fun visibleRects(rect:ArtistRect,exclude:SpecList<ArtistRect>)=art.profiles.subtractRectangles(rect,exclude,LeftRightLowerUpperV1)
+    private fun tubeGeometry(points:SpecList<Point3>,radius:Length)=art.solids.sweep(SweepSpec(
+        art.profiles.circle(CircleSpec(radius*2,CurveSamples.Count(count("tessellation/tube_segments")))),
+        art.paths.guide(PathSpec.Polyline(points,false)),transport=TransportSpec.PlanarXZWithFallback,caps=Flat))
+    private suspend fun tube(name:String,points:SpecList<Point3>,radius:Length)=part(name,tubeGeometry(points,radius),smooth=true)
+    private suspend fun balls(name:String,centres:SpecList<Point3>,radius:Length):ArtworkObject? {
+        if(centres.isEmpty())return null
+        return part(name,art.forms.metricBeadBatch(MetricBeadBatchSpec(centres,centres.map { radius },
+            count("tessellation/sphere_segments"),count("tessellation/sphere_rings"),ClosedPoleMetricBeadBatchV1)),smooth=true)
+    }
+    // [TEN014-07/08] [TEN086-07/08] Distinct measured lens/cubic-acanthus equations;
+    // SurfaceSampling owns backing closure,caps,normal/UV generation and mesh realization.
+    private suspend fun leaf(name:String,base:Point2,tip:Point2,width:Length,front:Length,depth:Length):ArtworkObject? {
+        val dx=tip.x-base.x;val dz=tip.y-base.y;val len=hypot(dx,dz);val nx=-dz/len;val nz=dx/len
+        val field=SurfaceField { t,u -> val mid=Point2(base.x+dx*t,base.y+dz*t)
+            val w=width*sin(PI*t).pow(n("geometry_rules/leaf_width_power"))
+            point(mid.x+nx*w*u,front-depth*sin(PI*t).pow(n("geometry_rules/leaf_crown_power"))*(1-u*u),mid.y+nz*w*u) }
+        return part(name,art.solids.surface(field,SurfaceSampling.ClosedPatch(count("tessellation/leaf_rings"),
+            count("tessellation/leaf_segments"),vRange=-1.0..1.0,back=front+m("geometry_rules/leaf_back_thickness_m"))),smooth=true)
+    }
+    private fun capitalDepthAt(z:Length):Length {
+        val f=(z-capital.length("z_base_m"))/capital.length("height_m");val profile=capital.scalarRows("profile_z_width_depth")
+        for((a,b)in profile.zipWithNext())if(a[0L]<=f&&f<=b[0L]&&b[0L]>a[0L])
+            return Length.metres(a[2L]+(b[2L]-a[2L])*(f-a[0L])/(b[0L]-a[0L]))
+        return Length.metres(if(f<0)profile.first()[2L] else profile.last()[2L])
+    }
+    private fun cubicAxis(points:SpecList<SpecList<Length>>,t:Scalar):Point2 {
+        val s=1-t
+        fun at(i:Long)=s*s*s*points[0L][i]+3*s*s*t*points[1L][i]+3*s*t*t*points[2L][i]+t*t*t*points[3L][i]
+        return Point2(at(0L),at(1L))
+    }
+    private suspend fun capitalLeaf(name:String,x:Length,definition:BoundSourceView):ArtworkObject? {
+        val points=definition.lengthRows("axis_x_z_offsets_m");val widths=definition.lengths("width_profile_m")
+        val field=SurfaceField { t,u -> val p=cubicAxis(points,t);val a=cubicAxis(points,max(0.0,t-1e-4));val b=cubicAxis(points,min(1.0,t+1e-4))
+            val dx=b.x-a.x;val dz=b.y-a.y;val len=hypot(dx,dz);val nx=-dz/len;val nz=dx/len
+            val index=min(floor(t*(widths.size-1)).toLong(),widths.size-2L);val f=t*(widths.size-1)-index
+            var width=widths[index]*(1-f)+widths[index+1L]*f
+            width*=1+foliage.scalar("margin_lobe_amplitude")*sin(PI*t)*cos(2*PI*foliage.scalar("margin_lobe_count")*t)
+            val ridge=(1-u*u)*(foliage.scalar("central_ridge_weight")+foliage.scalar("lateral_ridge_weight")*cos(foliage.scalar("transverse_ridge_count")*PI*u).pow(2))
+            point(x+p.x+nx*width*u,foliage.length("front_y_m")-definition.length("relief_m")*sin(PI*t).pow(.55)*ridge-definition.length("tip_curl_m")*t.pow(4),p.y+nz*width*u) }
+        val obj=part(name,art.solids.surface(field,SurfaceSampling.ClosedPatch(foliage.integer("leaf_longitudinal_segments"),
+            foliage.integer("leaf_transverse_segments"),vRange=-1.0..1.0,backField=SurfaceField { p -> -capitalDepthAt(p.z)+foliage.length("support_embed_m") })),smooth=true)
+        if(obj!=null)art.assemblies.applyProperties(obj,roleProperties(property("source_sculpture_role",NativeMetadataType.Text,constant(definition.text("id"))),
+            property("source_sculpture_kind",NativeMetadataType.Text,constant("curved_lobed_acanthus")),property("source_axis_xz_json",NativeMetadataType.JSON,constant(points))))
+        return obj
+    }
+    private suspend fun capitalScroll(name:String,x:Length,definition:BoundSourceView):ArtworkObject? {
+        val controls=definition.lengthRows("curve_x_z_offsets_m").map { point(x+it[0L],foliage.length("front_y_m")-Length.metres(.015),it[1L]) }
+        val path=art.paths.sample(art.paths.guide(PathSpec.CatmullRom(controls,false,EndpointPolicy.Clamp)),
+            CurveSamples.PerSpan(foliage.integer("scroll_segments_per_span"),includeFinal=true))
+        val obj=part(name,tubeGeometry(path.points,definition.length("radius_m")),smooth=true)
+        if(obj!=null)art.assemblies.applyProperties(obj,roleProperties(property("source_sculpture_role",NativeMetadataType.Text,constant(definition.text("id"))),
+            property("source_sculpture_kind",NativeMetadataType.Text,constant("rolled_volute"))))
+        return obj
+    }
+    private suspend fun capitalCollar(name:String,x:Length,definition:BoundSourceView):ArtworkObject? {
+        val centre=definition.lengths("centre_x_z_offset_m");val radii=definition.lengths("radii_x_z_m");val hole=definition.scalar("inner_radius_fraction")
+        val field=SurfaceField { f,a -> val r=hole+(1-hole)*f;val crown=if(hole!=0.0)sin(PI*f) else 1-r*r
+            point(x+centre[0L]+radii[0L]*r*cos(a),foliage.length("front_y_m")-definition.length("relief_m")*crown,centre[1L]+radii[1L]*r*sin(a)) }
+        val obj=part(name,art.solids.surface(field,SurfaceSampling.ClosedRadialPatch(foliage.integer("collar_radial_segments"),
+            foliage.integer("collar_angular_segments"),innerOpen=hole!=0.0,
+            backField=SurfaceField { p -> -capitalDepthAt(p.z)+foliage.length("support_embed_m") })),smooth=true)
+        if(obj!=null)art.assemblies.applyProperties(obj,roleProperties(property("source_sculpture_role",NativeMetadataType.Text,constant(definition.text("id"))),
+            property("source_sculpture_kind",NativeMetadataType.Text,constant("collar_rosette"))))
+        return obj
+    }
+    private suspend fun capitalRib(name:String,x:Length,definition:BoundSourceView):ArtworkObject? {
+        val obj=part(name,tubeGeometry(definition.lengthRows("path_xyz_offsets_m").map { point(x+it[0L],it[1L],it[2L]) },definition.length("radius_m")),smooth=true)
+        if(obj!=null)art.assemblies.applyProperties(obj,roleProperties(property("source_sculpture_role",NativeMetadataType.Text,constant(definition.text("id"))),
+            property("source_sculpture_kind",NativeMetadataType.Text,constant("profiled_moulding_rib"))))
+        return obj
+    }
+    private fun radialRelief(outline:SpecList<Point2>,rings:Long,front:Length,back:Length,translationX:Length=Length.Zero,height:(Scalar)->Length):GeometryRecipe {
+        val cx=outline.sumOf { it.x }/outline.size;val cz=outline.sumOf { it.y }/outline.size
+        val field=SurfaceField.IndexedRadial { t,index -> val p=outline[index]
+            point(translationX+cx+(p.x-cx)*t,front-height(t),cz+(p.y-cz)*t) }
+        return art.solids.surface(field,SurfaceSampling.ClosedRadialPatch(rings,outline.size,back=back))
+    }
+
+    suspend fun compose(includePendants:Boolean)=with(art) {
+            // [TEN014-10] [TEN086-10] Exclude separately owned guard levels and visible rims; extend only artwork edge coordinates outside the single physical floral row.
+            val guardRanges = rows("blue_guard_z_ranges_m");
+            val separate = selected("separately_owned_guard_levels").numbers("separately_owned_guard_levels")
+            for (level in 0L until guardRanges.count) {
+                if (separate.any {
+                    it == level.toDouble()
+                })
+                    continue
+                val z0 = guardRanges[level][0L];
+                val z1 = guardRanges[level][1L]
+                for (
+                    (j, r) in visibleRects(ArtistRect(0.0, length, z0, z1), exclusions).withIndex()
+                ) {
+                    val fieldHeight = lengths("floral_texture_period_height_m")[1L];
+                    val faceRange = lengths("face_y_range_m")
+                    if (z1 - z0>fieldHeight + m("geometry_rules/interface_clearance_m")) {
+                        val bottom = (z0 + z1 - fieldHeight) / 2;
+                        val top = bottom + fieldHeight
+                        val chunks = listOf(
+                            Triple(
+                                r.c,
+                                min(r.d, bottom),
+                                ArtistTrimArtwork(
+                                    ArtistTrimDirection.HORIZONTAL,
+                                    0.0,
+                                    bottom,
+                                    m("geometry_rules/artwork_edge_epsilon_m")
+                                )
+                            ),
+                            Triple(
+                                max(r.c, bottom),
+                                min(r.d, top),
+                                ArtistTrimArtwork(ArtistTrimDirection.HORIZONTAL, 0.0, bottom)
+                            ),
+                            Triple(
+                                max(r.c, top),
+                                r.d,
+                                ArtistTrimArtwork(
+                                    ArtistTrimDirection.HORIZONTAL,
+                                    0.0,
+                                    bottom,
+                                    fieldHeight - m("geometry_rules/artwork_edge_epsilon_m")
+                                )
+                            )
+                        )
+                        for ((chunk, value) in chunks.withIndex())
+                            box(
+                                "guard_" + level + "_face_" + j.toString().padStart(2, '0') + "_" + chunk,
+                                r.a,
+                                r.b,
+                                value.first,
+                                value.second,
+                                faceRange[0L],
+                                faceRange[1L],
+                                "accent_blue",
+                                value.third
+                            )
+                    } else box(
+                        "guard_" + level + "_face_" + j.toString().padStart(2, '0'),
+                        r.a,
+                        r.b,
+                        r.c,
+                        r.d,
+                        faceRange[0L],
+                        faceRange[1L],
+                        "accent_blue",
+                        ArtistTrimArtwork(ArtistTrimDirection.HORIZONTAL, 0.0, z0)
+                    )
+                    for (
+                        (edge, range) in listOf(
+                            r.c - m("geometry_rules/guard_gilt_margin_m") to r.c,
+                            r.d to r.d + m("geometry_rules/guard_gilt_margin_m")
+                        ).withIndex()
+                    )
+                        for (
+                            (segment, visible) in visibleRects(ArtistRect(r.a, r.b, range.first, range.second), exclusions)
+                                .withIndex()
+                        )
+                            box(
+                                "guard_" + level + "_gilt_edge_" + j.toString().padStart(2, '0') + "_" + edge +
+                                "_" + segment,
+                                visible.a,
+                                visible.b,
+                                visible.c,
+                                visible.d,
+                                m("geometry_rules/guard_edge_front_y_m"),
+                                m("face_back_y_m")
+                            )
+                    // [TEN014-11] [TEN086-11] Clip the entire rounded rail/bead radius against each exclusion before placing source-spaced beads.
+                    for (
+                        (k, z) in listOf(
+                            r.c - m("geometry_rules/guard_gilt_margin_m") + m("rail_radius_m"),
+                            r.d + m("geometry_rules/guard_gilt_margin_m") - m("rail_radius_m")
+                        ).withIndex()
+                    ) {
+                        val radius = max(m("rail_radius_m"), m("gilt_bead_radius_m"));
+                        var spans = listOf(r.a to r.b)
+                        for (ex in exclusions) {
+                            if (z + radius <= ex.c || z - radius >= ex.d)
+                                continue
+                            val next = mutableListOf<Pair<Length, Length>>()
+                            for ((lo, hi) in spans) {
+                                if (ex.b + radius <= lo || ex.a - radius >= hi) {
+                                    next += lo to hi;
+                                    continue
+                                };
+                                if (lo<ex.a - radius)
+                                    next += lo to ex.a - radius;
+                                if (hi>ex.b + radius)
+                                    next += ex.b + radius to hi
+                            };
+                            spans = next
+                        }
+                        for ((segment, span) in spans.withIndex()) {
+                            val lo = span.first;
+                            val hi = span.second;
+                            if (hi - lo <= 2 * radius)
+                                continue
+                            tube(
+                                "guard_" + level + "_rail_" + j.toString().padStart(2, '0') + "_" + k + "_" +
+                                segment.toString().padStart(2, '0'),
+                                listOf(
+                                    point(lo, m("ornament_front_y_m"), z),
+                                    point(hi, m("ornament_front_y_m"), z)
+                                ),
+                                m("rail_radius_m")
+                            )
+                            val amount = max(1L, floor((hi - lo - 2 * radius) / m("bead_pitch_m")).toLongExact())
+                            balls(
+                                "guard_" + level + "_beads_" + j.toString().padStart(2, '0') + "_" + k + "_" +
+                                segment.toString().padStart(2, '0'),
+                                (0L until amount).map {
+                                    i -> point(
+                                        lo + radius + (i + .5) * (hi - lo - 2 * radius) / amount,
+                                        m("ornament_front_y_m") - m("geometry_rules/bead_front_offset_m"),
+                                        z
+                                    )
+                                },
+                                m("gilt_bead_radius_m")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // [TEN014-12] [TEN086-12] Painted shafts, gilt mounts/rims and closed stepped base/capital profiles retain each measured asymmetrical override.
+            val pilasters = lengths("pilaster_centres_u_m");
+            val profileOverrides = records("pilaster_profile_overrides")
+            for (index in 0L until pilasters.count) {
+                val x = pilasters[index];
+                val prefix = "pilaster_" + index.toString().padStart(2, '0') + "_";
+                val half = m("vertical_face_strip_width_m") / 2;
+                val vertical = lengths("vertical_face_z_range_m")
+                for (
+                    (j, r) in visibleRects(
+                        ArtistRect(
+                            max(0.0, x - half),
+                            min(length, x + half),
+                            vertical[0L],
+                            vertical[1L]
+                        ),
+                        windows
+                    ).withIndex()
+                ) {
+                    box(
+                        prefix + "painted_shaft_" + j.toString().padStart(2, '0'),
+                        r.a,
+                        r.b,
+                        r.c,
+                        r.d,
+                        m("pilaster_front_y_m"),
+                        m("pilaster_back_y_m"),
+                        "accent_blue",
+                        ArtistTrimArtwork(ArtistTrimDirection.VERTICAL, x - half, m("shaft_trellis_region/artwork_origin_z_m"))
+                    )
+                    for (side in listOf(-1, 1)) {
+                        val lo = if (side<0) x - m("shaft_outer_halfwidth_m") else x + half;
+                        val hi = if (side<0) x - half else x + m("shaft_outer_halfwidth_m");
+                        box(
+                            prefix + "shaft_gilt_mount_" + j.toString().padStart(2, '0') + "_" + side,
+                            lo,
+                            hi,
+                            r.c,
+                            r.d,
+                            m("pilaster_front_y_m") + m("geometry_rules/shaft_mount_front_offset_m"),
+                            m("pilaster_front_y_m") + m("geometry_rules/shaft_mount_back_offset_m")
+                        )
+                    }
+                    for (side in listOf(-1, 1))
+                        tube(
+                            prefix + "shaft_rim_" + j.toString().padStart(2, '0') + "_" + side,
+                            listOf(
+                                point(
+                                    x + side * m("shaft_outer_halfwidth_m"),
+                                    m("pilaster_front_y_m") - m("geometry_rules/shaft_rim_front_offset_m"),
+                                    r.c
+                                ),
+                                point(
+                                    x + side * m("shaft_outer_halfwidth_m"),
+                                    m("pilaster_front_y_m") - m("geometry_rules/shaft_rim_front_offset_m"),
+                                    r.d
+                                )
+                            ),
+                            m("shaft_rail_radius_m")
+                        )
+                }
+                for (kind in listOf("base", "capital")) {
+                    val spec = scope(kind);
+                    val source = spec.scalarRows("profile_z_width_depth");
+                    val zbase = if (kind == "base") Length.Zero else spec.length("z_base_m");
+                    val height = spec.length("height_m")
+                    val override = profileOverrides.firstOrNull {
+                        it.integer("pilaster_index") == index && it.text("kind") == kind
+                    }
+                    val profile = if (override == null) source
+                        .map {
+                        listOf(it[0L], -it[1L], it[1L], it[2L])
+                    } else override.scalarRows("profile_z_left_right_depth").map {
+                        it
+                    }
+                    val sections=profile.map { station ->
+                        val f=station[0];val left=Length.length(station[1]);val right=Length.length(station[2]);val depth=Length.length(station[3]);require(left<right)
+                        profiles.polygon(PolygonSpec(SpecList.of(Point2(x+left,-depth),Point2(x+right,-depth),
+                            Point2(x+right,spec.length("back_y_m")),Point2(x+left,spec.length("back_y_m"))),
+                            SpecList.empty(),PlaneSpec.Point2(zbase+height*f),PreserveAuthored)) }
+                    part(prefix+kind+"_profile",solids.loft(LoftSpec(sections,caps=Flat,backClosure=SingleMergedBackSpan)))
+                }
+                val capitalVariant = profileOverrides.firstOrNull {
+                    it.integer("pilaster_index") == index && it.text("kind") == "capital"
+                };
+                val sculptureX = x + (capitalVariant?.length("sculpture_x_offset_m") ?: 0.0)
+                for (definition in foliage.records("leaves"))
+                    capitalLeaf(prefix + "capital_leaf_" + definition.text("id"), sculptureX, definition)
+                for (definition in foliage.records("scrolls"))
+                    capitalScroll(prefix + "capital_scroll_" + definition.text("id"), sculptureX, definition)
+                for (definition in foliage.records("collars"))
+                    capitalCollar(prefix + "capital_collar_" + definition.text("id"), sculptureX, definition)
+                for (definition in foliage.records("ribs"))
+                    capitalRib(prefix + "capital_rib_" + definition.text("id"), sculptureX, definition)
+                // [TEN014-13] [TEN086-13] Base/shaft relief tiles retain independent mount/paint/leaf/boss depths and every petal; skip only actual window intersections.
+                val centres = listOf(m("base/relief_centre_z_m")) + lengths("shaft_rosette/centres_z_m").map {
+                    it
+                }
+                for ((k, z) in centres.withIndex()) {
+                    if (windows.any {
+                        it.contains(x, z)
+                    })
+                        continue
+                    val rr = if (k == 0) m("base/relief_radius_m") else m("shaft_rosette/radius_m");
+                    val tileHalf = rr * n("geometry_rules/rosette_tile_halfwidth_to_radius")
+                    val front = if (k == 0) m("base/relief_front_y_m") else m("pilaster_front_y_m") - m("geometry_rules/rosette_face_front_offset_m");
+                    val back = if (k == 0) m("base/relief_back_y_m") else m("pilaster_front_y_m") - m("geometry_rules/rosette_face_back_offset_m");
+                    val support = if (k == 0) m("base/relief_support_y_m") else m("pilaster_front_y_m");
+                    val rim = if (k == 0) m("base/relief_rim_width_m") else m("geometry_rules/rosette_tile_rim_width_m")
+                    box(
+                        prefix + "rosette_mount_" + k,
+                        x - tileHalf - rim,
+                        x + tileHalf + rim,
+                        z - tileHalf - rim,
+                        z + tileHalf + rim,
+                        back,
+                        support
+                    )
+                    val tile = box(
+                        prefix + "rosette_blue_" + k,
+                        x - tileHalf,
+                        x + tileHalf,
+                        z - tileHalf,
+                        z + tileHalf,
+                        front,
+                        back,
+                        "accent_blue"
+                    )
+                    if (tile != null) {
+                        setFaceScalar(tile,text("mount_finish_attribute"),n("geometry_rules/rosette_tile_finish_mode"))
+                    }
+                    val leafFront = if (k == 0) m("base/relief_leaf_front_y_m") else m("pilaster_front_y_m") -
+                    m("geometry_rules/rosette_leaf_front_offset_m");
+                    val bossY = if (k == 0) m("base/relief_boss_y_m") else m("pilaster_front_y_m") - m("geometry_rules/rosette_boss_front_offset_m")
+                    val petals = count("shaft_rosette/petals")
+                    for (petal in 0L until petals) {
+                        val a = 2 * PI * petal / petals;
+                        leaf(
+                            prefix + "rosette_" + k + "_petal_" + petal.toString().padStart(2, '0'),
+                            Point2(x, z),
+                            Point2(x + rr * cos(a), z + rr * sin(a)),
+                            rr * n("geometry_rules/rosette_leaf_width_to_radius"),
+                            leafFront,
+                            m("shaft_rosette/relief_m")
+                        )
+                    }
+                    balls(
+                        prefix + "rosette_boss_" + k,
+                        listOf(point(x, bossY, z)),
+                        rr * n("geometry_rules/rosette_boss_radius_to_radius")
+                    )
+                }
+                val flower = scope("base/moulding_rosette");
+                val bossCentres = mutableListOf<Point3>();
+                val flowerCount = flower.integer("count")
+                for (column in 0L until flowerCount) {
+                    val xc = x + (column - (flowerCount - 1) / 2.0) * flower.length("pitch_m");
+                    val z = flower.length("z_m");
+                    bossCentres += point(xc, flower.length("boss_y_m"), z);
+                    val petals = flower.integer("petal_count")
+                    for (petal in 0L until petals) {
+                        val a = 2 * PI * petal / petals;
+                        val r = flower.length("petal_radius_m");
+                        leaf(
+                            prefix + "base_moulding_flower_" + column + "_petal_" + petal.toString().padStart(2, '0'),
+                            Point2(xc, z),
+                            Point2(xc + r * cos(a), z + r * sin(a)),
+                            r * flower.scalar("petal_halfwidth_to_radius"),
+                            flower.length("front_y_m"),
+                            flower.length("relief_m")
+                        )
+                    }
+                }
+                balls(prefix + "base_moulding_flower_bosses", bossCentres, flower.length("boss_radius_m"))
+            }
+            // [TEN014-14] [TEN086-14] Raised header cartouches retain width variants, explicit blue finish, physical rims/beads and the two source contour corner-cut passes.
+            val header = scope("top_header")
+            for (index in 0L until pilasters.count) {
+                val x = pilasters[index];
+                val prefix = "pilaster_" + index.toString().padStart(2, '0') + "_header_";
+                val cx = x + header.length("centre_x_offset_m");
+                val zRange = header.lengths("z_range_m");
+                val blueRange = header.lengths("blue_z_range_m");
+                val lo = zRange[0L];
+                val hi = zRange[1L];
+                val ba = blueRange[0L];
+                val bb = blueRange[1L]
+                val layout = header.records("width_variants").firstOrNull {
+                    it.integer("pilaster_index") == index
+                } ?: header;
+                val half = layout.length("outer_halfwidth_m");
+                val inner = layout.length("inner_halfwidth_m")
+                box(
+                    prefix + "gilt_backing",
+                    cx - half,
+                    cx + half,
+                    lo,
+                    hi,
+                    header.length("front_y_m"),
+                    header.length("back_y_m")
+                )
+                val obj = box(
+                    prefix + "blue_face",
+                    cx - inner,
+                    cx + inner,
+                    ba,
+                    bb,
+                    header.length("blue_face_front_y_m"),
+                    header.length("front_y_m"),
+                    "accent_blue"
+                )
+                if (obj != null) {
+                    setFaceScalar(obj,text("mount_finish_attribute"),header.scalar("blue_finish_mode"))
+                }
+                for (side in listOf(-1, 1))
+                    tube(
+                        prefix + "vertical_rim_" + side,
+                        listOf(
+                            point(cx + side * inner, header.length("blue_face_front_y_m") - .005, ba),
+                            point(cx + side * inner, header.length("blue_face_front_y_m") - .005, bb)
+                        ),
+                        header.length("rail_radius_m")
+                    )
+                for (
+                    (side, z) in listOf(lo + header.length("rail_radius_m"), hi - header.length("rail_radius_m"))
+                        .withIndex()
+                ) {
+                    tube(
+                        prefix + "horizontal_rim_" + side,
+                        listOf(
+                            point(cx - half, header.length("blue_face_front_y_m") - .005, z),
+                            point(cx + half, header.length("blue_face_front_y_m") - .005, z)
+                        ),
+                        header.length("rail_radius_m")
+                    )
+                    val amount = max(1L, floor(2 * half / header.length("bead_pitch_m")).toLongExact());
+                    balls(
+                        prefix + "beads_" + side,
+                        (0L until amount).map {
+                            j -> point(
+                                cx - half + (j + .5) * 2 * half / amount,
+                                header.length("blue_face_front_y_m") - .012,
+                                z
+                            )
+                        },
+                        header.length("bead_radius_m")
+                    )
+                }
+                for (motif in header.records("motifs")) {
+                    var outline = motif.lengthRows("outline_x_z_offsets_m")
+                        .map {
+                        Point2(it[0L], it[1L])
+                    }
+                    for (iteration in 0L until header.integer("contour_smoothing_passes")) {
+                        val rounded = mutableListOf<Point2>();
+                        for (i in outline.indices) {
+                            val a = outline[i];
+                            val b = outline[(i + 1) % outline.size];
+                            rounded += Point2(a.x * .75 + b.x * .25, a.y * .75 + b.y * .25);
+                            rounded += Point2(a.x * .25 + b.x * .75, a.y * .25 + b.y * .75)
+                        };
+                        outline = rounded
+                    }
+                    val data = radialRelief(
+                        outline,
+                        header.integer("relief_rings"),
+                        header.length("motif_front_y_m"),
+                        header.length("blue_face_front_y_m"),
+                        translationX = x
+                    ) {
+                        t -> header.length("motif_relief_m") * cos(PI * t / 2)
+                    }
+                    part(prefix + motif.text("id"), data, "gilt_material", true)
+                }
+            }
+
+            if(includePendants) {
+            // [TEN014-15] Place closed tapered pendants only in genuine guard gaps after subtracting windows and complete pilaster clearances; retain measured collars.
+            val pendant = scope("pendants");
+            val sections = pendant.lengthRows("sections_down_width_depth_m")
+            for (levelValue in pendant.numbers("guard_levels")) {
+                val level = levelValue.toLongExact();
+                val carriers = parts.filter {
+                    (".guard_" + level + "_face_") in observations.entityId(it)
+                };
+                if (carriers.isEmpty())
+                    continue
+                val top = guardRanges[level][0L] - m("geometry_rules/guard_gilt_margin_m");
+                val bottom = top - sections[sections.count - 1L][0L];
+                var spans = listOf(0.0 to length)
+                val occupied = windows.filter {
+                    min(top, it.d)>max(bottom, it.c)
+                }.map {
+                    it.a to it.b
+                }.toMutableList()
+                for (x in pilasters)
+                    occupied += x - pendant.length("pier_clearance_halfwidth_m") to x +
+                    pendant.length("pier_clearance_halfwidth_m")
+                for ((left, right) in occupied) {
+                    val next = mutableListOf<Pair<Length, Length>>()
+                    for ((a, b) in spans) {
+                        if (right <= a || left >= b) {
+                            next += a to b;
+                            continue
+                        };
+                        if (a<left)
+                            next += a to min(left, b);
+                        if (right<b)
+                            next += max(right, a) to b
+                    };
+                    spans = next
+                }
+                for ((bay, span) in spans.withIndex()) {
+                    val left = span.first;
+                    val right = span.second;
+                    if (right - left<pendant.length("minimum_open_span_m"))
+                        continue
+                    val amount = max(1L, Math.rint((right - left) / pendant.length("pitch_m")).toLongExact())
+                    for (j in 0L until amount) {
+                        val xc = left + (j + .5) * (right - left) / amount;
+                        val sectionsAt=sections.map { section ->
+                            val down=section[0L];val width=section[1L];val depth=section[2L]
+                            profiles.polygon(PolygonSpec(SpecList.of(Point2(xc-width/2,pendant.length("front_y_m")-depth),
+                                Point2(xc+width/2,pendant.length("front_y_m")-depth),Point2(xc+width/2,pendant.length("back_y_m")),
+                                Point2(xc-width/2,pendant.length("back_y_m"))),SpecList.empty(),PlaneSpec.Point2(top-down),PreserveAuthored)) }
+                        part("pendant_"+level+"_"+bay+"_"+j,solids.loft(LoftSpec(sectionsAt,caps=Flat)))
+                        for ((collar, downValue) in pendant.lengths("collar_z_offsets_m").withIndex()) {
+                            val down = downValue;
+                            val at = (0L until sections.count - 1L).first {
+                                sections[it][0L] <= down && down <= sections[it + 1L][0L]
+                            };
+                            val a = sections[at];
+                            val b = sections[at + 1L];
+                            val t = (down - a[0L]) / (b[0L] - a[0L]);
+                            val width = a[1L] + (b[1L] - a[1L]) * t;
+                            val depth = a[2L] + (b[2L] - a[2L]) * t;
+                            val y = pendant.length("front_y_m") - depth - pendant.length("collar_radius_m") *
+                            pendant.scalar("collar_embed_radius_fraction")
+                            tube(
+                                "pendant_" + level + "_" + bay + "_" + j + "_collar_" + collar,
+                                listOf(point(xc - width * .55, y, top - down), point(xc + width * .55, y, top -
+                                    down)),
+                                pendant.length("collar_radius_m")
+                            )
+                        }
+                    }
+                }
+            }
+            }
+            // [TEN014-16] [TEN086-15] Bake exactly one common rigid mount-depth offset into every surviving owned part; retain exclusion and part-count evidence.
+            val offset = m("wall_mount_offset_y_m")
+            placements.bake(parts,PlacementSpec.Translation(Point3(Length.Zero,offset,Length.Zero)))
+            assemblies.applyProperties(root,roleProperties(property("wall_mount_offset_y_m",NativeMetadataType.Length,constant(Length.length(offset)))));
+            assemblies.applyProperties(root,roleProperties(property("part_count",NativeMetadataType.Long,constant(parts.size.toLong()))));
+            assemblies.applyProperties(root,roleProperties(property("source_material_inputs_preserved",NativeMetadataType.Boolean,constant(true))));
+            assemblies.applyProperties(root,roleProperties(property("window_exclusion_count",NativeMetadataType.Long,constant(rows("window_frame_exclusion_rects_u_z_m")
+                .count))));
+            assemblies.applyProperties(root,roleProperties(property("no_preview_additions",NativeMetadataType.Boolean,constant(true))))
+    }
+}

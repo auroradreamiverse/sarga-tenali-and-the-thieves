@@ -1,0 +1,127 @@
+package artwork.thenali.architecture
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+// Pure field references; no replacement input schema and no configuration decoder.
+data class MasonryFields(
+    val length:SchemaField<Length>,val depth:SchemaField<Length>,val pitch:SchemaField<SpecList<Length>>,
+    val joint:SchemaField<Length>,val recess:SchemaField<Length>,val tolerance:SchemaField<Length>,
+    val arris:SchemaField<Length>,val metric:SchemaField<String>?,val enabled:SchemaField<String>?,
+    val reveal:SchemaField<String>)
+data class MasonryOpening(val id:String,val left:Length,val right:Length,val bottom:Length,val top:Length)
+
+/** Measured masonry composition. The triangular joint recess is the authored field;
+ * partition/extrusion,shared topology,reveal regions,actual-position attributes and UV
+ * realization belong to the SDK. No native buffers,face construction or attribute loops.
+ */
+class MasonryArtist(val art:BlenderArtwork,val fields:MasonryFields,
+    val root:ArtworkCollection,val eid:String,val component:String,val stone:MaterialInput,
+    val prefixNativeNames:Boolean=false,val edgeSegments:Long=2L,val edgeAngle:Angle=Angle.degrees(45)) {
+    private fun <T> v(field:SchemaField<T>):T=art.measurements.value(field)
+    private fun role(name:String)=art.role(eid+"."+name,nativeName=constant(if(prefixNativeNames)root.name+"."+name else name),
+        properties=roleProperties(property("aurora_entity_id",NativeMetadataType.Text,constant(eid+"."+name)),
+            property("aurora_component_id",NativeMetadataType.Text,constant(component)),
+            property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0"))))
+    private fun rectangle(o:MasonryOpening)=SpecList.of(Point2(o.left,o.bottom),Point2(o.right,o.bottom),
+        Point2(o.right,o.top),Point2(o.left,o.top))
+    private fun decorate(body:ArtworkObject) {
+        if(fields.metric!=null)art.attributes.write(body,AttributeSpec.PointVector(v(fields.metric),art.fields.position()))
+        if(fields.enabled!=null)art.attributes.write(body,AttributeSpec.PointScalar(v(fields.enabled),scalar(1.0)))
+        art.topology.projectUV(body,UVProjectionSpec.XZ("Physical metres XZ"))
+    }
+    suspend fun body(height:Length,openings:SpecList<MasonryOpening>,rebate:Length=Length.Zero):ArtworkObject=with(art) {
+        val length=v(fields.length);val depth=v(fields.depth);val pitch=v(fields.pitch)
+        val joint=v(fields.joint);val recess=v(fields.recess);val tolerance=v(fields.tolerance)
+        // [TEN013-05/07/08] [TEN092-05/06] Source course stations include both joint shoulders,
+        // joint centre and EVERYopening boundary. SDK retains strict occupancy/exposed side walls.
+        fun stations(extent:Length,spacing:Length)= (0L..ceil(extent/spacing).toLong()).flatMap { i ->
+            SpecList.of(i*spacing-joint/2,i*spacing,i*spacing+joint/2).filter { it>Length.Zero&&it<extent } }
+        val outer=SpecList.of(Point2(Length.Zero,Length.Zero),Point2(length,Length.Zero),Point2(length,height),Point2(Length.Zero,height))
+        val partition=profiles.partitionedRectangle(PartitionedRectangleSpec(outer,
+            exclusions=openings.map(::rectangle),xStations=stations(length,pitch[0L])+SpecList.of(rebate,length-rebate),
+            yStations=stations(height,pitch[1L]),tolerance=tolerance,method=SortedStrictCellExclusionV1))
+        val stock=solids.extrude(ExtrudeSpec(partition,depth,Flat,FrameSpec.XZ()))
+        // The original mortar equation and optional back end rebate stay visible artistic fields.
+        val frontField=SurfaceField { point ->
+            val dx=min(point.x%pitch[0L],pitch[0L]-point.x%pitch[0L])
+            val dz=min(point.z%pitch[1L],pitch[1L]-point.z%pitch[1L])
+            recess*max(0.0,1-min(dx,dz)/(joint/2))
+        }
+        var shape=details.deform(stock,DeformationSpec.Displace(frontField,Length.metres(1.0),AgainstFrontNormal))
+        if(rebate!=Length.Zero)shape=details.deform(shape,DeformationSpec.Displace(
+            SurfaceField { point -> -max(Length.Zero,rebate-min(point.x,length-point.x)) },
+            Length.metres(1.0),BackNormal))
+        val wall=create(shape.withMaterial(stone),role("civil_masonry"),parent=root);decorate(wall)
+        // Source opening table is1-based and the matching reveal selector retains source row order.
+        attributes.write(wall,AttributeSpec.FaceInteger(v(fields.reveal),art.fields.orderedRegionCases(
+            openings.mapIndexed { index,o -> RegionSelector.Boundary(BoundaryId(o.id)) to (index+1L) },otherwise=0L)))
+        assemblies.applyProperties(wall,roleProperties(
+            property("through_opening_count",NativeMetadataType.Long,constant(openings.size))))
+        assemblies.applyDataProperties(wall,roleProperties(property("opening_id_table_json",NativeMetadataType.JSON,
+            constant(openings.mapIndexed { i,o -> (i+1L).toString() to o.id }.toMap()))))
+        assemblies.applyProperties(root,roleProperties(property("opening_ids_json",NativeMetadataType.JSON,
+            constant(openings.map { it.id }))))
+        return wall
+    }
+    suspend fun profile(name:String,x0:Length,x1:Length,points:SpecList<Point2>,segments:Long=edgeSegments,angle:Angle=edgeAngle)=with(art) {
+        // [TEN013-04] [TEN092-07] Consecutive/closing duplicate controls are profile cleanup,not project mesh work.
+        val clean=profiles.cleanControls(points,ConsecutiveAndClosingDuplicatesV1)
+        val shape=solids.prism(RawBasisPrismSpec(clean,x1-x0,Point3((x0+x1)/2,Length.Zero,Length.Zero),
+            ScalarVector3(0,1,0),ScalarVector3(0,0,1),RawBasisMetricPrismV1))
+        val part=create(shape.withMaterial(stone),role(name),parent=root);decorate(part)
+        details.bevel(part,BevelSpec(width=v(fields.arris),segments=segments,limit=EdgeLimit.Angle(angle),
+            clampOverlap=NativeDefault,disposition=KeepUnapplied))
+        return part
+    }
+    suspend fun flared(name:String,centre:Length,yz:SpecList<Point2>,widths:SpecList<Point2>)=with(art) {
+        // [TEN013-11] The distinct measured width-versus-Z equation stays source-ordered.
+        fun width(z:Length):Length {
+            for((a,b)in widths.zipWithNext())if(z>=a.y&&z<=b.y)
+                return a.x+(b.x-a.x)*(z-a.y)/(b.y-a.y)
+            return widths.last().x
+        }
+        val clean=profiles.cleanControls(yz,ConsecutiveAndClosingDuplicatesV1)
+        val left=clean.map { p -> Point3(centre-width(p.y)/2,p.x,p.y) }
+        val right=clean.map { p -> Point3(centre+width(p.y)/2,p.x,p.y) }
+        val shape=solids.loft(LoftSpec(SpecList.of(profiles.closed3D(left),profiles.closed3D(right)),
+            correspondence=ByDeclaredIndex,caps=Flat))
+        val part=create(shape.withMaterial(stone),role(name),parent=root);decorate(part)
+        details.bevel(part,BevelSpec(v(fields.arris),edgeSegments,limit=EdgeLimit.Angle(edgeAngle),
+            clampOverlap=NativeDefault,disposition=KeepUnapplied));return part
+    }
+    // Sequential split remainders are artistic exclusion/composition,not a native geometry engine.
+    fun intervals(length:Length,cuts:SpecList<Pair<Length,Length>>):SpecList<Pair<Length,Length>> {
+        var spans=SpecList.of(Length.Zero to length)
+        for((lo,hi)in cuts.sortedWith(compareBy({it.first},{it.second})))spans=spans.flatMap { (a,b) ->
+            if(hi<=a||lo>=b)SpecList.of(a to b)else SpecList.of(a to min(b,lo),max(a,hi) to b).filter { it.second>it.first } }
+        return spans
+    }
+}
+
+data class ProfilePartFields(val name:String,val width:SchemaField<Length>,
+    val profile:SchemaField<SpecList<SpecList<Length>>>,val widthProfile:SchemaField<SpecList<SpecList<Length>>>?)
+data class EntryMasonryVariant(val name:String,val output:String,val entity:String,
+    val height:SchemaField<Length>,val centres:SchemaField<SpecList<Length>>,
+    val doorCentre:SchemaField<Length>,val doorBottom:SchemaField<Length>,val doorSize:SchemaField<SpecList<Length>>,
+    val windows:SchemaField<SpecList<ConfigurationRecord>>,val windowCentre:RecordField<SpecList<Length>>,
+    val windowSize:RecordField<SpecList<Length>>,val windowId:RecordField<String>,val windowCount:SchemaField<Long>,
+    val plinthClearance:SchemaField<Length>,val clearanceTop:SchemaField<Length>,val mouldingClearance:SchemaField<Length>,
+    val footReservation:SchemaField<Length>,val casingWidth:SchemaField<Length>,
+    val tiers:SchemaField<SpecList<ConfigurationRecord>>,val tierId:RecordField<String>,val tierProfile:RecordField<SpecList<SpecList<Length>>>)

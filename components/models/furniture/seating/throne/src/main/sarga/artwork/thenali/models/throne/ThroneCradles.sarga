@@ -1,0 +1,214 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.operation.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// [TEN083-31] Source-shaped continuous crescent cradles connect actual seated
+// forepaws/arch/arms and carry both mouldings and real medallion/cameo/ring repeats.
+internal suspend fun ThroneGeometry.buildCradles() {
+    val cradle = v.record("side_crest_cradles")
+    for (sign in listOf(-1, 1)) {
+        val top = smoothPath(
+            cradle.metrePairs("positive_x_top_profile_m").mapOwned {
+                n(sign * it.x, 0.0, it.y)
+            },
+            cradle.count("profile_samples_per_interval")
+        );
+        val outline = ctx.buffers.vector2dBuilder();
+        for (i in 0L until top.size)
+            outline.append(Vector2d(top[i].x, top[i].z));
+        for (i in top.size - 1L downTo 0L)
+            outline.append(Vector2d(top[i].x, top[i].z - cradle.metres("thickness_m")))
+        g.prism(
+            "arm.$sign.lion_crescent_crown",
+            outline.freeze(),
+            cradle.metres("depth_m"),
+            n(0.0, cradle.metres("centre_y_m"), 0.0),
+            n(1.0, 0.0, 0.0),
+            n(0.0, 0.0, 1.0),
+            "gilt",
+            cradle.metres("edge_radius_m"),
+            r.count("bevel_segments")
+        )
+        tube(
+            "arm.$sign.lion_crescent_crown.front_moulding",
+            top.mapOwned {
+                n(
+                    it.x,
+                    cradle.metres("centre_y_m") + cradle.metres("depth_m") / 2.0,
+                    it.z - cradle.metres("moulding_edge_inset_m")
+                )
+            },
+            cradle.metres("front_moulding_radius_m"),
+            bezier = true
+        )
+        tube(
+            "arm.$sign.lion_crescent_crown.lower_moulding",
+            top.mapOwned {
+                n(
+                    it.x,
+                    cradle.metres("centre_y_m") + cradle.metres("depth_m") / 2.0,
+                    it.z - cradle.metres("thickness_m") + cradle.metres("moulding_edge_inset_m")
+                )
+            },
+            cradle.metres("front_moulding_radius_m"),
+            bezier = true
+        )
+        val stations = cradle.metreScalars("frieze_x_m");
+        val ringRadii = cradle.metreScalars("frieze_ring_radii_xz_m")
+        for (number in 0L until stations.size) {
+            val x = sign * stations[number];
+            var z: Double? = null;
+            for (i in 0L until top.size - 1L) {
+                val a = top[i];
+                val b = top[i + 1L];
+                if (x >= min(a.x, b.x) && x <= max(a.x, b.x)) {
+                    z = a.z + (b.z - a.z) * (x - a.x) / (b.x - a.x);
+                    break
+                }
+            };
+            require(z != null) {
+                "Crescent medallion requires an actual profile station: $sign " + stations[number]
+            };
+            val y = cradle.metres("centre_y_m") + cradle.metres("depth_m") / 2.0;
+            val centreZ = z!! - cradle.metres("thickness_m") / 2.0;
+            val before = root.allObjects.toSet();
+            val role = "arm.$sign.lion_crescent_crown.frieze.$number";
+            g.flower(role, zero(), cradle.metres("frieze_flower_radius_m"), orn, r, "gilt");
+            g.bakeFrame(
+                root.allObjects.toSet() - before,
+                n(x, y + cradle.metres("frieze_front_root_lift_m"), centreZ),
+                n(-1.0, 0.0, 0.0),
+                n(0.0, 1.0, 0.0),
+                n(0.0, 0.0, 1.0)
+            );
+            g.ellipsoid(
+                "$role.oval_cameo",
+                n(x, y + cradle.metres("frieze_oval_centre_lift_m"), centreZ),
+                cradle.metreVector64("frieze_oval_radii_m"),
+                cradle.text("cameo_material"),
+                r.count("small_segments"),
+                r.count("small_rings")
+            );
+            val points = ctx.buffers.vector3Builder();
+            for (k in 0L until r.count("round_segments")) {
+                val theta = 2.0 * PI * k / r.count("round_segments");
+                points.append(
+                    n(
+                        x + ringRadii[0L] * cos(theta),
+                        y + cradle.metres("frieze_front_root_lift_m"),
+                        centreZ + ringRadii[1L] * sin(theta)
+                    )
+                )
+            };
+            tube(
+                "$role.oval_ring",
+                points.freeze(),
+                cradle.metres("frieze_ring_tube_radius_m"),
+                closed = true
+            )
+        }
+    }
+    // [TEN083-32] Arm forehead crests search actual final head contact, normalize
+    // their true closed leaf solids and retain the root's independent support identity.
+    val brow = v.record("arm_brow_crest_geometry");
+    val jewels = v.records("jewels")
+    for (index in 0L until jewels.size) {
+        val item = jewels[index];
+        if (!item.text("id").startsWith("arm.brow_ruby."))
+            continue;
+        val sign = item.text("id").substringAfterLast('.').toInt();
+        val head = root.allObjects.first {
+            role(it).startsWith("sculpture.arm_head.$sign.") && ctx.blender.properties.booleanOr(it, "actual_feline_head_surface", false)
+        };
+        val projection = v.record("source_front_projection");
+        val principal = projection.scalars("principal_point_px");
+        val target = item.scalars("source_target_px");
+        val x = (principal[0L] - target[0L]) / projection.scalar("pixels_per_m");
+        val headTop = head.mesh.vertices.maxOf {
+            (head.worldMatrix * it.position).z
+        };
+        var rootZ = headTop - brow.metres("root_below_head_top_m");
+        var contact: NativeVec3? = null
+        for (
+            step in 0L..(brow.metres("maximum_root_search_z_m") / brow.metres("minimum_root_search_z_m")).toLong()
+        ) {
+            val query = n(x, 2.0, rootZ - step * brow.metres("minimum_root_search_z_m"));
+            val inverse = head.worldMatrix.inverted();
+            val hit = ctx.blender.queries.rayLocal(head, inverse * query, inverse.linear * n(0.0, -1.0, 0.0), 4.0);
+            if (hit is SurfaceHit.Found) {
+                contact = head.worldMatrix * hit.point;
+                rootZ = contact!!.z;
+                break
+            }
+        };
+        require(contact != null) {
+            "Actual forehead required for rooted royal crest: $sign"
+        };
+        val before = root.allObjects.toSet();
+        val leaf = g.leaf(
+            item.text("support_role"),
+            zero(),
+            n(0.0, 0.0, 1.0),
+            brow.metres("length_m"),
+            brow.metres("width_m"),
+            brow.metres("depth_m"),
+            brow.metres("curl_m"),
+            "gilt",
+            r.count("leaf_length_samples"),
+            r.count("leaf_width_samples")
+        )
+        ctx.blender.topology.mergeByDistance(
+            leaf.mesh,
+            ElementSelection.allVertices(leaf.mesh),
+            Length.metres(brow.metres("weld_tolerance_m")),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        ctx.blender.topology.dissolveDegenerate(
+            leaf.mesh,
+            ElementSelection.allEdges(leaf.mesh),
+            Length.metres(brow.metres("weld_tolerance_m")),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        ctx.blender.topology.recalculateNormals(
+            leaf.mesh,
+            ElementSelection.allFaces(leaf.mesh),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        require(ctx.blender.topology.inspect(leaf.mesh).edges.all {
+            it.isManifold
+        });
+        if (ctx.blender.topology.signedVolume(leaf.mesh)<0.0)
+            ctx.blender.topology.reverseFaces(
+                leaf.mesh,
+                ElementSelection.allFaces(leaf.mesh),
+                AttributePolicy.PRESERVE_OR_FAIL
+            );
+        require(ctx.blender.topology.signedVolume(leaf.mesh)>1e-12);
+        ctx.blender.meshes.update(leaf.mesh);
+        g.bakeFrame(
+            root.allObjects.toSet() - before,
+            n(x, contact!!.y - brow.metres("root_surface_embed_m"), rootZ),
+            n(-1.0, 0.0, 0.0),
+            n(0.0, 1.0, 0.0),
+            n(0.0, 0.0, 1.0)
+        );
+        ctx.blender.properties.string(
+            leaf,
+            "actual_brow_crest_head_entity",
+            ctx.blender.properties.string(head, "aurora_entity_id")
+        );
+        ctx.blender.properties.vector(leaf, "actual_brow_crest_root_contact_xyz_m", contact!!)
+    }
+}

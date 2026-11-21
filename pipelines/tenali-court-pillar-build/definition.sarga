@@ -1,0 +1,287 @@
+package artwork.thenali.pipelines
+
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.configurationFile
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.pipelines.core.source.authoring.componentRef
+import aurora.dreamiverse.sarga.pipelines.core.source.authoring.pipeline
+import aurora.dreamiverse.sarga.pipelines.core.source.model.PipelineBinding
+import aurora.dreamiverse.sarga.pipelines.core.source.model.PipelineNamedBinding
+import aurora.dreamiverse.sarga.pipelines.core.source.model.PipelineStep
+import aurora.dreamiverse.sarga.pipelines.core.source.model.PipelineStepRef
+
+// Authored equivalent to definition.yaml. The exact preview contract is in reference/preview-binding.json.
+val tenaliCourtPillarBuild = pipeline("tenali-court-pillar-build", version = 1) {
+    workspace("assembly", "blender", "assets/thenali/royal_court/pillar/1.0.0/pillar.blend")
+
+    step(PipelineStep(
+        id = "stone_grain",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-stone-grain-texture", "1.0.0"),
+        configuration = configurationFile("stone-grain-texture/surface-parameters/pillar_stone_grain.json", ConfigurationFormat.JSON),
+    ))
+
+    step(PipelineStep(
+        id = "stone_veins",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-stone-vein-texture", "1.0.0"),
+        configuration = configurationFile("stone-vein-texture/surface-parameters/pillar_stone_veins.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("stone_grain"),
+    ))
+
+    step(PipelineStep(
+        id = "gold_scratches",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-gold-scratch-texture", "1.0.0"),
+        configuration = configurationFile("gold-scratch-texture/surface-parameters/pillar_gold_scratches.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("stone_veins"),
+    ))
+
+    step(PipelineStep(
+        id = "wood_grain",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-wood-grain-texture", "1.0.0"),
+        configuration = configurationFile("wood-grain-texture/surface-parameters/pillar_wood_grain.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("gold_scratches"),
+    ))
+
+    step(PipelineStep(
+        id = "stone_material",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-stone-material", "1.0.0"),
+        configuration = configurationFile("stone-material/surface-parameters/pillar_pale_stone.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("wood_grain", "stone_grain", "stone_veins"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("stone_grain", PipelineBinding.StepOutput("stone_grain", "texture")),
+            PipelineNamedBinding("stone_veins", PipelineBinding.StepOutput("stone_veins", "texture")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "gold_material",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-gold-material", "1.0.0"),
+        configuration = configurationFile("gold-material/surface-parameters/pillar_polished_gold.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("stone_material", "gold_scratches"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("gold_scratches", PipelineBinding.StepOutput("gold_scratches", "texture")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "wood_material",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-wood-material", "1.0.0"),
+        configuration = configurationFile("wood-material/surface-parameters/pillar_polished_wood.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("gold_material", "wood_grain"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("wood_grain", PipelineBinding.StepOutput("wood_grain", "texture")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "lion",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-lion", "1.0.0"),
+        configuration = configurationFile("pillar-lion/construction/pillar_lion.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("wood_material", "gold_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("gold", PipelineBinding.StepOutput("gold_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "stone_body",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-stone-body", "1.0.0"),
+        configuration = configurationFile("pillar-stone-body/construction/pillar_stone_body.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("lion", "stone_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("stone", PipelineBinding.StepOutput("stone_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "top_band",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-top-rim", "1.0.0"),
+        configuration = configurationFile("pillar-top-rim/construction/pillar_top_band.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("stone_body", "stone_material", "gold_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("stone", PipelineBinding.StepOutput("stone_material", "material")),
+            PipelineNamedBinding("gold", PipelineBinding.StepOutput("gold_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "bottom_band",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-bottom-rim", "1.0.0"),
+        configuration = configurationFile("pillar-bottom-rim/construction/pillar_bottom_band.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("top_band", "stone_material", "gold_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("stone", PipelineBinding.StepOutput("stone_material", "material")),
+            PipelineNamedBinding("gold", PipelineBinding.StepOutput("gold_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "middle_relief",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-lower-elephant-tile", "1.0.0"),
+        configuration = configurationFile("pillar-lower-elephant-tile/construction/pillar_middle_relief.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("bottom_band", "stone_material", "gold_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("stone", PipelineBinding.StepOutput("stone_material", "material")),
+            PipelineNamedBinding("gold", PipelineBinding.StepOutput("gold_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "upper_middle_relief",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-upper-elephant-tile", "1.0.0"),
+        configuration = configurationFile("pillar-upper-elephant-tile/construction/pillar_upper_middle_relief.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("middle_relief", "stone_material", "gold_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("stone", PipelineBinding.StepOutput("stone_material", "material")),
+            PipelineNamedBinding("gold", PipelineBinding.StepOutput("gold_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "lion_seat",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-lion-seat", "1.0.0"),
+        configuration = configurationFile("pillar-lion-seat/construction/pillar_lion_seat.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("upper_middle_relief", "stone_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("stone", PipelineBinding.StepOutput("stone_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "shaft_core",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-shaft-core", "1.0.0"),
+        configuration = configurationFile("pillar-shaft-core/construction/pillar_shaft_core.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("lion_seat", "wood_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("wood", PipelineBinding.StepOutput("wood_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "wood_pattern_sleeve",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-wood-pattern-sleeve", "1.0.0"),
+        configuration = configurationFile("pillar-wood-pattern-sleeve/construction/pillar_wood_pattern_sleeve.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("shaft_core", "wood_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("wood", PipelineBinding.StepOutput("wood_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "shaft_bead_ring",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-shaft-bead-ring", "1.0.0"),
+        configuration = configurationFile("pillar-shaft-bead-ring/construction/pillar_shaft_bead_ring.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("wood_pattern_sleeve", "wood_material", "gold_material"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("wood", PipelineBinding.StepOutput("wood_material", "material")),
+            PipelineNamedBinding("gold", PipelineBinding.StepOutput("gold_material", "material")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "lower_stone",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-lower-stone", "1.0.0"),
+        configuration = configurationFile("pillar-lower-stone/construction/pillar_lower_stone.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("shaft_bead_ring", "stone_body", "top_band", "bottom_band", "middle_relief"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("stone_body", PipelineBinding.StepOutput("stone_body", "stone_body")),
+            PipelineNamedBinding("top_band", PipelineBinding.StepOutput("top_band", "top_band")),
+            PipelineNamedBinding("bottom_band", PipelineBinding.StepOutput("bottom_band", "bottom_band")),
+            PipelineNamedBinding("middle_relief", PipelineBinding.StepOutput("middle_relief", "middle_relief")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "upper_stone",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-upper-stone", "1.0.0"),
+        configuration = configurationFile("pillar-upper-stone/construction/pillar_upper_stone.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("lower_stone", "stone_body", "top_band", "bottom_band", "lion_seat", "lion", "upper_middle_relief"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("stone_body", PipelineBinding.StepOutput("stone_body", "stone_body")),
+            PipelineNamedBinding("top_band", PipelineBinding.StepOutput("top_band", "top_band")),
+            PipelineNamedBinding("bottom_band", PipelineBinding.StepOutput("bottom_band", "bottom_band")),
+            PipelineNamedBinding("lion_seat", PipelineBinding.StepOutput("lion_seat", "lion_seat")),
+            PipelineNamedBinding("lion", PipelineBinding.StepOutput("lion", "lion")),
+            PipelineNamedBinding("upper_middle_relief", PipelineBinding.StepOutput("upper_middle_relief", "upper_middle_relief")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "wooden_shaft",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar-wooden-shaft", "1.0.0"),
+        configuration = configurationFile("pillar-wooden-shaft/construction/pillar_wooden_shaft.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("upper_stone", "shaft_core", "wood_pattern_sleeve", "shaft_bead_ring"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("shaft_core", PipelineBinding.StepOutput("shaft_core", "shaft_core")),
+            PipelineNamedBinding("wood_pattern_sleeve", PipelineBinding.StepOutput("wood_pattern_sleeve", "wood_pattern_sleeve")),
+            PipelineNamedBinding("shaft_bead_ring", PipelineBinding.StepOutput("shaft_bead_ring", "shaft_bead_ring")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "complete_pillar",
+        uses = PipelineStepRef("sarga.blender.assembly.build", 1),
+        workspace = "assembly",
+        component = componentRef("tenali-court-pillar", "1.0.0"),
+        configuration = configurationFile("pillar/construction/pillar_complete_pillar.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("wooden_shaft", "lower_stone", "upper_stone"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("lower_stone", PipelineBinding.StepOutput("lower_stone", "lower_stone")),
+            PipelineNamedBinding("wooden_shaft", PipelineBinding.StepOutput("wooden_shaft", "wooden_shaft")),
+            PipelineNamedBinding("upper_stone", PipelineBinding.StepOutput("upper_stone", "upper_stone")),
+        ),
+    ))
+
+    step(PipelineStep(
+        id = "preview_tenali_component_util",
+        uses = PipelineStepRef("artwork.thenali.preview.render-turntable", 1),
+        configuration = configurationFile("tenali-court-pillar-build/preview/preview_tenali_component_util-settings.json", ConfigurationFormat.JSON),
+        needs = LargeSequence.of("complete_pillar"),
+        bindings = LargeSequence.of(
+            PipelineNamedBinding("artifact", PipelineBinding.StepOutput("complete_pillar", "complete_pillar")),
+        ),
+    ))
+
+    output("blend", PipelineBinding.WorkspaceMember("assembly", "blend"))
+    output("artifact", PipelineBinding.StepOutput("preview_tenali_component_util", "artifact"))
+    output("preview_artifact", PipelineBinding.StepOutput("preview_tenali_component_util", "artifact"))
+}

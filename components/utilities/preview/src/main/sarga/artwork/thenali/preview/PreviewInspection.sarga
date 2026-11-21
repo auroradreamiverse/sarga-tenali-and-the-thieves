@@ -1,0 +1,56 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.video.model.*
+
+internal const val UTILITY_NAME = "preview-tenali-component-util"
+
+// Exact declared entities, parent/modifier/constraint dependency closure,
+// renderable kind/visibility rules, actual instance boxes and reachable surface images are root-owned.
+// [PREVIEW-25] [PREVIEW-08] Resolve visible geometry, isolate dependencies, inspect actual bounds, Preserve the transitive parent/modifier/constraint reference closure.
+internal val previewIsolation = PreviewIsolationSpec(
+    // [PREVIEW-06] [PREVIEW-07] Preserve the complete source object-family and collection-instance test. Resolve all declared entities; hidden renderable children remain excluded.
+    selection = ModelSelection.DeclaredRenderable, dependencies = ParentModifierConstraintClosure,
+    unrelated = ExcludeSourceObjects, hiddenSupportGeometry = HideRenderableDependencies,
+    // [PREVIEW-11] [PREVIEW-12] [PREVIEW-13] Query materials on every selected evaluated occurrence. Traverse upstream links and active group outputs; unused image nodes Preserve packed-image exemptions and every UDIM/UVTILE/numeric-token rule.
+    images = AllReachableSurfaceImages, missingImages = Reject, sourceUnchanged = RequireBeforeAndAfter,
+    sceneName = "preview-tenali-component-util.scene", supportCollectionName = UTILITY_NAME,
+    // [PREVIEW-09] [PREVIEW-10] Descend collection instances with cycle protection, then select actual Preserve Float32 mathutils vector/matrix boundaries and corner order.
+    boundsMethod = EvaluatedInstanceBoundsV1, degeneracyTolerance = Length.metres(1e-10))
+
+// Safe paths, exact still names, temporary RGB frames and success-only removal are declarations.
+// [PREVIEW-02] Identity fields are safe relative path segments, never executable paths.
+internal fun PreviewSchema.previewOutputs() = PreviewOutputSpec.bind(
+    // [PREVIEW-05] All output/scratch directories are checked descendants of Blender/build.
+    directory = PreviewDirectorySpec.bind(ownedRoot = BuildRootRef.WorkspaceChild("Blender/build"), segments = specRows(
+        PreviewPathSegment.RelativeDirectory.bind(from(outputDirectory)), SourceComponentId, SourceVersion, SourceOutputId,
+        MeasurementId(override = from(measurementId), fallback = constant("selected-output")), RunLabel.bind(from(runLabel)))),
+    baseName = from(outputName), scene = PreviewSceneOutput(suffix = ".blend", frame = FrameNumber(1L), camera = FirstDeclared),
+    movie = VideoOutput(suffix = ".mp4"), stills = PreviewStillOutput(suffix = ".png", encoding = PNG, channels = RGBA),
+    manifest = ManifestOutput(suffix = ".json", indent = 2L, finalNewline = true), encodingLog = LogOutput(suffix = "-encoding.log"),
+    frames = TemporaryFrameOutput.bind(root = BuildRootRef.WorkspaceChild("Blender/build"), directory = from(scratchDirectory),
+        temporaryDirectoryPrefix = concat(from(outputName), constant("-frames-")), prefix = constant("frame-"), padding = constant(4L),
+        first = constant(FrameNumber(1L)), encoding = PNG, channels = RGB, useExtension = constant(true), multiview = constant(false)),
+    savedFramePath = RelativeToPreviewDirectory)
+
+// [PREVIEW-31] Exact source FFmpeg H.264 parameters are typed encoder fields;
+internal fun PreviewSchema.previewEncoding() = SequenceEncodeSpec.bind(frames = FrameSequenceRef.PreviewRenderedFrames,
+    frameRate = frameRateBinding(fpsCount, constant(1L)), encoder = constant(EncoderRef("ffmpeg/libx264")), container = constant(MP4),
+    pixelFormat = constant(YUV420P), quality = EncoderQualitySpec.CRF.bind(value = constant(18.0), preset = constant(MEDIUM), tune = constant(null)),
+    output = VideoOutput(suffix = ".mp4"), cleanup = RemoveAfterVerifiedEncodeProbeAndSceneSave,
+    overwrite = ReplaceOwned, fastStart = constant(true), audio = None, hideBanner = constant(true), logLevel = Error,
+    verification = VideoVerificationSpec.bind(exactFrames = frameCount, durationTolerance = constant(1.0) / fpsCount, minimumBytes = constant(1000L)))

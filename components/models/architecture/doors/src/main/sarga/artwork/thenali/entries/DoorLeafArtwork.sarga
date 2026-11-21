@@ -1,0 +1,226 @@
+package artwork.thenali.entries
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+// Pure schema selection table. No input field, source document or descriptor is constructed.
+data class DoorLeafSource(val variant:String, val output:String,
+    val source:SchemaField<ConfigurationRecord>, val keys:DoorLeafRecord1Keys)
+private data class LeafRect(val left:Length, val bottom:Length, val right:Length, val top:Length) {
+    fun expand(amount:Length) = LeafRect(left-amount,bottom-amount,right+amount,top+amount)
+    fun outline() = SpecList.of(Point2(left,bottom),Point2(right,bottom),Point2(right,top),Point2(left,top))
+}
+
+/** Artist composition and the two source-specific carving equations.
+ * Common partition/extrusion,loft,surface sampling,normal/UV generation and owned
+ * position mapping are library work. No mesh buffers,face loops,native setters or file readers.
+ */
+class DoorLeafArtwork(val art:BlenderArtwork, val schema:DoorLeafSchema,
+    val root:ArtworkCollection, val entity:String, val materials:MaterialSelections) {
+    private fun part(name:String) = role(entity+"."+name,
+        nativeName=NativeNameBinding.ParentCollectionSuffix(constant(name),text(".")),
+        dataName=NativeNameBinding.ParentCollectionSuffix(constant(name),text(".")),
+        properties=roleProperties(
+            property("aurora_entity_id",NativeMetadataType.Text,constant(entity+"."+name)),
+            property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-entry-door-leaf")),
+            property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0"))))
+    private fun <T> value(field:SchemaField<T>):T = art.measurements.value(field)
+    private fun make(name:String,shape:GeometryRecipe,material:String) =
+        art.create(shape.withMaterial(materials.material(material)),part(name),parent=root)
+    private fun box(rect:LeafRect,front:Length,back:Length) = art.solids.box(BoxSpec.Bounds(
+        Bounds3Spec(rect.left,rect.right,front,back,rect.bottom,rect.top,LocalIdentity)))
+
+    suspend fun compose(p:ConfigurationRecord,f:DoorLeafRecord1Keys) = with(art) {
+        val width=p[f.width_height_depth_m][0L]; val height=p[f.width_height_depth_m][1L]
+        val x0=p[f.closed_extent_x_m][0L]; val x1=p[f.closed_extent_x_m][1L]; val z0=p[f.body_bottom_z_m]
+        val front=p[f.back_to_front_depth_range_m][0L]; val back=p[f.back_to_front_depth_range_m][1L]
+        val ringWidth=p[f.panel_ring_width_m]; val recess=p[f.panel_recess_m]
+        val panels=p[f.panel_rects_uv].map { uv -> LeafRect(x0+uv[0L]*width,z0+uv[1L]*height,
+            x0+uv[2L]*width,z0+uv[3L]*height) }
+        val rebateWidth=p[f.meeting_edge_rebate_width_depth_m][0L]
+        val rebateDepth=p[f.meeting_edge_rebate_width_depth_m][1L]
+        val left=p[f.handed_direction]=="left"; val meeting=if(left)x1 else x0
+        val rebate=if(left) LeafRect(meeting-rebateWidth,z0,meeting,z0+height)
+            else LeafRect(meeting,z0,meeting+rebateWidth,z0+height)
+        assemblies.applyProperties(root,roleProperties(
+            property("hinge_origin_xyz_m",NativeMetadataType.primitiveList(f.hinge_origin_xyz_m.type),constant(p[f.hinge_origin_xyz_m])),
+            property("handed_direction",NativeMetadataType.Text,constant(p[f.handed_direction])),
+            property("panel_count",NativeMetadataType.Long,constant(p[f.panel_count])),
+            property("hardware_mount_panel_index",NativeMetadataType.Long,constant(p[f.hardware_mount_panel_index]))))
+
+        // [TEN009-04/05] Source split planes/strict cut-midpoint exclusion remain a partitioned profile,
+        // extruded once. The SDK owns sorted station welding,shared vertices and exposed walls.
+        val cutouts=panels.map { it.expand(ringWidth) }+SpecList.of(rebate)
+        val core=profiles.partitionedRectangle(PartitionedRectangleSpec(
+            outer=LeafRect(x0,z0,x1,z0+height).outline(), exclusions=cutouts.map { it.outline() },
+            tolerance=value(schema.geometry_weld_tolerance_m),method=SortedStrictCellExclusionV1))
+        val stiles=make("solid_stiles_and_rails",solids.extrude(ExtrudeSpec(core,
+            back-front,Flat,FrameSpec.XZ(origin=Point3(Length.Zero,front,Length.Zero)))),"wood_material")
+        details.finishEdges(stiles,measurements.settings(schema.artistEdge(p,f)))
+        make("meeting_edge_rebate",box(rebate,front+(if(left)Length.Zero else rebateDepth),
+            back-(if(left)rebateDepth else Length.Zero)),"wood_material")
+
+        // [TEN009-06] Seven authored ogee stations; cyclic section correspondence closes the shoulder.
+        for ((index,r) in panels.withIndex()) {
+            val name="panel_"+index.toString().padStart(2,'0')
+            val stations=SpecList.of(-ringWidth to front,-ringWidth*.8 to front-p[f.edge_bevel_m],
+                -ringWidth*.55 to front+recess*.15,-ringWidth*.32 to front+recess*.6,
+                Length.Zero to front+recess,Length.Zero to back-p[f.back_recess_m],-ringWidth to back)
+            val sections=stations.map { (inset,y) -> profiles.polygon(PolygonSpec(
+                r.expand(-inset).outline(),SpecList.empty(),PlaneSpec.XZ(y),PreserveAuthored)) }
+            make(name+".moulded_wood_ring",solids.loft(LoftSpec(sections,
+                correspondence=ByDeclaredIndex,closed=true,caps=None)),"wood_material")
+            make(name+".recessed_solid",box(r,front+recess,back-p[f.back_recess_m]),"wood_material")
+        }
+
+        // [TEN009-13] Distinct artistic shoulder/rebate depth equation; no sampled native geometry.
+        fun surfaceY(x:Length,z:Length):Length {
+            for(r in panels) {
+                val inside=min(min(x-r.left,r.right-x),min(z-r.bottom,r.top-z))
+                if(inside>=Length.Zero)return front+recess
+                if(inside>=-ringWidth) {
+                    val t=(inside+ringWidth)/ringWidth
+                    val stations=SpecList.of(0.0 to front,.2 to front-p[f.edge_bevel_m],
+                        .45 to front+recess*.15,.68 to front+recess*.6,1.0 to front+recess)
+                    for((a,b)in stations.zipWithNext())if(t>=a.first&&t<=b.first)
+                        return a.second+(b.second-a.second)*(t-a.first)/(b.first-a.first)
+                }
+            }
+            return if(!left&&x>=rebate.left&&x<=rebate.right)front+rebateDepth else front
+        }
+        // [TEN009-11] Shared SDK cell-mean kernel; source negative cells remain absent.
+        val g=p[f.gilt_contours];val k=f.gilt_contoursKeys
+        val offsets=g[k.front_relief_offsets_m];val nx=g[k.column_count];val nz=g[k.row_count]
+        require(offsets.size==nz);for(row in offsets)require(row.size==nx)
+        val embed=value(schema.gilt_embed_m)
+        val backing=offsets.map { row -> row.map { h -> if(h>=Length.Zero)embed else h } }
+        val carving=make("carved_vines_beads_and_border_relief",forms.measuredReliefSolid(
+            MeasuredReliefSolidSpec(frontOffsets=offsets,backOffsets=backing,columns=nx,rows=nz,
+                origin=Point3(x0,front,z0),pitch=Size2(width/nx,height/nz),
+                minimumThickness=Length.Zero,thicknessTolerance=Length.Zero,
+                uvName="Physical metres XZ",method=PresentCellNeighbourAverageV1)),"gilt_material")
+        topology.mapPositions(carving,PositionField { point -> point.withY(point.y+surfaceY(point.x,point.z)-front) })
+        assemblies.applyProperties(carving,roleProperties(
+            property("geometry_control_pitch_xz_m",NativeMetadataType.lengthList(METRE),constant(SpecList.of(width/nx,height/nz))),
+            property("source_design_sha256",NativeMetadataType.Text,from(schema.source_png_sha256))))
+
+        // [TEN009-07/08/09/10/14] Each independently measured flower owns its real lobes,dome and rims.
+        val fk=f.flowersItemKeys
+        for(flower in p[f.flowers]) {
+            val cx=x0+flower[fk.centre_uv][0L]*width;val cz=z0+flower[fk.centre_uv][1L]*height
+            val radius=flower[fk.radius_m];val relief=flower[fk.relief_m];val base=surfaceY(cx,cz)
+            val label="flowers."+flower[fk.name];val boss=flower[fk.kind]=="boss"
+            val inner=radius*value(if(boss)schema.boss_inner_fraction else schema.corner_inner_fraction)
+            val parts=mutableListOf<ArtworkObject>();val petals=flower[fk.petals]
+            for(i in 0L until petals) {
+                val angle=2*PI*i/petals
+                val shape=if(boss) bossLobe(cx,cz,angle,radius,base,relief)
+                    else rolledPetal(cx,cz,angle,inner*.8,radius,radius*value(schema.petal_width_fraction),base,relief)
+                parts+=make(label+".petal_"+i.toString().padStart(2,'0'),shape,"gilt_material")
+            }
+            parts+=make(label+".centre",dome(cx,cz,inner,inner,base-relief*1.5,relief*1.5+embed),"gilt_material")
+            if(boss) {
+                val n=value(schema.round_segments)
+                fun circlePoint(a:Double,r:Length,y:Length)=Point3(cx+r*cos(a),y,cz+r*sin(a))
+                val centrePath=(0L..n).map { i -> circlePoint(2*PI*i/n,
+                    radius*value(schema.boss_inner_rim_fraction),base-relief*.3) }
+                parts+=tube(label+".centre_bead",centrePath,radius*value(schema.boss_bead_fraction))
+                val count=n*value(schema.boss_rim_subdivisions)
+                val outer=(0L..count).map { i -> val a=2*PI*i/count
+                    val r=radius*(1-value(schema.boss_rim_scallop_fraction)+value(schema.boss_rim_scallop_fraction)*cos(petals*a))
+                    circlePoint(a,r,base+embed*.5) }
+                parts+=tube(label+".outer_scalloped_rim",outer,radius*value(schema.boss_bead_fraction))
+            }
+            // [TEN009-15/16] Observed source-edge silhouette feeds a distinct artist radial map.
+            if(flower[fk.kind]=="corner")topology.subdivide(parts,SubdivideSpec(value(schema.flower_contour_subdivisions),gridFill=true))
+            val edges=observations.projectedEdges(parts,PlaneSpec.XZ(),origin=Point2(cx,cz))
+            val target=flower[fk.contour_radii_m];val count=target.size
+            val original=(0L until count).map { i -> silhouette(edges,2*PI*i/count) }
+            topology.mapPositions(parts,PositionField { pt ->
+                val dx=pt.x-cx;val dz=pt.z-cz;val rad=hypot(dx,dz)
+                if(rad<=Length.metres(1e-10))pt.withX(cx+(pt.x-cx)*flower[fk.axis_x_multiplier]) else {
+                    val a=atan2(dz,dx);val old=periodic(original,a);val wanted=periodic(target,a)
+                    val core=min(old*value(schema.flower_contour_inner_fraction),wanted*.4)
+                    val corrected=if(rad<=core)rad else core+(rad-core)*(wanted-core)/(old-core)
+                    Point3(cx+dx*corrected/rad*flower[fk.axis_x_multiplier],pt.y,cz+dz*corrected/rad)
+                }
+            })
+            topology.projectUV(parts,UVProjectionSpec.XZ("Physical metres XZ"))
+        }
+        // [TEN009-17] Hardware follows its selected recessed panel,independently of handed hinge origin.
+        val mount=panels[p[f.hardware_mount_panel_index]]
+        assemblies.applyProperties(root,roleProperties(property("hardware_mount_centre_local_xyz_m",
+            NativeMetadataType.point3(METRE),constant(Point3((mount.left+mount.right)/2,front+recess,(mount.bottom+mount.top)/2)))))
+        // [TEN009-18] Retain exact reference-ray iteration as an artist position equation.
+        val origin=p[f.relief_reference_ray_origin_xyz_m]
+        // filterByMaterialSlot is a NONMUTATING owned-set observation: actual slot0 identity equality.
+        // It never assigns a material;wood objects stay outside both edits below.
+        val gilt=assemblies.selectObjects(root,OwnedObjectQuerySpec(Recursive,
+            MetadataKey.nativeProperty("aurora_entity_id",NativeMetadataType.Text),Prefix(entity+"."),SpecList.of(Mesh),SpecList.empty()))
+            .filterByMaterialSlot(0L, materials.material("gilt_material"))
+        topology.mapPositions(gilt,PositionField { pt ->
+            val offset=pt.y-surfaceY(pt.x,pt.z);var x=pt.x;var y=pt.y;var z=pt.z
+            repeat(value(schema.relief_depth_reconstruction_iterations)) {
+                val t=(y-origin[1L])/(front-origin[1L]);x=origin[0L]+t*(pt.x-origin[0L]);z=origin[2L]+t*(pt.z-origin[2L]);y=surfaceY(x,z)+offset
+            };Point3(x,y,z)
+        })
+        topology.projectUV(gilt,UVProjectionSpec.XZ("Physical metres XZ"))
+    }
+
+    // Novel rolled lobe equation; SurfaceSampling owns topology,caps,smooth normals and XZ UV.
+    private fun rolledPetal(cx:Length,cz:Length,a:Double,r0:Length,r1:Length,w:Length,y:Length,h:Length)=
+        art.solids.surface(SurfaceField { t,phi ->
+            val radius=r0+(r1-r0)*t
+            val shape=max(value(schema.petal_tip_fraction),sin(PI*t).pow(value(schema.petal_width_exponent)))
+            val cross=w*shape*cos(phi)/2
+            Point3(cx+radius*cos(a)-cross*sin(a),y+h*.06-h*shape*(1+sin(phi))/2,cz+radius*sin(a)+cross*cos(a))
+        },SurfaceSampling.Grid(value(schema.petal_path_segments)+1,value(schema.petal_cross_segments),
+            uRange=0.0..1.0,vRange=0.0..2*PI,wrapV=true,caps=Flat,uv=ProjectedXZ,smooth=true))
+    private fun dome(cx:Length,cz:Length,rx:Length,rz:Length,y:Length,depth:Length)=
+        art.solids.surface(SurfaceField { theta,phi -> Point3(cx+rx*sin(theta)*cos(phi),
+            y+depth*(1-cos(theta)),cz+rz*sin(theta)*sin(phi)) },
+            SurfaceSampling.PoleGrid(value(schema.dome_rings),value(schema.round_segments),
+                uRange=0.0..PI/2,vRange=0.0..2*PI,wrapV=true,backCap=Flat,uv=ProjectedXZ,smooth=true))
+    private fun bossLobe(cx:Length,cz:Length,a:Double,r:Length,y:Length,h:Length):GeometryRecipe {
+        val centre=r*value(schema.boss_petal_centre_fraction);val radial=r-centre
+        val tangent=r*value(schema.boss_petal_tangent_fraction)
+        return art.solids.surface(SurfaceField { theta,phi ->
+            val dr=radial*sin(theta)*cos(phi);val dt=tangent*sin(theta)*sin(phi)
+            Point3(cx+(centre+dr)*cos(a)-dt*sin(a),y-h*cos(theta)+value(schema.gilt_embed_m),cz+(centre+dr)*sin(a)+dt*cos(a))
+        },SurfaceSampling.PoleGrid(value(schema.dome_rings),value(schema.round_segments),
+            uRange=0.0..PI/2,vRange=0.0..2*PI,wrapV=true,backCap=Flat,
+            pole=Point3(cx+centre*cos(a),y-h,cz+centre*sin(a)),uv=ProjectedXZ,smooth=true))
+    }
+    private fun tube(name:String,path:SpecList<Point3>,radius:Length)=make(name,art.solids.sweep(SweepSpec(
+        art.profiles.circle(CircleSpec(radius*2,CurveSamples.Count(value(schema.tube_segments)))),
+        art.paths.guide(PathSpec.Polyline(path,false)),transport=TransportSpec.XZTangent,caps=Flat)),"gilt_material")
+    private fun silhouette(edges:SpecList<Segment2>,a:Double):Length {
+        val dx=cos(a);val dz=sin(a);var result=Length.Zero
+        for(e in edges) {
+            val vx=e.end.x-e.start.x;val vz=e.end.y-e.start.y;val cross=dx*vz-dz*vx
+            if(abs(cross)<Length.metres(1e-12))continue
+            val t=(e.start.x*dz-e.start.y*dx)/cross
+            if(t>=0&&t<=1)result=max(result,(e.start.x+t*vx)*dx+(e.start.y+t*vz)*dz)
+        };require(result>Length.Zero);return result
+    }
+    private fun periodic(values:SpecList<Length>,angle:Double):Length {
+        val turn=((angle%(2*PI))+2*PI)%(2*PI);val k=turn*values.size/(2*PI)
+        val lo=floor(k).toLong();val t=k-lo
+        return values[lo%values.size]*(1-t)+values[(lo+1)%values.size]*t
+    }
+}

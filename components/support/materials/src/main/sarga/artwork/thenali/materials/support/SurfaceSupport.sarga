@@ -1,0 +1,236 @@
+package artwork.thenali.materials.support
+
+import aurora.dreamiverse.sarga.creative.blender.component.model.ArtifactRef
+import aurora.dreamiverse.sarga.creative.blender.component.model.BlenderBuildContext
+import aurora.dreamiverse.sarga.creative.blender.component.operation.DefaultCopyResult
+import aurora.dreamiverse.sarga.creative.blender.component.operation.NativeMaterial
+import aurora.dreamiverse.sarga.creative.blender.component.operation.NativeShaderGroup
+import aurora.dreamiverse.sarga.creative.blender.graphs.authoring.ShaderGraphBuilder
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.ColorInput
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.ColorSocket
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.GroupCallNode
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.ImageTextureNode
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.MaterialOutputNode
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.MaterialOutputSocket
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.MathOperation
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.NativeNodePropertyCategory
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.NativeScalarToColor
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.ScalarInput
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.ScalarSocket
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.ShaderDomain
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.TextureCoordinateSocket
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.TextureCoordinatesNode
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.TypedShaderNode
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.VectorInput
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.VectorMathOperation
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.VectorSemantic
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.VectorSocket
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.VectorSpace
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.VectorTransformType
+import aurora.dreamiverse.sarga.creative.blender.materials.model.LinearRgba
+import aurora.dreamiverse.sarga.creative.blender.scene.model.BlenderNodeGroupAsset
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.CanonicalJsonPolicy
+import aurora.dreamiverse.sarga.creative.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.creative.components.configuration.model.ConfigurationValues
+import aurora.dreamiverse.sarga.creative.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.creative.components.port.model.InputPortKey
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.LengthUnit
+import kotlin.math.floor
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+// [SURF-01] Literal/socket overloads preserve the original helper's omitted-input,
+// default-value and link branches. Every emitted node has a concrete typed descriptor.
+class SurfaceMath(private val graph: ShaderGraphBuilder) {
+    fun add(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.ADD, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun add(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.ADD, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun add(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.ADD, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun add(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.ADD, ScalarInput.Link(a), ScalarInput
+        .Link(b)).value
+    fun subtract(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.SUBTRACT, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun subtract(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.SUBTRACT, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun subtract(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.SUBTRACT, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun subtract(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.SUBTRACT, ScalarInput
+        .Link(a), ScalarInput.Link(b)).value
+    fun multiply(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.MULTIPLY, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun multiply(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.MULTIPLY, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun multiply(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.MULTIPLY, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun multiply(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.MULTIPLY, ScalarInput
+        .Link(a), ScalarInput.Link(b)).value
+    fun divide(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.DIVIDE, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun divide(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.DIVIDE, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun divide(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.DIVIDE, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun divide(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.DIVIDE, ScalarInput
+        .Link(a), ScalarInput.Link(b)).value
+    fun power(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.POWER, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun power(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.POWER, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun power(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.POWER, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun power(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.POWER, ScalarInput.Link(a), ScalarInput
+        .Link(b)).value
+    fun minimum(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.MINIMUM, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun minimum(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.MINIMUM, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun minimum(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.MINIMUM, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun minimum(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.MINIMUM, ScalarInput
+        .Link(a), ScalarInput.Link(b)).value
+    fun maximum(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.MAXIMUM, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun maximum(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.MAXIMUM, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun maximum(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.MAXIMUM, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun maximum(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.MAXIMUM, ScalarInput
+        .Link(a), ScalarInput.Link(b)).value
+    fun lessThan(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.LESS_THAN, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun lessThan(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.LESS_THAN, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun lessThan(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.LESS_THAN, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun lessThan(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.LESS_THAN, ScalarInput
+        .Link(a), ScalarInput.Link(b)).value
+    fun greaterThan(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.GREATER_THAN, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun greaterThan(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.GREATER_THAN, ScalarInput
+        .Value(a), ScalarInput.Link(b)).value
+    fun greaterThan(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.GREATER_THAN, ScalarInput
+        .Link(a), ScalarInput.Value(b)).value
+    fun greaterThan(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.GREATER_THAN, ScalarInput
+        .Link(a), ScalarInput.Link(b)).value
+    fun compare(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.COMPARE, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun compare(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.COMPARE, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun compare(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.COMPARE, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun compare(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.COMPARE, ScalarInput
+        .Link(a), ScalarInput.Link(b)).value
+    fun pingpong(a: Double, b: Double): ScalarSocket = graph.math(MathOperation.PINGPONG, ScalarInput.Value(a), ScalarInput
+        .Value(b)).value
+    fun pingpong(a: Double, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.PINGPONG, ScalarInput.Value(a), ScalarInput
+        .Link(b)).value
+    fun pingpong(a: ScalarSocket, b: Double): ScalarSocket = graph.math(MathOperation.PINGPONG, ScalarInput.Link(a), ScalarInput
+        .Value(b)).value
+    fun pingpong(a: ScalarSocket, b: ScalarSocket): ScalarSocket = graph.math(MathOperation.PINGPONG, ScalarInput
+        .Link(a), ScalarInput.Link(b)).value
+    fun sine(a: Double): ScalarSocket = graph.math(MathOperation.SINE, ScalarInput.Value(a), ScalarInput.Omitted)
+        .value
+    fun sine(a: ScalarSocket): ScalarSocket = graph.math(MathOperation.SINE, ScalarInput.Link(a), ScalarInput
+        .Omitted).value
+    fun cosine(a: Double): ScalarSocket = graph.math(MathOperation.COSINE, ScalarInput.Value(a), ScalarInput.Omitted)
+        .value
+    fun cosine(a: ScalarSocket): ScalarSocket = graph.math(MathOperation.COSINE, ScalarInput.Link(a), ScalarInput
+        .Omitted).value
+    fun sqrt(a: Double): ScalarSocket = graph.math(MathOperation.SQRT, ScalarInput.Value(a), ScalarInput.Omitted)
+        .value
+    fun sqrt(a: ScalarSocket): ScalarSocket = graph.math(MathOperation.SQRT, ScalarInput.Link(a), ScalarInput
+        .Omitted).value
+    fun absolute(a: Double): ScalarSocket = graph.math(MathOperation.ABSOLUTE, ScalarInput.Value(a), ScalarInput
+        .Omitted).value
+    fun absolute(a: ScalarSocket): ScalarSocket = graph.math(MathOperation.ABSOLUTE, ScalarInput.Link(a), ScalarInput
+        .Omitted).value
+    fun fraction(a: Double): ScalarSocket = graph.math(MathOperation.FRACT, ScalarInput.Value(a), ScalarInput
+        .Omitted).value
+    fun fraction(a: ScalarSocket): ScalarSocket = graph.math(MathOperation.FRACT, ScalarInput.Link(a), ScalarInput
+        .Omitted).value
+    fun floor(a: Double): ScalarSocket = graph.math(MathOperation.FLOOR, ScalarInput.Value(a), ScalarInput.Omitted)
+        .value
+    fun floor(a: ScalarSocket): ScalarSocket = graph.math(MathOperation.FLOOR, ScalarInput.Link(a), ScalarInput
+        .Omitted).value
+    fun exponent(a: Double): ScalarSocket = graph.math(MathOperation.EXPONENT, ScalarInput.Value(a), ScalarInput
+        .Omitted).value
+    fun exponent(a: ScalarSocket): ScalarSocket = graph.math(MathOperation.EXPONENT, ScalarInput.Link(a), ScalarInput
+        .Omitted).value
+}
+
+fun rgb(values: LargeSequence<Double>): LinearRgba = LinearRgba(values[0L], values[1L], values[2L], 1.0)
+fun rgb(g: ShaderGraphBuilder, a: ScalarSocket): ColorInput = ColorInput.FromScalar(a, NativeScalarToColor.BLENDER_V1)
+fun ConfigurationValues.metres(field: SchemaField<Length>): Double = get(field).inUnit(LengthUnit.METRE)
+fun ConfigurationRecord.metres(field: SchemaField<Length>): Double = get(field).inUnit(LengthUnit.METRE)
+
+// [SURF-02] Group artifacts by exact digest to append each physical container once;
+// retain source binding order and original duplicate record list for provenance.
+class SurfaceSources(val groups: Map<String, NativeShaderGroup>, val records: List<ArtifactRef>)
+fun loadSurfaceSources(
+    ctx: BlenderBuildContext,
+    bindings: LargeSequence<ConfigurationRecord>,
+    inputId: SchemaField<String>,
+    componentId: SchemaField<String>,
+    version: SchemaField<String>,
+    output: SchemaField<String>,
+    entity: SchemaField<String>,
+    parametersHash: SchemaField<String>?,
+    ports: Map<String,
+    InputPortKey<BlenderNodeGroupAsset>>,
+    selectAll: Boolean = true,
+    groupByPath: Boolean = false
+): SurfaceSources {
+    val containers = linkedMapOf<String, Pair<ArtifactRef, MutableList<ConfigurationRecord>>>()
+    val records = ArrayList<ArtifactRef>()
+    for (binding in bindings) {
+        val key = binding[inputId];
+        val refs = ctx.inputs.artifacts(ports.getValue(key));
+        require(refs.count == 1L)
+        val ref = refs[0L]
+        require(
+            ref.componentId == binding[componentId] && ref.componentVersion == binding[version] && ref.outputName ==
+            binding[output]
+        )
+        ctx.artifacts.requireDigest(ref, ref.sha256)
+        records.add(ref);
+        containers.getOrPut(if (groupByPath) ref.absolutePath.identity else ref.sha256.value) {
+            ref to ArrayList()
+        }.second.add(binding)
+    }
+    val sources = linkedMapOf<String, NativeShaderGroup>()
+    for ((ref, selected) in containers.values) {
+        val imported = if (selectAll) ctx.blender.libraries.appendAllNodeGroups(ref) else ctx.blender.libraries
+            .appendNamedNodeGroups(ref, selected.map {
+            it[output]
+        })
+        for (binding in selected) {
+            val matches = imported.filter {
+                it.properties.findString("aurora_entity_id") == binding[entity]
+            };
+            require(matches.count == 1L)
+            val group = matches[0L];
+            require(group.properties.string("aurora_component_id") == binding[componentId])
+            if (parametersHash != null)
+                require(
+                    ctx.blender.properties.configurationDigest(group, "aurora_parameters_json", CanonicalJsonPolicy
+                        .PYTHON_SORTED_COMPACT).value == binding[parametersHash]
+                )
+            sources[binding[inputId]] = group
+        }
+    }
+    return SurfaceSources(sources, records)
+}
+
+fun hexLinear(hex: String): LinearRgba {
+    fun channel(start: Int): Double {
+        val x = hex.substring(start, start + 2).toInt(16) / 255.0;
+        return if (x <= 0.04045) x / 12.92 else ((x + 0.055) / 1.055).pow(2.4)
+    }
+    return LinearRgba(channel(1), channel(3), channel(5), 1.0)
+}

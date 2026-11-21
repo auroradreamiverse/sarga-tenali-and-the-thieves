@@ -1,0 +1,156 @@
+package artwork.thenali.materials.wall_stone_material
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+/** Original variants and saved texture expectations remain explicit.
+ * The SDK owns exact metric multi-output surface groups.
+ * Three shared saved-group occurrences preserve normal weights and RGB/scalar reductions.
+ * Artist code retains pigment ratios, warm-frieze selection and clipped roughness.
+ * Separate enable-factor and metric attributes preserve the original coordinate blend.
+ */
+// [TEN096-01] Bind the full separate schema; framework owns all configuration parsing and publication.
+class WallStoneMaterial : ArtistBlenderComponent<WallStoneMaterialSchema>(WallStoneMaterialSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-wall-stone-material", "1.0.0")
+    private val stoneInput = inputPort("stone_grain", ArtworkTextureGroup.contract,
+        source = ComponentOutputRef("tenali-court-wall-stone-grain-texture", "1.0.0", "stone_grain"), cardinality = Cardinality.exactly(1L))
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
+    private val coordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
+    private val sourceId = FieldSourceId("stone")
+    private val colourKey = TypedChannelKey("base_color", ColorType())
+    private val roughnessKey = TypedChannelKey("roughness", ScalarType.binary64())
+    private val heightKey = TypedChannelKey("height", LengthType(LengthUnit.METRE))
+    // [TEN096-03] Each original declared variant owns its reusable closure and exact metric interface.
+    private val wallGroupRole = role("wall_stone.bsdf", nativeName = constant("wall_stone.BSDF"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.material.wall_stone.bsdf")),
+        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-stone-material")), snapshot))
+    private val wallRole = role("wall_stone", nativeName = constant("wall_stone"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.material.wall_stone")),
+        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-stone-material")),
+        property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
+        property("aurora_component_type", NativeMetadataType.Text, constant("material")),
+        property("aurora_variant", NativeMetadataType.Text, constant("wall_stone")), snapshot))
+    private val wallOutput = output("wall_stone", ArtworkMaterial.contract,
+        entities = listOf(NativeEntityId("tenali.walls.material.wall_stone")), cardinality = Cardinality.exactly(1L))
+    private val screenGroupRole = role("screen_stone.bsdf", nativeName = constant("screen_stone.BSDF"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.material.screen_stone.bsdf")),
+        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-stone-material")), snapshot))
+    private val screenRole = role("screen_stone", nativeName = constant("screen_stone"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.material.screen_stone")),
+        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-stone-material")),
+        property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
+        property("aurora_component_type", NativeMetadataType.Text, constant("material")),
+        property("aurora_variant", NativeMetadataType.Text, constant("screen_stone")), snapshot))
+    private val screenOutput = output("screen_stone", ArtworkMaterial.contract,
+        entities = listOf(NativeEntityId("tenali.walls.material.screen_stone")), cardinality = Cardinality.exactly(1L))
+
+    override fun buildChoice() = artistBuild {
+        // [TEN096-02] Require the exact saved Texture identity and preserve roughness/amplitude agreement.
+        requireSource(input(stoneInput), SourceExpectations(SpecList.of(
+            SourceCheck.MetadataEquals(ArtifactSourceKey.ProducerComponentId, measurements.value(schema.sourceComponent)),
+            SourceCheck.MetadataEquals(ArtifactSourceKey.ProducerVersion, measurements.value(schema.sourceVersion)),
+            SourceCheck.MetadataEquals(ArtifactSourceKey.OutputId, measurements.value(schema.sourceOutput)),
+            SourceCheck.MetadataEquals(ArtifactSourceKey.EntityId, measurements.value(schema.sourceEntity)),
+            SourceCheck.MetadataEquals(MetadataKey.configurationField<Scalar>("aurora_parameters_json", "roughness_variation"), measurements.value(schema.roughness_variation)),
+            SourceCheck.MetadataEquals(MetadataKey.configurationField<Length>("aurora_parameters_json", "height_amplitude_m"), measurements.value(schema.bump_height_m)))))
+        val reference = measurements.value(schema.texture_reference_colour_srgb)
+        val normal = appearance.normalField(NormalFieldSpec.Transform(NormalFieldSpec.Geometry(CoordinateSpace.World),
+            CoordinateSpace.World, CoordinateSpace.Object, Normal, PreserveNative))
+        // [TEN096-04] [SURF-01] The owning recipe preserves these source construction steps and their exact declared controls.
+        val wallProjection = fields.triplanar(TriplanarSpec(coordinates = CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)),
+            normal = normal, sharpness = measurements.value(schema.projection_blend_power), absoluteUnusedInput = scalar(0.0),
+            denominator = WeightDenominator.DirectSum, planes = SpecList.of(YZ, XZ, XY), sources = SpecList.of(
+                TriplanarSourceSpec(sourceId, input(stoneInput), coordinates.key, SpecList.of(
+                    ProjectionOccurrenceSpec(YZ, OccurrenceId("wall_stone.YZ"), text("Saved stone grain YZ"), null),
+                    ProjectionOccurrenceSpec(XZ, OccurrenceId("wall_stone.XZ"), text("Saved stone grain XZ"), null),
+                    ProjectionOccurrenceSpec(XY, OccurrenceId("wall_stone.XY"), text("Saved stone grain XY"), null)))),
+            channels = SpecList.of(
+                TriplanarChannelSpec(colourKey, ShaderFieldSpec.ProjectionOutput(sourceId, TypedSocketKey(SocketName("base_color"), ColorType(), Output))),
+                TriplanarChannelSpec(roughnessKey, ShaderFieldSpec.ProjectionOutput(sourceId, TypedSocketKey(SocketName("roughness"), ScalarType.binary64(), Output))),
+                TriplanarChannelSpec(heightKey, ShaderFieldSpec.ProjectionOutput(sourceId, TypedSocketKey(SocketName("height"), LengthType(LengthUnit.METRE), Output)))),
+            method = NativeWeightedTriplanarV1))
+        val wallPalette = measurements.value(schema.wallPalette)
+        val wallRatio = colourRGB(wallPalette.red / maximum(reference.red, scalar(1e-8)),
+            wallPalette.green / maximum(reference.green, scalar(1e-8)), wallPalette.blue / maximum(reference.blue, scalar(1e-8)))
+        val wallPigment = fields.multiplyColourChannels(wallProjection.channel(colourKey), wallRatio)
+        val wallColour = wallPigment
+        val wallRoughness = fields.minimum(fields.maximum(fields.add(fields.subtract(wallProjection.channel(roughnessKey), scalar(0.5)), measurements.value(schema.wallRoughness)), scalar(0.0)), scalar(1.0))
+        val wallNormal = appearance.bumpNormal(BumpSpec(wallProjection.channel(heightKey), measurements.value(schema.normal_strength), literal(Length.metres(1.0))))
+        val wallFinish = appearance.principled(PrincipledSpec.patch(shaderName = text("Owned wall_stone finish"), baseColour = fields.input(wallColour),
+            roughness = fields.input(wallRoughness), metallic = measurements.value(schema.metallic), ior = measurements.value(schema.ior),
+            coat = CoatSpec.patch(weight = measurements.value(schema.coat_weight)), transmission = measurements.value(schema.transmission), normal = wallNormal), SurfaceDefaultsRef.NativeFresh)
+        val wallGroup = realizeSurfaceGroup(appearance.surfaceGroup(SurfaceGroupSpec(fakeUser = literal(true), name = text("wall_stone.BSDF"), inputs = SpecList.of(coordinates), outputs = SpecList.of(
+            SurfaceGroupOutputSpec.BSDF(SocketId("BSDF"), SocketName("BSDF"), wallFinish),
+            SurfaceGroupOutputSpec.Colour(SocketId("colour"), SocketName("Base color"), wallColour),
+            SurfaceGroupOutputSpec.Scalar(SocketId("roughness"), SocketName("Roughness"), wallRoughness),
+            SurfaceGroupOutputSpec.Quantity(SocketId("height"), SocketName("Height (metres)"), LengthType(LengthUnit.METRE), wallProjection.channel(heightKey))),
+            method = OrderedNativeSurfaceGroupV1)), wallGroupRole)
+        // [TEN096-06] Preserve variant identity, display pigment and explicit clamped metric-coordinate override.
+        val wallMetric = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_coordinate_attribute), PhysicalVector3Type(LengthUnit.METRE), Geometry, Vector, QualifiedNativeDefault))
+        val wallEnabled = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_coordinate_enabled_attribute), ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault))
+        val wallCoordinates = CoordinateSpec.Input(fields.mixVector(wallEnabled, fields.coordinates(CoordinateSpec.ObjectShadedCurrent), wallMetric, literal(true)))
+        val wallMaterial = materialize(appearance.useSurfaceGroup(wallGroup,
+            SurfaceGroupBindings(SpecList.of(groupBinding(coordinates, wallCoordinates))), SocketId("BSDF")), wallRole,
+            MaterialDisplaySpec(diffuseColour = wallPalette))
+        output(wallOutput, wallMaterial)
+        val screenProjection = fields.triplanar(TriplanarSpec(coordinates = CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)),
+            normal = normal, sharpness = measurements.value(schema.projection_blend_power), absoluteUnusedInput = scalar(0.0),
+            denominator = WeightDenominator.DirectSum, planes = SpecList.of(YZ, XZ, XY), sources = SpecList.of(
+                TriplanarSourceSpec(sourceId, input(stoneInput), coordinates.key, SpecList.of(
+                    ProjectionOccurrenceSpec(YZ, OccurrenceId("screen_stone.YZ"), text("Saved stone grain YZ"), null),
+                    ProjectionOccurrenceSpec(XZ, OccurrenceId("screen_stone.XZ"), text("Saved stone grain XZ"), null),
+                    ProjectionOccurrenceSpec(XY, OccurrenceId("screen_stone.XY"), text("Saved stone grain XY"), null)))),
+            channels = SpecList.of(
+                TriplanarChannelSpec(colourKey, ShaderFieldSpec.ProjectionOutput(sourceId, TypedSocketKey(SocketName("base_color"), ColorType(), Output))),
+                TriplanarChannelSpec(roughnessKey, ShaderFieldSpec.ProjectionOutput(sourceId, TypedSocketKey(SocketName("roughness"), ScalarType.binary64(), Output))),
+                TriplanarChannelSpec(heightKey, ShaderFieldSpec.ProjectionOutput(sourceId, TypedSocketKey(SocketName("height"), LengthType(LengthUnit.METRE), Output)))),
+            method = NativeWeightedTriplanarV1))
+        val screenPalette = measurements.value(schema.screenPalette)
+        val screenRatio = colourRGB(screenPalette.red / maximum(reference.red, scalar(1e-8)),
+            screenPalette.green / maximum(reference.green, scalar(1e-8)), screenPalette.blue / maximum(reference.blue, scalar(1e-8)))
+        val screenPigment = fields.multiplyColourChannels(screenProjection.channel(colourKey), screenRatio)
+        // [TEN096-05] Only explicit screen-frieze region selects the warm cream finish; keep all measured roughness and physical heigh
+        val friezePalette = measurements.value(schema.friezePalette)
+        val friezeRatio = colourRGB(friezePalette.red / maximum(reference.red, scalar(1e-8)),
+            friezePalette.green / maximum(reference.green, scalar(1e-8)), friezePalette.blue / maximum(reference.blue, scalar(1e-8)))
+        val friezePigment = fields.named(fields.multiplyColourChannels(screenProjection.channel(colourKey), friezeRatio), text("Page11 warm cream stone"))
+        val region = fields.named(fields.attribute(AttributeFieldSpec(measurements.value(schema.friezeAttribute),
+            ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault)), text("Explicit frieze stone region"))
+        val selectFrieze = fields.compare(region, measurements.value(schema.friezeSelector), scalar(0.0001))
+        val screenColour = fields.named(fields.mixColour(selectFrieze, screenPigment, friezePigment) , name = text("Preserve default stone outside explicit frieze region"))
+        val screenRoughness = fields.minimum(fields.maximum(fields.add(fields.subtract(screenProjection.channel(roughnessKey), scalar(0.5)), measurements.value(schema.screenRoughness)), scalar(0.0)), scalar(1.0))
+        val screenNormal = appearance.bumpNormal(BumpSpec(screenProjection.channel(heightKey), measurements.value(schema.normal_strength), literal(Length.metres(1.0))))
+        val screenFinish = appearance.principled(PrincipledSpec.patch(shaderName = text("Owned screen_stone finish"), baseColour = fields.input(screenColour),
+            roughness = fields.input(screenRoughness), metallic = measurements.value(schema.metallic), ior = measurements.value(schema.ior),
+            coat = CoatSpec.patch(weight = measurements.value(schema.coat_weight)), transmission = measurements.value(schema.transmission), normal = screenNormal), SurfaceDefaultsRef.NativeFresh)
+        val screenGroup = realizeSurfaceGroup(appearance.surfaceGroup(SurfaceGroupSpec(fakeUser = literal(true), name = text("screen_stone.BSDF"), inputs = SpecList.of(coordinates), outputs = SpecList.of(
+            SurfaceGroupOutputSpec.BSDF(SocketId("BSDF"), SocketName("BSDF"), screenFinish),
+            SurfaceGroupOutputSpec.Colour(SocketId("colour"), SocketName("Base color"), screenColour),
+            SurfaceGroupOutputSpec.Scalar(SocketId("roughness"), SocketName("Roughness"), screenRoughness),
+            SurfaceGroupOutputSpec.Quantity(SocketId("height"), SocketName("Height (metres)"), LengthType(LengthUnit.METRE), screenProjection.channel(heightKey))),
+            method = OrderedNativeSurfaceGroupV1)), screenGroupRole)
+        val screenMetric = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_coordinate_attribute), PhysicalVector3Type(LengthUnit.METRE), Geometry, Vector, QualifiedNativeDefault))
+        val screenEnabled = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_coordinate_enabled_attribute), ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault))
+        val screenCoordinates = CoordinateSpec.Input(fields.mixVector(screenEnabled, fields.coordinates(CoordinateSpec.ObjectShadedCurrent), screenMetric, literal(true)))
+        val screenMaterial = materialize(appearance.useSurfaceGroup(screenGroup,
+            SurfaceGroupBindings(SpecList.of(groupBinding(coordinates, screenCoordinates))), SocketId("BSDF")), screenRole,
+            MaterialDisplaySpec(diffuseColour = screenPalette))
+        output(screenOutput, screenMaterial)
+    }
+    // Stored parameter capture is explicit and preserves original first-owned selection.
+    // [TEN096-07] Original capture scans owned parameter JSON and fails if no record exists.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

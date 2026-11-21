@@ -1,0 +1,55 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.video.model.*
+
+// Source-native camera fit/readback, all-angle turn envelope and clipping are SDK operations.
+// [PREVIEW-14] Exact extrema: c + a*cos(theta) + b*sin(theta), accumulated in source order.
+// SourceBoundingBoxTurnEnvelopeV1 writes native QUATERNION mode and tracking quaternion; tour endpoints below keep XYZ Euler keys.
+internal fun PreviewSchema.turntableFraming() = FramingSpec.bind(
+    target = ModelSelection.DeclaredRenderable, envelope = AnalyticTurntable,
+    axis = AxisFrameBinding.bind(origin = pivot, axis = axis),
+    // [PREVIEW-15] Preserve full-rotation framing, vertical sensor fit, clipping and track axes.
+    camera = CameraSpec.bind(name = constant("preview-tenali-component-util.camera"),
+        projection = selectBinding(from(projection), ProjectionSpec, caseInsensitive = true, cases = cases(
+            "ORTHO" to ProjectionSpec.Orthographic.bind(size = FramingValue.FittedOrthographicScale, sensorFit = Vertical),
+            "PERSP" to ProjectionSpec.Perspective.bind(lens = from(focalLength), sensorHeight = constant(Length.millimetres(36.0)),
+                sensorWidth = PreserveCurrent, sensorFit = Vertical))), placement = PlacementSpec.Identity),
+    padding = from(framingMargin), clearance = constant(Length.metres(0.0)), range = range,
+    direction = FramingDirection.AzimuthElevation.bind(azimuth = from(azimuth), elevation = from(elevation)),
+    clipping = FramingClipSpec.DiagonalEnvelope.bind(nearFloorFactor = constant(1e-6), nearDistanceFactor = constant(2.0), farDistanceFactor = constant(3.0)),
+    distanceFactor = constant(4.0), degeneracyTolerance = constant(Length.metres(1e-10)), method = SourceBoundingBoxTurnEnvelopeV1)
+
+// Contiguous inclusive cuts, original endpoint Euler aiming and every-frame box clearance are managed.
+// [PREVIEW-21] Contiguous editorial cuts, endpoint Euler keys and conservative actual
+internal fun PreviewSchema.tourShots() = EditorialShotSpec.rows(interiorShots, rowBindings(shot) {
+    val p0 = point3Binding(fromRow(element(shotP0, 0L)), fromRow(element(shotP0, 1L)), fromRow(element(shotP0, 2L)))
+    val p1 = point3Binding(fromRow(element(shotP1, 0L)), fromRow(element(shotP1, 1L)), fromRow(element(shotP1, 2L)))
+    val t0 = point3Binding(fromRow(element(shotT0, 0L)), fromRow(element(shotT0, 1L)), fromRow(element(shotT0, 2L)))
+    val t1 = point3Binding(fromRow(element(shotT1, 0L)), fromRow(element(shotT1, 1L)), fromRow(element(shotT1, 2L)))
+    EditorialShotSpec.bind(id = fromRow(shotName),
+        range = FrameRangeSpec.bind(first = frameNumberBinding(fromRow(shotStart)), last = frameNumberBinding(fromRow(shotEnd)),
+            endRule = Inclusive, rate = frameRateBinding(fpsCount, constant(1L))),
+        camera = CameraSpec.bind(name = concat(constant("preview-tenali-component-util.interior."), fromRow(shotName)),
+            projection = ProjectionSpec.Perspective.bind(lens = fromRow(shotLens), sensorWidth = constant(Length.millimetres(36.0)), sensorFit = Horizontal),
+            placement = PlacementSpec.Identity, clipping = lengthRangeBinding(constant(Length.metres(0.1)), constant(Length.metres(500.0)))),
+        location = PointKeyPair.bind(start = p0, end = p1),
+        rotation = EulerKeyPair.FromEndpointAim.bind(startPosition = p0, endPosition = p1, startTarget = t0, endTarget = t1,
+            track = NegativeZ, up = Y, minimumTargetDistance = constant(Length.metres(0.1)), method = NativeTrackEulerV1),
+        // [PREVIEW-20] Both legacy curves and every selected-slot layered channel bag are linear.
+        interpolation = Linear, handles = PreserveNative, clearance = from(clearance))
+})

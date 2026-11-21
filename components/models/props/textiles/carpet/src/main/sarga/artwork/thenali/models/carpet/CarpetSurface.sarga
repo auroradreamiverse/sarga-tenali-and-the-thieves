@@ -1,0 +1,76 @@
+package artwork.thenali.models.carpet
+
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+
+// [TEN001-05] Pure Binary64 equivalent of the source NumPy interpolated support field.
+// Values remain the receiving schema's immutable configuration, never a new value class.
+internal class CarpetSurface(private val values: ConfigurationRecord) {
+    val length = values.metres("developed_length_m");
+    val half = values.metres("cloth_total_thickness_m") / 2.0
+    val arc = values.metreScalars("centreline_top_developed_s_m")
+    private val carrier = values.metrePairs("centreline_mid_surface_yz_m")
+    private val knots = values.metrePairs("width_profile_y_m")
+    private val hump = values.record("source_landing_support_envelope")
+    private val height = hump.metres("raised_support_top_z_m") - hump.metres("stone_top_z_m")
+    private val centre = hump.metreScalars("centre_xy_m");
+    private val dimensions = hump.metreScalars("source_gold_bbox_width_depth_m")
+    private val padding = hump.metreScalars("transition_padding_xy_m")
+    private fun smooth(t: Double) = t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
+    private fun weight(a: Double, h: Double, p: Double) = 1.0 - smooth(((abs(a) - h) / p).coerceIn(0.0, 1.0))
+    private fun interpolate(at: Double, x: (Long) -> Double, y: (Long) -> Double, count: Long): Double {
+        if (at<x(0L))
+            return y(0L);
+        if (at>x(count - 1L))
+            return y(count - 1L)
+        var lo = 0L;
+        var hi = count - 1L
+        while (hi - lo>1L) {
+            val mid = (lo + hi) / 2L;
+            if (x(mid) <= at)
+                lo = mid else hi = mid
+        }
+        if (at == x(lo))
+            return y(lo);
+        if (at == x(hi))
+            return y(hi)
+        // NumPy interp's direct slope formula; this is not a normalized profile.
+        val slope = (y(hi) - y(lo)) / (x(hi) - x(lo));
+        return slope * (at - x(lo)) + y(lo)
+    }
+    private fun yAt(s: Double) = interpolate(s, {
+        arc[it]
+    }, {
+        carrier[it].x
+    }, arc.size)
+    private fun zAt(s: Double) = interpolate(s, {
+        arc[it]
+    }, {
+        carrier[it].y
+    }, arc.size)
+    fun width(s: Double): Double {
+        val y = yAt(s);
+        return interpolate(y, {
+            knots[it].x
+        }, {
+            knots[it].y
+        }, knots.size)
+    }
+    private fun midpoint(u: Double, s: Double): Vector3d {
+        val y = yAt(s);
+        var z = zAt(s)
+        z -= height * weight(y - centre[1L], dimensions[1L] / 2.0, padding[1L]) * (1.0 - weight(u - centre[0L], dimensions[0L] /
+            2.0, padding[0L]));
+        return Vector3d(u, y, z)
+    }
+    fun point(u: Double, s: Double, offset: Double): Vector3d {
+        val e = values.record("resolution").metres("surface_derivative_step_m");
+        val c = midpoint(u, s)
+        val du = midpoint(u + e, s) - midpoint(u - e, s);
+        val dv = midpoint(u, min(s + e, length)) - midpoint(u, max(s - e, 0.0))
+        val normal = du.cross(dv);
+        return c + normal / normal.length * offset
+    }
+}

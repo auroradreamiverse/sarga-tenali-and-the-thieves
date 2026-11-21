@@ -1,0 +1,373 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.furniture.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+// Full source artistic equations/branches;managed forms,fields,casts,queries and topology are illustrative Common SDK calls.
+// [TEN083-07] Actual load-bearing front/back/side rails, recessed apron finish,
+// independent corner posts and measured feet preserve whole-throne construction order.
+internal suspend fun ThroneArtist.buildFrameAndFeet() {
+    for (sign in listOf(-1, 1)) {
+        for (
+            (label, z) in listOf("lower" to f.metres("bottom_z_m"), "upper" to f.metres("top_z_m"))
+        ) {
+            g.box(
+                "frame.$label.frontback.$sign",
+                MetreVector3(0.0, sign * (d / 2.0 - f.metres("rail_depth_m") / 2.0), z),
+                MetreVector3(w, f.metres("rail_depth_m"), f.metres("rail_height_m")),
+                "gilt",
+                f.metres("bevel_m"),
+                r.count("bevel_segments")
+            )
+            g.box(
+                "frame.$label.side.$sign",
+                MetreVector3(sign * (w / 2.0 - f.metres("rail_depth_m") / 2.0), 0.0, z),
+                MetreVector3(f.metres("rail_depth_m"), d, f.metres("rail_height_m")),
+                "gilt",
+                f.metres("bevel_m"),
+                r.count("bevel_segments")
+            )
+        }
+        val z = (f.metres("bottom_z_m") + f.metres("top_z_m")) / 2.0;
+        val height = f.metres("top_z_m") - f.metres("bottom_z_m")
+        markRecess(
+            g.box(
+                "apron.recessed_backing.frontback.$sign",
+                MetreVector3(0.0, sign * (d / 2.0 - f.metres("apron_backing_recess_m")), z),
+                MetreVector3(w - f.metres("rail_depth_m"), f.metres("apron_backing_thickness_m"), height),
+                "gilt",
+                detail.metres("backing_edge_bevel_m"),
+                r.count("bevel_segments")
+            ),
+            v.record("carved_recess_regions").scalar("apron_finish_value")
+        )
+        markRecess(
+            g.box(
+                "apron.recessed_backing.side.$sign",
+                MetreVector3(sign * (w / 2.0 - f.metres("apron_backing_recess_m")), 0.0, z),
+                MetreVector3(f.metres("apron_backing_thickness_m"), d - f.metres("rail_depth_m"), height),
+                "gilt",
+                detail.metres("backing_edge_bevel_m"),
+                r.count("bevel_segments")
+            ),
+            v.record("carved_recess_regions").scalar("apron_finish_value")
+        )
+    }
+    for (
+        (ix, x) in listOf(
+            -w / 2.0 + detail.metres("corner_post_inset_m"),
+            w / 2.0 - detail.metres("corner_post_inset_m")
+        ).withIndex()
+    )
+        for (
+            (iy, y) in listOf(
+                -d / 2.0 + detail.metres("corner_post_inset_m"),
+                d / 2.0 - detail.metres("corner_post_inset_m")
+            ).withIndex()
+        )
+            g.box(
+                "frame.corner_post.$ix.$iy",
+                MetreVector3(x, y, (f.metres("bottom_z_m") + f.metres("top_z_m")) / 2.0),
+                MetreVector3(
+                    detail.metres("corner_post_width_m"),
+                    detail.metres("corner_post_width_m"),
+                    f.metres("top_z_m") - f.metres("bottom_z_m")
+                ),
+                "gilt",
+                f.metres("bevel_m"),
+                r.count("bevel_segments")
+            )
+    val fg = v.record("foot_geometry");
+    val centres = v.metrePairs("foot_centres_xy_m");
+    val footSize = v.metreScalars("foot_width_depth_height_m")
+    for (number in 0L until centres.size) {
+        val x = centres[number].x;
+        val y = centres[number].y;
+        val surface = g.lathe(
+            "foot.$number.profile",
+            n(x, y, 0.0),
+            roundedProfile(
+                v.metrePairs("foot_profile_radius_z_m"),
+                r.count("foot_profile_samples_per_interval")
+            ),
+            "gilt",
+            r.count("round_segments"),
+            ratio = footSize[1L] / footSize[0L]
+        )
+        suspend fun row(
+            role: String,
+            theta: Double,
+            z: Double,
+            length: Double,
+            width: Double,
+            depth: Double,
+            curl: Double,
+            upper: Boolean
+        ) {
+            try {
+                footPetal(
+                    role,
+                    surface,
+                    n(x, y, 0.0),
+                    fg.metreScalars("surface_radii_xy_m"),
+                    theta,
+                    z,
+                    fg.vector("lotus_axis_xyz"),
+                    length,
+                    width,
+                    depth,
+                    curl,
+                    fg.metres("surface_embed_m"),
+                    fg.metres("surface_projection_distance_m"),
+                    fg.metres("surface_tolerance_m"),
+                    fg.count("surface_iterations")
+                )
+            } catch (error: GeometryAssertionFailure) {
+                if (error.sourceMessage.isNotEmpty())
+                    throw error
+                val petal = find(role) ?: throw IllegalStateException("Fitted foot leaf failed before real geometry was produced: $role", error)
+                val volume = normalizeFoot(petal, role);
+                art.assemblies.properties.boolean(petal, "actual_surface_fitted_relief", true);
+                art.assemblies.properties.number(petal, "actual_surface_embed_m", fg.metres("surface_embed_m"))
+                if (!upper) {
+                    art.assemblies.properties.boolean(petal, "actual_winding_normalized", true);
+                    art.assemblies.properties.number(petal, "actual_positive_solid_volume_m3", volume)
+                }
+            }
+        }
+        for (i in 0L until fg.count("lotus_petal_count"))
+            row(
+                "foot.$number.lotus." + i.toString().padStart(2, '0'),
+                i * 2.0 * PI / fg.count("lotus_petal_count"),
+                fg.metres("lotus_lower_z_m"),
+                fg.metres("lotus_length_m"),
+                fg.metres("lotus_width_m"),
+                fg.metres("lotus_depth_m"),
+                fg.metres("lotus_curl_m"),
+                false
+            )
+        val upper = fg.record("upper_petal_row")
+        for (i in 0L until upper.count("count"))
+            row(
+                "foot.$number.upper_lotus." + i.toString().padStart(2, '0'),
+                (i + upper.scalar("phase_fraction")) * 2.0 * PI / upper.count("count"),
+                upper.metres("root_z_m"),
+                upper.metres("length_m"),
+                upper.metres("width_m"),
+                upper.metres("depth_m"),
+                upper.metres("curl_m"),
+                true
+            )
+        val rings = fg.records("neck_rings")
+        for (i in 0L until rings.size) {
+            val ring = rings[i];
+            val points = art.values.vector3Builder();
+            for (k in 0L until r.count("round_segments")) {
+                val theta = 2.0 * PI * k / r.count("round_segments");
+                points.append(
+                    n(
+                        x + ring.metres("radius_m") * cos(theta),
+                        y + ring.metres("radius_m") * footSize[1L] / footSize[0L] * sin(theta),
+                        ring.metres("z_m")
+                    )
+                )
+            };
+            tube(
+                "foot.$number.neck_ring.$i",
+                points.freeze(),
+                ring.metres("tube_radius_m"),
+                closed = true
+            )
+        }
+        val toeArc = fg.angles("toe_arc_deg");
+        val toeRadii = fg.metreScalars("toe_arc_xy_m")
+        for (i in 0L until fg.count("toe_count")) {
+            val theta = Math.toRadians(
+                toeArc[0L].inUnit(AngleUnit.DEGREE) + (
+                    toeArc[1L].inUnit(AngleUnit.DEGREE) - toeArc[0L].inUnit(AngleUnit.DEGREE)
+                ) * i / (fg.count("toe_count") - 1L)
+            );
+            val centre = n(
+                x + toeRadii[0L] * cos(theta),
+                y + toeRadii[1L] * sin(theta),
+                fg.metres("toe_z_m")
+            );
+            val toe = g.ellipsoid(
+                "foot.$number.toe.$i",
+                centre,
+                fg.metreVector64("toe_radius_xyz_m"),
+                "gilt",
+                r.count("small_segments"),
+                r.count("small_rings")
+            )
+            if (fg.flag("toe_radial_orientation")) {
+                art.placements.bakeMetricFrame(
+                    toe.mesh,
+                    MetricMatrix4.translation(centre) * MetricMatrix4.rotationZ(Angle.radians(theta - PI / 2.0)) *
+                    MetricMatrix4.translation(-centre)
+                );
+            }
+        }
+    }
+    g.box(
+        "upholstery.seat",
+        MetreVector3(0.0, f.metres("seat_centre_y_m"), f.metres("seat_centre_z_m")),
+        f.metreVector64("seat_width_depth_height_m"),
+        "velvet",
+        f.metres("seat_bevel_m"),
+        r.count("bevel_segments")
+    )
+}
+// [TEN083-08] Weighted harmonic monotone cubic radii retain every measured section
+// and enforce the exact source interval extrema before profile publication.
+internal fun ThroneArtist.roundedProfile(profile: LargeSequence<MetreVector2>, samples: Long): LargeSequence<MetreVector2> {
+    val count = profile.size;
+    val spans = art.values.mutableDoubles(count - 1L);
+    val slopes = art.values.mutableDoubles(count - 1L);
+    val tangent = art.values.mutableDoubles(count)
+    for (i in 0L until count - 1L) {
+        spans[i] = profile[i + 1L].y - profile[i].y;
+        slopes[i] = (profile[i + 1L].x - profile[i].x) / spans[i]
+    };
+    tangent[0L] = slopes[0L]
+    for (i in 1L until count - 1L) {
+        val left = slopes[i - 1L];
+        val right = slopes[i];
+        tangent[i] = if (left * right <= 0.0) 0.0 else {
+            val w1 = 2.0 * spans[i] + spans[i - 1L];
+            val w2 = spans[i] + 2.0 * spans[i - 1L];
+            (w1 + w2) / (w1 / left + w2 / right)
+        }
+    };
+    tangent[count - 1L] = slopes[count - 2L]
+    val result = art.values.vector2dBuilder();
+    for (i in 0L until count - 1L)
+        for (k in 0L until samples) {
+        val t = k.toDouble() / samples;
+        val radius = (2.0 * t.pow(3) - 3.0 * t * t + 1.0) * profile[i].x + (t.pow(3) - 2.0 * t * t + t) * spans[i] *
+        tangent[i] + (-2.0 * t.pow(3) + 3.0 * t * t) * profile[i + 1L].x + (t.pow(3) - t * t) * spans[i] * tangent[i +
+            1L];
+        require(
+            radius >= min(profile[i].x, profile[i + 1L].x) - 1e-8 && radius <= max(profile[i].x, profile[i + 1L]
+                .x) + 1e-8
+        );
+        result.append(MetreVector2(radius, profile[i].y + spans[i] * t))
+        };
+    result.append(profile[count - 1L]);
+    return result.freeze()
+}
+// [TEN083-09] Physical fluting is applied before weld destroys rectangular indexing;
+// every final coordinate is projected and signed-offset solved against the real foot.
+internal suspend fun ThroneArtist.footPetal(
+    role: String,
+    surface: ArtworkObject,
+    centre: MetreVector3,
+    radii: LargeSequence<Double>,
+    theta: Double,
+    z: Double,
+    axis: MetreVector3,
+    length: Double,
+    width: Double,
+    depth: Double,
+    curl: Double,
+    embed: Double,
+    distance: Double,
+    tolerance: Double,
+    iterations: Long
+): ArtworkObject {
+    val samples = r.count("foot_petal_length_samples");
+    val across = r.count("foot_petal_width_samples");
+    val obj = g.leaf(role, zero(), axis, length, width, depth, curl, "gilt", samples, across);
+    val m = (samples + 1L) * (across + 1L);
+    if (art.observations.metreVertices(obj).size != 2L * m)
+        throw GeometryAssertionFailure("")
+    val tree = g.actualSurfaceTree(surface);
+    val rx = radii[0L];
+    val ry = radii[1L];
+    val speed = hypot(rx * sin(theta), ry * cos(theta));
+    var maximum = 0.0;
+    val fg = v.record("foot_geometry")
+    for (vertex in art.observations.metreVertices(obj)) {
+        val p = vertex.position;
+        var y = p.y;
+        val t = (vertex.index % m / (across + 1L)).toDouble() / samples;
+        val u = -1.0 + 2.0 * (vertex.index % (across + 1L)) / across
+        if (vertex.index<m) {
+            val flute = fg.metres("fluting_depth_m") * cos(PI * fg.scalar("fluting_count") * u) * (1.0 - u * u) *
+            sin(PI * t).pow(0.65);
+            y -= flute;
+            maximum = max(maximum, abs(flute))
+        }
+        val angle = theta + p.x / speed;
+        val guide = centre + n(rx * cos(angle), ry * sin(angle), z + p.z);
+        val normal = n(cos(angle) / rx, sin(angle) / ry, 0.0);
+        val(location, n) = g.surfaceProject(tree, guide, normal, distance);
+        art.topology.writeMetrePosition(
+            obj.mesh,
+            vertex.index,
+            g.surfaceOffset(tree, location + n * (-embed - y), -embed - y, tolerance, iterations)
+        )
+    }
+    normalizeFoot(obj, role);
+    art.assemblies.properties.boolean(obj, "actual_surface_fitted_relief", true);
+    art.assemblies.properties.number(obj, "actual_surface_embed_m", embed);
+    art.assemblies.properties.integers(obj, "actual_fluting_grid_samples", listOf(samples, across));
+    art.assemblies.properties.number(obj, "actual_fluting_depth_m", maximum);
+    art.assemblies.properties.boolean(obj, "actual_downward_fluted_lotus_relief", true);
+    return obj
+}
+internal suspend fun ThroneArtist.normalizeFoot(obj: ArtworkObject, role: String): Double {
+    art.topology.mergeByDistance(
+        obj.mesh,
+        ElementSelection.allVertices(obj.mesh),
+        Length.metres(1e-7),
+        AttributePolicy.PRESERVE_OR_FAIL
+    );
+    art.topology.dissolveDegenerate(
+        obj.mesh,
+        ElementSelection.allEdges(obj.mesh),
+        Length.metres(1e-7),
+        AttributePolicy.PRESERVE_OR_FAIL
+    );
+    art.topology.recalculateExterior(
+        obj.mesh,
+        ElementSelection.allFaces(obj.mesh),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    require(art.topology.inspect(obj.mesh).edges.all {
+        it.isManifold
+    }) {
+        "Actual fluted foot petal must remain closed: $role"
+    };
+    if (art.observations.signedMetreVolume(obj.mesh)<0.0)
+        art.topology.reverseFaces(
+            obj.mesh,
+            ElementSelection.allFaces(obj.mesh),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+    val volume = art.observations.signedMetreVolume(obj.mesh);
+    require(volume>1e-12) {
+        "Actual fluted foot petal requires positive solid volume: $role"
+    };;
+    return volume
+}

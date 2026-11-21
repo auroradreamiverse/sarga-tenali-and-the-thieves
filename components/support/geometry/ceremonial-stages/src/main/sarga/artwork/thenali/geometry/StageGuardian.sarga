@@ -1,0 +1,537 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+private data class ReliefSegment(
+    val owner: Long,
+    val a: NativeVec3,
+    val b: NativeVec3,
+    val na: NativeVec3,
+    val nb: NativeVec3,
+    val t0: Double,
+    val t1: Double
+)
+private data class ReferencePolygon(val index: Long, val vertices: LongArray, val normal: NativeVec3)
+private data class ReferenceTriangle(val vertices: LongArray, val normal: NativeVec3)
+
+// [STAGE-44] Complete continuous surface-relief solve on the actual existing skin:
+// KD ranges, measured taper/channel, per-vertex maximum, local orientation backtracking,
+// independent manifold/positive-volume checks and preserved anatomical extrema.
+suspend fun StageGeometry.sculptSurfaceLocks(target: NativeObject, role: String, spec: ConfigurationRecord, lift: NativeVec3) {
+    context.blender.evaluate.updateViewLayer();
+    val mesh = target.mesh;
+    val locks = spec.records("locks");
+    val segments = mutableListOf<ReliefSegment>();
+    var maxRadius = 0.0
+    // [STAGE-70] Index every supplied mane path segment and its true physical influence radius.
+    for (index in 0L until locks.size) {
+        val lock = locks[index];
+        val guides = lock.metreVectors("guide_points_xyz_m");
+        val givenNormals = lock.vectors("guide_normals_xyz")
+        require(guides.size == givenNormals.size);
+        val points = (0L until guides.size).map {
+            guides[it] + lift
+        };
+        val normals = (0L until givenNormals.size).map {
+            givenNormals[it].normalized()
+        }
+        val lengths = mutableListOf(0.0);
+        for ((a, b) in points.zipWithNext())
+            lengths.add(lengths.last() + (b - a).length);
+        require(lengths.last()>0.0)
+        for (j in 0 until points.size - 1) {
+            val a = points[j];
+            val b = points[j + 1];
+            val half = lock.metres("full_width_m") / 2.0;
+            maxRadius = max(maxRadius, half + (b - a).length / 2.0)
+            segments.add(
+                ReliefSegment(
+                    index,
+                    a,
+                    b,
+                    normals[j],
+                    normals[j + 1],
+                    lengths[j] / lengths.last(),
+                    lengths[j + 1] / lengths.last()
+                )
+            )
+        }
+    }
+    val tree = context.blender.queries.kdTree(segments.size.toLong());
+    for ((index, segment) in segments.withIndex())
+        tree.insert((segment.a + segment.b) / 2.0, index.toLong());
+    tree.balance()
+    val offsets = linkedMapOf<Long, NativeVec3>();
+    val counts = (0L until locks.size).map {
+        mutableSetOf<Long>()
+    }
+    val bounds = (0..2).map {
+        axis -> mesh.vertices.minOf {
+            it.position[axis]
+        } to mesh.vertices.maxOf {
+            it.position[axis]
+        }
+    }
+    require(context.blender.topology.inspect(mesh).edges.all {
+        it.isManifold
+    });
+    val beforeVolume = context.blender.topology.signedVolume(mesh);
+    require(beforeVolume>0.0)
+    // [STAGE-71] Apply normal eligibility, smooth end taper and measured central-channel relief.
+    for (vertex in mesh.vertices) {
+        var best = 0.0
+        for (candidate in tree.findRange(vertex.position, Length.metres(maxRadius))) {
+            val segment = segments[candidate.index.toInt()];
+            val lock = locks[segment.owner];
+            val ab = segment.b - segment.a
+            val t = ((vertex.position - segment.a).dot(ab) / ab.lengthSquared).coerceIn(0.0, 1.0);
+            val centre = segment.a + ab * t;
+            val normal = segment.na.lerp(segment.nb, t).normalized()
+            if (vertex.normal.dot(normal)<lock.scalar("minimum_surface_normal_dot"))
+                continue
+            val arc = segment.t0 + (segment.t1 - segment.t0) * t;
+            var taper = min(
+                1.0,
+                min(
+                    arc / lock.scalar("end_taper_fraction"),
+                    (1.0 - arc) / lock.scalar("end_taper_fraction")
+                )
+            );
+            taper = taper * taper * (3.0 - 2.0 * taper)
+            val half = lock.metres("full_width_m") / 2.0;
+            val rho = (vertex.position - centre).length / half;
+            if (rho >= 1.0)
+                continue
+            val profile = (1.0 - rho * rho).pow(lock.scalar("profile_exponent"));
+            val channel = 1.0 - lock.scalar("central_channel_fraction") * exp(-(rho / lock.scalar("central_channel_width_fraction"))
+                .pow(2))
+            val displacement = lock.metres("relief_height_m") * taper * profile * channel
+            if (displacement>spec.metres("minimum_displacement_m"))
+                counts[segment.owner.toInt()].add(vertex.index);
+            best = max(best, displacement)
+        }
+        if (best>spec.metres("minimum_displacement_m"))
+            offsets[vertex.index] = vertex.normal.normalized() * best
+    }
+    require(counts.all {
+        it.size >= spec.count("minimum_vertices_per_lock")
+    }) {
+        "Mane guide does not create actual relief"
+    }
+    // [STAGE-72] Capture protected original face and triangle orientations before displacement.
+    val referencePolygons = mesh.polygons.filter {
+        it.area>spec.scalar("orientation_area_epsilon_m2")
+    }.map {
+        ReferencePolygon(it.index, it.vertexIndices, it.normal.copy())
+    }
+    context.blender.meshes.calculateLoopTriangles(mesh);
+    val original = context.buffers.vector3Builder();
+    for (vertex in mesh.vertices)
+        original.append(vertex.position.copy());
+    val originalPoints = original.freeze()
+    val referenceTriangles = mutableListOf<ReferenceTriangle>()
+    for (triangle in mesh.loopTriangles) {
+        val ids = triangle.vertices;
+        val a = originalPoints[ids[0]];
+        val b = originalPoints[ids[1]];
+        val c = originalPoints[ids[2]];
+        val cross = (b - a).cross(c - a)
+        if (cross.length / 2.0>spec.scalar("orientation_area_epsilon_m2"))
+            referenceTriangles.add(ReferenceTriangle(ids, cross.normalized()))
+    }
+    val factors = offsets.keys.associateWith {
+        1.0
+    }.toMutableMap();
+    var iterations = 0L;
+    var minimumDot = 1.0
+    // [STAGE-73] Backtrack only offending local vertices until every retained orientation is admissible.
+    for (iteration in 0L..spec.count("orientation_backtracking_iterations")) {
+        for ((index, delta) in offsets)
+            context.blender.meshes.setVertex(mesh, index, originalPoints[index] + delta * factors.getValue(index))
+        context.blender.meshes.update(mesh);
+        val bad = mutableSetOf<Long>();
+        minimumDot = 1.0
+        for (reference in referenceTriangles) {
+            val ids = reference.vertices;
+            val a = mesh.vertices[ids[0]].position;
+            val b = mesh.vertices[ids[1]].position;
+            val c = mesh.vertices[ids[2]].position;
+            val cross = (b - a).cross(c - a)
+            val dot = if (cross.length>0.0) reference.normal.dot(cross.normalized()) else -1.0;
+            minimumDot = min(minimumDot, dot)
+            if (dot<spec.scalar("minimum_face_normal_dot"))
+                for (index in ids)
+                    if (index in offsets)
+                        bad.add(index)
+        }
+        for (reference in referencePolygons) {
+            val dot = reference.normal.dot(mesh.polygons[reference.index].normal);
+            minimumDot = min(minimumDot, dot)
+            if (dot<spec.scalar("minimum_face_normal_dot"))
+                for (index in reference.vertices)
+                    if (index in offsets)
+                        bad.add(index)
+        }
+        if (bad.isEmpty())
+            break
+        require(iteration<spec.count("orientation_backtracking_iterations")) {
+            "Mane orientation solver did not converge: $role $iteration $minimumDot ${bad.size}"
+        }
+        for (index in bad)
+            factors[index] = factors.getValue(index) * spec.scalar("orientation_backtracking_factor");
+        iterations = iteration + 1L
+    }
+    val admitted = offsets.filter {
+        (index, delta) -> delta.length * factors.getValue(index)>spec.metres("minimum_displacement_m")
+    }.mapValues {
+        (index, delta) -> delta * factors.getValue(index)
+    }
+    val admittedCounts = counts.map {
+        candidates -> candidates.filter {
+            it in admitted
+        }.toSet()
+    }
+    require(admittedCounts.all {
+        it.size >= spec.count("minimum_vertices_per_lock")
+    }) {
+        "Orientation-safe mane path lacks actual relief"
+    }
+    context.blender.properties.integer(target, "actual_mane_orientation_backtracking_iterations", iterations);
+    context.blender.properties.number(target, "actual_mane_minimum_face_normal_dot", minimumDot)
+    context.blender.meshes.update(mesh);
+    require(context.blender.topology.inspect(mesh).edges.all {
+        it.isManifold
+    }) {
+        "Mane relief opened sculpture"
+    }
+    val afterVolume = context.blender.topology.signedVolume(mesh);
+    require(afterVolume>beforeVolume) {
+        "Real positive mane volume required"
+    }
+    // [STAGE-74] Require actual positive relief volume and unchanged anatomical extrema.
+    val after = (0..2).map {
+        axis -> mesh.vertices.minOf {
+            it.position[axis]
+        } to mesh.vertices.maxOf {
+            it.position[axis]
+        }
+    }
+    require(
+        after.zip(bounds).all {
+            (a, b) -> abs(a.first - b.first)<spec.metres("bounds_preservation_tolerance_m") && abs(a.second -
+                b.second)<spec.metres("bounds_preservation_tolerance_m")
+        }
+    ) {
+        "Relief changed protected anatomical extremum"
+    }
+    context.blender.properties.integer(target, "actual_sculpted_mane_lock_count", locks.size);
+    context.blender.properties.integer(target, "actual_sculpted_mane_changed_vertices", admitted.size.toLong())
+    context.blender.properties.integersAsJson(
+        target,
+        "actual_sculpted_mane_path_vertex_counts_json",
+        admittedCounts.map {
+            it.size.toLong()
+        }
+    );
+    context.blender.properties.number(target, "actual_sculpted_mane_added_volume_m3", afterVolume - beforeVolume)
+}
+
+// [STAGE-45] Full guardian assembly: measured plinth, anatomical volumes/face cuts,
+// projected/integrated mane, re-established openings, collar/charm frames, real sole
+// contact, protected plinth dimensions, reflection winding and final contact metadata.
+suspend fun StageGeometry.guardian(
+    role: String,
+    spec: ConfigurationRecord,
+    res: ConfigurationRecord,
+    centre: NativeVec3,
+    yawDegrees: Double,
+    mirrorX: Double
+) {
+    // [STAGE-55] Snapshot the caller-owned object set before constructing the guardian.
+    val before = collection.allObjects.toSet();
+    val material = spec.text("material");
+    val dimensions = spec.lengths("plinth_dimensions_m")
+    val w = dimensions[0L].inUnit(LengthUnit.METRE);
+    val d = dimensions[1L].inUnit(LengthUnit.METRE);
+    val h = dimensions[2L].inUnit(LengthUnit.METRE)
+    val fraction = spec.scalar("plinth_lower_fraction");
+    val inset = spec.metres("plinth_upper_inset_m")
+    box(
+        "$role.plinth",
+        Vector3d(0.0, 0.0, h * fraction / 2.0),
+        Vector3d(w, d, h * fraction),
+        material,
+        spec.metres("plinth_bevel_m"),
+        res.count("bevel_segments")
+    )
+    box(
+        "$role.plinth_upper",
+        Vector3d(0.0, 0.0, h * (1.0 + fraction) / 2.0),
+        Vector3d(w - 2.0 * inset, d - 2.0 * inset, h * (1.0 - fraction)),
+        material,
+        spec.metres("plinth_bevel_m"),
+        res.count("bevel_segments")
+    )
+    val body = sculptVolume(
+        "$role.anatomical_sculpture",
+        spec.records("volumes"),
+        material,
+        spec.metres("voxel_m"),
+        spec.scalar("smooth_factor"),
+        spec.count("smooth_iterations"),
+        res.count("sculpt_segments"),
+        res.count("sculpt_rings"),
+        centreOffset = Vector3d(0.0, 0.0, h)
+    )
+    val lift = NativeVec3.binary32(0.0, 0.0, h);
+    val carvings = spec.records("carvings")
+    // [STAGE-75] Build actual measured facial cavities before mane integration.
+    for (i in 0L until carvings.size) {
+        val c = carvings[i];
+        carve(
+            body,
+            role + ".carve_" + c.text("name"),
+            c.metreVector("centre") + lift,
+            c.metreVector64("radii"),
+            material,
+            res.count("small_segments"),
+            res.count("small_rings")
+        )
+    }
+    val eyes = spec.metreVectors("eyes");
+    val eyeRadii = spec.metreVector64("eye_globe_radii_m");
+    val yaws = spec.angles("eye_yaws_deg")
+    for (i in 0L until eyes.size) {
+        val c = eyes[i] + lift;
+        val suffix = i.toString().padStart(2, '0');
+        val eye = ellipsoid(
+            "$role.eye_$suffix",
+            c,
+            eyeRadii,
+            material,
+            res.count("small_segments"),
+            res.count("small_rings")
+        );
+        val iris = spec.metres("iris_channel_m")
+        carve(
+            eye,
+            "$role.pupil_$suffix",
+            c + NativeVec3.binary32(0.0, -eyeRadii.y, 0.0),
+            Vector3d(iris, iris, iris),
+            material,
+            res.count("small_segments"),
+            res.count("small_rings")
+        )
+        context.blender.meshes.transform(
+            eye.mesh,
+            NativeMatrix4.translation(c) * NativeMatrix4.rotationZ(yaws[i]) * NativeMatrix4.translation(-c)
+        )
+    }
+    val fangs = spec.records("fangs");
+    for (i in 0L until fangs.size) {
+        val fang = fangs[i];
+        lathe(
+            role + ".fang_" + i.toString().padStart(2, '0'),
+            fang.metreVector("centre") + lift,
+            fang.metrePairs("profile"),
+            material,
+            res.count("small_segments")
+        )
+    }
+    context.blender.evaluate.updateViewLayer();
+    val mane = spec.records("curved_mane_locks");
+    val locks = mutableListOf<NativeObject>();
+    var projectedCount = 0L
+    // [STAGE-76] Project and sweep all mane locks against the real anatomical surface.
+    for (i in 0L until mane.size) {
+        val m = mane[i];
+        val normal = m.vector("normal").normalized();
+        val path = context.buffers.vector3Builder();
+        val source = m.metreVectors("path")
+        for (j in 0L until source.size) {
+            var point = source[j] + lift;
+            val distance = spec.metres("mane_surface_projection_distance_m")
+            val hit = context.blender.queries.objectRay(body, point + normal * (distance / 2.0), -normal, Length
+                .metres(distance))
+            if (
+                hit is SurfaceHit.Found && (hit.point - point).length <= spec.metres("mane_surface_projection_limit_m")
+            ) {
+                point = hit.point + hit.normal * spec.metres("mane_surface_offset_m");
+                projectedCount++
+            };
+            path.append(point)
+        }
+        locks.add(
+            sweptLock(
+                role + ".mane_lock_" + i.toString().padStart(2, '0'),
+                path.freeze(),
+                m.metreScalars("widths"),
+                m.vector("normal"),
+                m.metres("depth"),
+                material,
+                res.count("leaf_width_samples")
+            )
+        )
+    }
+    context.blender.properties.integer(body, "actual_mane_projected_surface_points", projectedCount)
+    context.blender.objects.join(listOf(body) + locks, active = body, AttributePolicy.PRESERVE_OR_FAIL)
+    val remesh = context.blender.modifiers.add(
+        body,
+        VoxelRemeshModifier(
+            "Integrated carved mane volume",
+            Length.metres(spec.metres("mane_union_voxel_m")),
+            smoothShade = true
+        )
+    );
+    context.blender.modifiers.apply(body, ModifierSelection.Only(remesh), AttributePolicy.PRESERVE_OR_FAIL)
+    val smooth = context.blender.modifiers.add(
+        body,
+        SmoothModifier(
+            "Fair attached mane surfaces",
+            spec.scalar("mane_union_smooth_factor"),
+            spec.count("mane_union_smooth_iterations")
+        )
+    );
+    context.blender.modifiers.apply(body, ModifierSelection.Only(smooth), AttributePolicy.PRESERVE_OR_FAIL)
+    // [STAGE-77] Re-establish protected facial openings and sculptural creases after union.
+    val post = spec.strings("post_mane_feature_carvings")
+    for (i in 0L until carvings.size) {
+        val c = carvings[i];
+        if (c.text("name") in post)
+            carve(
+                body,
+                role + ".post_mane_" + c.text("name"),
+                c.metreVector("centre") + lift,
+                c.metreVector64("radii"),
+                material,
+                res.count("small_segments"),
+                res.count("small_rings")
+            )
+    }
+    val creases = spec.records("sculptural_crease_paths");
+    for (i in 0L until creases.size)
+        carveSurfaceCurve(
+            body,
+            role + ".thigh_crease_" + i.toString().padStart(2, '0'),
+            creases[i],
+            lift,
+            material
+        )
+    context.blender.properties.integer(body, "actual_thigh_crease_count", creases.size)
+    val crown = spec.records("crown_carving_paths");
+    for (i in 0L until crown.size)
+        carveSurfaceCurve(
+            body,
+            role + ".crown_crease_" + i.toString().padStart(2, '0'),
+            crown[i],
+            lift,
+            material
+        )
+    context.blender.properties.integer(body, "actual_crown_crease_count", crown.size)
+    if (spec.has("sculpted_mane_relief"))
+        sculptSurfaceLocks(body, "$role.flowing_mane_relief", spec.record("sculpted_mane_relief"), lift)
+    val tail = spec.metreVectors("tail_points");
+    val tailPath = context.buffers.curvePointBuilder();
+    for (i in 0L until tail.size)
+        tailPath.append(CurvePoint(tail[i] + lift))
+    tube(
+        "$role.curled_tail",
+        tailPath.freeze(),
+        spec.metres("tail_radius_m"),
+        material,
+        false,
+        res.count("curve_resolution"),
+        true
+    )
+    val collar = spec.record("collar_band");
+    val frames = fittedBand("$role.ceremonial_collar", body, collar, lift, material, res);
+    val charms = collar.counts("charm_indices")
+    // [STAGE-78] Bake each collar charm frame before shared anatomical scale and pose.
+    for (i in 0L until charms.size) {
+        val frame = frames[charms[i].toInt()];
+        val beforeCharm = collection.allObjects.toSet();
+        flower(
+            role + ".collar_charm_" + i.toString().padStart(2, '0'),
+            NativeVec3.binary32(0.0, 0.0, 0.0),
+            collar.metres("charm_width_m"),
+            spec.record("collar_motif_cfg"),
+            res,
+            material
+        )
+        val children = collection.allObjects.toSet() - beforeCharm;
+        bakeFrame(children, frame.centre, frame.tangent, frame.normal, frame.across)
+        for (child in children) {
+            context.blender.geometry.transformData(child, child.worldMatrix);
+            context.blender.objects.setWorldMatrix(child, NativeMatrix4.identity())
+        }
+    }
+    // [STAGE-79] Establish real anatomical sole contact with the actual upper plinth.
+    val objects = collection.allObjects.toSet() - before;
+    val soleShift = h - body.mesh.vertices.minOf {
+        it.position.z
+    }
+    val plinthNames = setOf("$role.plinth", "$role.plinth_upper")
+    for (obj in objects)
+        if (obj.name !in plinthNames)
+            context.blender.geometry.transformData(obj, NativeMatrix4.translation(NativeVec3.binary32(0.0, 0.0, soleShift)))
+    require(
+        abs(body.mesh.vertices.minOf {
+            it.position.z
+        } - h)<spec.metres("sole_contact_tolerance_m")
+    );
+    context.blender.evaluate.updateViewLayer()
+    val maxZ = objects.maxOf {
+        obj -> obj.boundingBox.maxOf {
+            (obj.worldMatrix * it).z
+        }
+    }
+    for (obj in objects) {
+        val plinth = obj.name in plinthNames;
+        val xy = if (plinth) 1.0 else spec.scalar("anatomical_xy_gain");
+        val sign = if (plinth) 1.0 else mirrorX
+        context.blender.geometry.transformData(
+            obj,
+            NativeMatrix4.diagonal(xy * sign, xy, spec.metres("height_m") / maxZ, 1.0)
+        )
+        // [STAGE-80] Reverse winding after reflection without turning carved cavities into solid shells.
+        if (obj.kind == NativeObjectKind.MESH && sign<0.0) {
+            context.blender.topology.reverseFaces(
+                obj.mesh,
+                ElementSelection.allFaces(obj.mesh),
+                AttributePolicy.PRESERVE_OR_FAIL
+            );
+            context.blender.meshes.update(obj.mesh)
+        }
+        bakePose(
+            listOf(obj),
+            centre,
+            if (plinth)
+                spec.angleDegrees("plinth_yaw_deg") else yawDegrees
+            )
+    }
+    val report = context.reports.recordBuilder().apply {
+        number("plinth_height_before_normalisation_m", h);
+        number("sole_shift_before_normalisation_m", soleShift);
+        number("height_scale", spec.metres("height_m") / maxZ);
+        number("anatomical_xy_gain", spec.scalar("anatomical_xy_gain"));
+        number("mirror_x", mirrorX);
+        number("yaw_deg", yawDegrees);
+        vector("local_stage_centre_xyz_m", centre)
+    }.freeze()
+    context.blender.properties.reportAsJson(
+        body,
+        "guardian_contact_frame_json",
+        report,
+        StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+    )
+}

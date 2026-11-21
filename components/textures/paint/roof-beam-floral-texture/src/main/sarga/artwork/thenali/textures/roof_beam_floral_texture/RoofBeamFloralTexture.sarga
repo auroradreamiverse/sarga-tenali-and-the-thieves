@@ -1,0 +1,121 @@
+package artwork.thenali.textures.roof_beam_floral_texture
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+
+// [TEN061-01] Complete independent source, painting and variant declarations; unchanged outputs and measurements.
+class RoofBeamFloralTexture : ArtistBlenderComponent<RoofBeamFloralTextureSchema>(RoofBeamFloralTextureSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-roof-beam-floral-texture", "1.0.0")
+    private val source_0 = inputPort("source-image-0", ArtworkImage.contract, cardinality = Cardinality.exactly(1L),
+        defaultBinding = ExistingResource(ResourceRef("component-inputs/tenali-court-roof-beam-floral-texture/approved_longitudinal.png")), expectedContent = ContentPin("da3cdab963f2ad06e0538805ae8095cf122644388364e567fb675c7184a0bb39"))
+    private val paintChannels = listOf("base_color", "paint_mask", "roughness", "height")
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    private val imageRoles = paintChannels.associateWith { channel ->
+        roleFamily(channel + "-images", schema.variants, rowBindings(schema.variants_record) {
+            roleRow(nativeName = fromRow(schema.variants__name).appendText(" " + channel), properties = roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, fromRow(schema.variants__entity_id).appendText("." + channel))))
+        })
+    }
+    // [TEN061-05] Original native group metadata and exact JSON codecs, without invented image-owner properties.
+    private val textureRoles = roleFamily("variants", schema.variants, rowBindings(schema.variants_record) {
+        roleRow(entityId = fromRow(schema.variants__entity_id), nativeName = fromRow(schema.variants__name), properties = roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-roof-beam-floral-texture")),
+            property("aurora_component_type", NativeMetadataType.Text, text("texture")), snapshot,
+            snapshotProperty("aurora_sockets_json", SchemaSelection("values.channels"), ConfigurationFormat.JSON),
+            property("physical_field_m", NativeMetadataType.Text, schema.physicalFieldJson),
+            property("reference_sha256", NativeMetadataType.Text, schema.referenceDigest),
+            // [TEN061-07] Original art dimensions/scale and the literal no-distortion claim.
+            property("art_content_dimensions_m", NativeMetadataType.Text, schema.artDimensionsJson),
+            property("art_scale", NativeMetadataType.Binary64, fromRow(schema.variants__art_scale)),
+            property("no_artwork_distortion", NativeMetadataType.Boolean, constant(true))))
+    })
+    private val uvInput = TextureInputSpec(SocketId("UV"), SocketName("UV"), UVVector3Type(), null, CoordinateSpace.UV)
+    private val textureInterface = TextureGroupInterface(inputs = SpecList.of(uvInput), outputs = schema.socketSet, interfaceOrder = schema.channelOrder)
+    private val outputs = mapOf("beam_floral" to textureOutput("beam_floral", textureRoles, textureInterface,
+        entities = listOf(NativeEntityId("tenali.roof.texture.beam_floral")), cardinality = Cardinality.exactly(1L)))
+    override fun buildChoice() = artistBuild {
+        val grid = measurements.settings(schema.paintGrid)
+        for (row in measurements.rows(schema.variants)) {
+            val variant = row.values
+            val family = measurements.value(schema.families).first { it[schema.families__name] == variant[schema.variants__family] }
+            // [IMG-01] Each variant independently admits/reads its FIRST matching source family, as in the original source.
+            val source = input(sourcePort(family[schema.families__source_path]))
+            requireSource(source, SourceExpectations(SpecList.of(SourceCheck.MetadataEquals(ArtifactSourceKey.ContentSha256, family[schema.families__source_sha256]))))
+            val raw = images.read(source, ImageSourceReadSpec(NonColor, NativeFloat32RGBAReadbackV1, ReverseNativeRows, RGB, None))
+            // [TEN061-03] [IMG-02] Source field/art scaling preserves EACH original Float32 scalar/array operation and outside-ground assignment.
+            val field = images.meshgrid(images.axis(grid, X, schema.inclusiveAxis), images.axis(grid, Y, schema.centredInclusiveAxis))
+            val sourceU = images.add(images.divide(images.multiply(images.subtract(field.x, images.broadcast(scalar(0.5), field.x)),
+                images.broadcast(variant[schema.variants__field_width_m], field.x)), images.broadcast(variant[schema.variants__art_width_m], field.x)), images.broadcast(scalar(0.5), field.x))
+            val sourceV = images.add(images.multiply(field.y, images.broadcast(variant[schema.variants__field_depth_m] / variant[schema.variants__art_depth_m], field.y)), images.broadcast(scalar(0.5), field.y))
+            val clippedCoordinates = RasterCoordinatePair(
+                images.clip(sourceU, images.broadcast(scalar(0.0), sourceU), images.broadcast(scalar(1.0), sourceU), NumpyClipV1),
+                images.clip(sourceV, images.broadcast(scalar(0.0), sourceV), images.broadcast(scalar(1.0), sourceV), NumpyClipV1))
+            val corners = family[schema.families__source_quad_px].map { PixelPoint2(it[0L], it[1L]) }
+            val sample = images.homography(raw, schema.projection(SpecList.from(corners), clippedCoordinates))
+            val outside = images.or(images.or(images.compare(sourceV, LessThan(scalar(0.0))), images.compare(sourceV, GreaterThan(scalar(1.0)))),
+                images.or(images.compare(sourceU, LessThan(scalar(0.0))), images.compare(sourceU, GreaterThan(scalar(1.0)))))
+            val face = images.choose(outside, images.broadcast(measurements.value(schema.backgroundEncoded), sample), sample)
+            val gold = images.clip(images.divide(images.subtract(images.channel(face, Green), images.broadcast(scalar(0.24), face)), images.broadcast(scalar(0.16), face)),
+                images.broadcast(scalar(0.0), face), images.broadcast(scalar(1.0), face), NumpyClipV1)
+            val blue = images.clip(images.divide(images.add(images.subtract(images.channel(face, Blue), images.channel(face, Red)), images.broadcast(scalar(0.04), face)),
+                images.broadcast(scalar(0.15), face)), images.broadcast(scalar(0.0), face), images.broadcast(scalar(1.0), face), NumpyClipV1)
+            // The original gold/blue declarations remain source fields; its actual channel mask is red-minus-blue.
+            val mask = images.clip(images.divide(images.add(images.subtract(images.channel(face, Red), images.channel(face, Blue)), images.broadcast(scalar(0.02), face)),
+                images.broadcast(scalar(0.15), face)), images.broadcast(scalar(0.0), face), images.broadcast(scalar(1.0), face), NumpyClipV1)
+            val roughness = images.clip(images.add(images.broadcast(measurements.value(schema.paint_roughness), mask),
+                images.multiply(images.subtract(mask, images.broadcast(scalar(0.5), mask)), images.broadcast(measurements.value(schema.roughness_variation), mask))),
+                images.broadcast(scalar(0.0), mask), images.broadcast(scalar(1.0), mask), NumpyClipV1)
+            // [TEN061-04] Only albedo receives pigment-column median/interpolation/convolution/edge gain and source sRGB transfer.
+            val correctedFace = images.columnIllumination(face, measurements.settings(schema.edgeCorrection))
+            val channelFields = linkedMapOf("base_color" to correctedFace, "paint_mask" to mask, "roughness" to roughness, "height" to mask)
+            val recipe = textures.graph(textureRoles.at(row), ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
+                val coordinate = ShaderFieldSpec.Input(uvInput)
+                // [TEN061-06] [SURF-01] Source UV-Y strict inside tests keep two Math comparisons and their native product.
+                val axes = fields.separateVector(coordinate)
+                val inside = fields.multiply(fields.greaterThan(axes.y, scalar(-0.000001)), fields.lessThan(axes.y, scalar(1.000001)))
+                // [TEN061-06] Four independent UP PNGs, Repeat sampling and source ground/height graphs.
+                // [TEN061-02] UP filter02, exact quantization and minimal PNG chunks are one SDK packing policy.
+                val channelOutputs = channelFields.map { (channel, field) ->
+                    val image = realizeImage(images.packedFile(PackedFileImageSpec(encoded = images.png(field, schema.png(channel)), extent = grid.extent,
+                        path = ResourceLogicalPath("//packed/" + variant[schema.variants__name] + "_" + channel + ".png"),
+                        nativeColourSpace = if (channel == "base_color") SRGB else NonColor, fakeUser = literal(true), method = NativePackedByteImageV1)), imageRoles.getValue(channel).at(row))
+                    val panel = ShaderFieldSpec.Image(ShaderImageSampleSpec(image, CoordinateSpec.Input(coordinate), Flat, Linear, Repeat,
+                        TypedImageChannel.Colour, ChannelDecodeSpec.Identity(PreserveNativeImageColourSpace), NativeImageSampleV1, name = text(channel)))
+                    when (channel) {
+                        "base_color" -> TextureOutputSpec.Colour(SocketId(channel), SocketName(channel),
+                            fields.mixColour(NativeMixRGBSpec(MIX, inside, measurements.value(schema.backgroundLinear), panel)))
+                        "height" -> TextureOutputSpec.Quantity(SocketId(channel), SocketName(channel), LengthType(LengthUnit.METRE),
+                            fields.multiply(fields.multiply(fields.scalarView(panel, NativeColorToScalarBlenderV1), measurements.value(schema.paint_height_m)), inside))
+                        "roughness" -> TextureOutputSpec.Scalar(SocketId(channel), SocketName(channel),
+                            fields.add(fields.multiply(fields.scalarView(panel, NativeColorToScalarBlenderV1), inside),
+                                fields.multiply(fields.subtract(scalar(1.0), inside), measurements.value(schema.paint_roughness))))
+                        else -> TextureOutputSpec.Scalar(SocketId(channel), SocketName(channel), fields.multiply(fields.scalarView(panel, NativeColorToScalarBlenderV1), inside))
+                    }
+                }
+                textures.group(TextureGroupSpec(fakeUser = literal(true), name = text(variant[schema.variants__name]), inputs = SpecList.of(uvInput),
+                    outputs = SpecList.from(channelOutputs), method = TextureGroupMethod.OrderedNativeFieldsV1, interfaceOrder = measurements.settings(schema.channelOrder)))
+            }
+            output(outputs.getValue(variant[schema.variants__name]), realizeTexture(recipe, textureRoles.at(row)))
+        }
+    }
+    // [TEN061-08] Capture observes the first source-truthy current owned native group configuration.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.NodeGroup, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+    private fun sourcePort(label: String) = when (label) {
+        "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_longitudinal.png" -> source_0
+        else -> error("Source label is not an admitted component image input: " + label)
+    }
+}

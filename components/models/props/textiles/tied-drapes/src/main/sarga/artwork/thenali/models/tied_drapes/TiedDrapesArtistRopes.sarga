@@ -1,0 +1,186 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+
+// [TEN084-10] Actual cloth capsule section, temporary guide cleanup and arc-length
+// resampling preserve the full continuous two-strand helical tieback construction.
+internal suspend fun TiedDrapesArtist.ropeLoop(role: String, cloth: ArtworkObject, height: Double): MetreVector3 {
+    val definition = art.measurements.deriveBoundRecord(schema.tie) {
+        set(schema.tieEmbed, Length.metres(spec.metres("surface_embed_m")));
+        set(schema.tieBend, Length.metres(spec.metres("minimum_bend_radius_m")));
+        set(schema.tieCaps, spec.count("cap_samples"));
+        set(schema.tieStraights, spec.count("straight_samples"));
+        set(schema.tieTolerance, Length.metres(0.00002));
+        set(schema.tieResolution, r.count("curve_resolution"))
+    }
+    val(temporary, points, knot) = g.clothTie(
+        "$role.guide",
+        cloth,
+        height,
+        native(1.0, 0.0, 0.0),
+        v.metres("tie_rope_radius_m"),
+        definition,
+        0.0,
+        1.0,
+        "gold_thread"
+    );
+    art.assemblies.remove(temporary,OwnedDataPolicy.RemoveOrphan)
+    val guides = art.values.vector3Builder();
+    for (index in 0L until points.size)
+        guides.append(points[index].copy());
+    guides.append(points[0L].copy());
+    val closed = guides.freeze();
+    val lengths = art.values.doubleBuilder();
+    var total = 0.0;
+    lengths.append(0.0);
+    var origin = native(0.0, 0.0, 0.0)
+    for (index in 0L until closed.size - 1L) {
+        total += (closed[index + 1L] - closed[index]).length;
+        lengths.append(total);
+        origin += closed[index]
+    };
+    origin /= closed.size - 1L;
+    val arc = lengths.freeze()
+    val count = max(closed.size, ceil(total / r.metres("rope_maximum_spacing_m")).toLong())
+    data class Row(val s: Double, val point: MetreVector3, val radial: MetreVector3)
+    val rows = mutableListOf<Row>()
+    for (j in 0L..count) {
+        val s = total * j / count;
+        var lo = 0L;
+        var hi = arc.size
+        while (lo<hi) {
+            val mid = (lo + hi) / 2L;
+            if (arc[mid] <= s)
+                lo = mid + 1L else hi = mid
+        };
+        val i = min(arc.size - 2L, max(0L, lo - 1L));
+        val t = (s - arc[i]) / (arc[i + 1L] - arc[i]);
+        val point = closed[i].lerp(closed[i + 1L], t);
+        rows.add(
+            Row(
+                s,
+                point,
+                native(point.x - origin.x, point.y - origin.y, 0.0).normalized()
+            )
+        )
+    }
+    for (strand in 0..1) {
+        val path = art.values.vector3Builder()
+        for (row in rows) {
+            val angle = 2.0 * PI * row.s / spec.metres("twist_pitch_m") + strand * PI;
+            path.append(
+                row.point + row.radial * (spec.metres("strand_orbit_radius_m") * cos(angle)) + native(0.0, 0.0, spec
+                    .metres("strand_orbit_radius_m") * sin(angle))
+            )
+        }
+        val obj = tube(
+            "$role.strand.$strand",
+            path.freeze(),
+            spec.metres("strand_radius_m"),
+            "gold_thread"
+        );
+        art.assemblies.properties.number(obj, "actual_continuous_twist_pitch_m", spec.metres("twist_pitch_m"));
+        art.assemblies.properties.number(obj, "actual_loop_guide_length_m", total);
+        art.assemblies.properties.integer(obj, "actual_braid_strand_index", strand.toLong())
+    }
+    return knot
+}
+// [TEN084-11] Every physical tassel cord, closed pear head, collar, emerald and
+// independent tapered twisting skirt thread preserves its exact source identifier.
+internal suspend fun TiedDrapesArtist.tassel(role: String, top: MetreVector3) {
+    val t = v.record("tassel_geometry");
+    val x = top.x;
+    val y = top.y;
+    val z = top.z;
+    val cordEnd = z - t.metres("cord_length_m")
+    tube(
+        "$role.hanging_cord",
+        LargeSequence.inline(
+            listOf(native(x, y, z), native(x, y, cordEnd - t.metres("cord_head_overlap_m")))
+        ),
+        t.metres("cord_radius_m"),
+        "gold_thread"
+    )
+    solid(
+        g.lathe(
+            "$role.closed_pear_head",
+            native(x, y, 0.0),
+            t.metrePairs("head_radius_height_profile_m").mapOwned {
+                MetreVector2(it.x, cordEnd + it.y)
+            },
+            "antique_brass",
+            r.count("round_segments")
+        )
+    )
+    val offsets = t.metreScalars("collar_height_offsets_m")
+    for (index in 0L until offsets.size) {
+        val level = cordEnd + offsets[index]
+        solid(
+            g.lathe(
+                "$role.collar.$index",
+                native(x, y, 0.0),
+                t.metrePairs("collar_radius_offset_profile_m").mapOwned {
+                    MetreVector2(it.x, level + it.y)
+                },
+                "antique_brass",
+                r.count("round_segments")
+            )
+        )
+        g.ellipsoid(
+            "$role.emerald.$index",
+            native(x, y - t.metres("emerald_front_offset_m"), level),
+            t.metreVector64("emerald_radii_xyz_m"),
+            "emerald",
+            r.count("gem_facets"),
+            8L
+        )
+    }
+    val skirtTop = cordEnd - t.metres("head_length_m");
+    val bottom = skirtTop - t.metres("skirt_length_m")
+    for (thread in 0L until v.count("tassel_threads_count")) {
+        val theta = 2.0 * PI * thread / v.count("tassel_threads_count");
+        val path = art.values.vector3Builder()
+        for (j in 0L..t.count("thread_samples")) {
+            val s = j.toDouble() / t.count("thread_samples");
+            val radius = t.metres("skirt_root_radius_m") + (t.metres("skirt_end_radius_m") - t.metres("skirt_root_radius_m")) *
+            sin(PI * s / 2.0);
+            val angle = theta + t.angleRadians("skirt_total_twist_rad") * s;
+            path.append(
+                native(
+                    x + radius * cos(angle),
+                    y + radius * sin(angle),
+                    skirtTop + (bottom - skirtTop) * s
+                )
+            )
+        }
+        val obj = tube(
+            "$role.actual_thread." + thread.toString().padStart(2, '0'),
+            path.freeze(),
+            v.metres("tassel_thread_radius_m"),
+            "gold_thread"
+        );
+        art.assemblies.properties.integer(obj, "actual_tassel_thread_index", thread);
+        art.assemblies.properties.string(obj, "actual_tassel_owner", role)
+    }
+}

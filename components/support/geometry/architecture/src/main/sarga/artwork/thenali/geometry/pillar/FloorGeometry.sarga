@@ -1,0 +1,282 @@
+package artwork.thenali.geometry.pillar
+
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+
+// Pure geometry helpers, not configuration value containers.
+data class XY(val x: Double, val y: Double) : Comparable<XY> {
+    override fun compareTo(other: XY): Int {
+        val xOrder = x.compareTo(other.x);
+        return if (xOrder != 0) xOrder else y.compareTo(other.y)
+    }
+    operator fun plus(other: XY) = XY(x + other.x, y + other.y)
+    operator fun minus(other: XY) = XY(x - other.x, y - other.y)
+    operator fun times(scale: Double) = XY(x * scale, y * scale)
+    fun dot(other: XY) = x * other.x + y * other.y
+    fun length() = hypot(x, y)
+    fun normalized(): XY {
+        val n = length();
+        return XY(x / n, y / n)
+    }
+}
+data class FloorRect(val a: Double, val b: Double, val c: Double, val d: Double) {
+    fun contains(x: Double, y: Double) = a <= x && x <= b && c <= y && y <= d
+}
+data class FloorCell(val i: Int, val j: Int) : Comparable<FloorCell> {
+    override fun compareTo(other: FloorCell): Int {
+        val order = i.compareTo(other.i);
+        return if (order != 0) order else j.compareTo(other.j)
+    }
+}
+data class FloorPointKey(val x: Double, val y: Double, val z: Double)
+fun polygonArea(poly: List<XY>): Double = poly.indices.sumOf {
+    val p = poly[it];
+    val q = poly[(it + 1) % poly.size];
+    p.x * q.y - q.x * p.y
+} / 2
+// [TEN020-02] Evaluate the body's exact photographic carrier profile.
+// [TEN025-02] Evaluate the panel field's exact photographic carrier profile.
+// [TEN022-02] Evaluate the inlay's exact photographic carrier profile.
+fun carrierXY(point: XY, controls: LargeSequence<LargeSequence<Double>>, tolerance: Double): XY {
+    for (i in 0L until controls.count - 1L) {
+        val left = controls[i];
+        val right = controls[i + 1L]
+        if (left[0L] - tolerance <= point.x && point.x <= right[0L] + tolerance) {
+            val t = (point.x - left[0L]) / (right[0L] - left[0L])
+            return XY(
+                (1 - t) * (left[1L] + left[2L] * point.y) + t * (right[1L] + right[2L] * point.y),
+                point.y
+            )
+        }
+    }
+    error("Carrier coordinate lies outside selected profile")
+}
+fun carrierCellArea(
+    a: Double,
+    b: Double,
+    c: Double,
+    d: Double,
+    controls: LargeSequence<LargeSequence<Double>>,
+    tolerance: Double
+) =
+polygonArea(
+    listOf(XY(a, c), XY(b, c), XY(b, d), XY(a, d)).map {
+        carrierXY(it, controls, tolerance)
+    }
+)
+fun prism(mesh: NativeMeshBuilder, poly: List<XY>, za: Double, zb: Double) {
+    val base = mesh.vertexCount;
+    val n = poly.size
+    for (z in listOf(za, zb))
+        for (p in poly)
+            mesh.vertex(point(p.x, p.y, z))
+    mesh.face((0L until n.toLong()).reversed().map {
+        base + it
+    });
+    mesh.face((0L until n.toLong()).map {
+        base + n + it
+    })
+    for (i in 0L until n.toLong())
+        mesh.face(base + i, base + (i + 1) % n, base + (i + 1) % n + n, base + i + n)
+}
+// [TEN020-02] Preserve the body output collection, exact saved Material and owner tags.
+// [TEN025-03] Preserve exact panel-field Material identities and per-object ownership.
+// [TEN022-02] Preserve exact inlay Material identity and per-object ownership.
+class FloorGeometry(
+    val ctx: BlenderBuildContext,
+    val outputs: Map<String,
+    OutputPortKey<BlenderCollectionAsset>>
+) {
+    val declaration = ctx.definition.outputs[0L]
+    val owner = PillarGeometry(ctx, declaration.name, declaration.entities[0L].identity, "model", outputs)
+    val root = owner.collection;
+    val entity = owner.entity
+    init {
+        ctx.blender.properties.string(root, "aurora_component_version", ctx.componentIdentity.version)
+    }
+    suspend fun material(input: String, component: String, version: String, output: String, entity: String) =
+    loadSavedMaterial(ctx, input, component, version, output, entity)
+    suspend fun savedString(source: BlenderMaterialHandle, path: String): String {
+        val values = ctx.blender.properties.ownedConfigurationSnapshot(source, NativeConfigurationProperty.AURORA_PARAMETERS_JSON)
+        return values[values.field(FieldPath.parse(path), StringType())]
+    }
+    suspend fun mesh(name: String, mesh: NativeMeshBuilder, material: BlenderMaterialHandle): BlenderObjectHandle {
+        val obj = ctx.blender.meshes.createObject(name, mesh.freeze());
+        ctx.blender.meshes.update(obj);
+        ctx.blender.collections.link(root, obj)
+        ctx.blender.materials.replaceSlots(obj, listOf(material));
+        ctx.blender.properties.string(obj, "aurora_entity_id", entity + "." + name)
+        ctx.blender.properties.string(obj, "aurora_component_id", ctx.componentIdentity.id);
+        ctx.blender.properties.string(obj, "aurora_component_version", ctx.componentIdentity.version)
+        return obj
+    }
+    fun meshBuilder() = owner.meshBuilder()
+    suspend fun finish() = owner.finish()
+}
+
+// CPython Random(integer_seed) compatibility: MT19937 init_by_array, top-bit
+// getrandbits and rejection-based _randbelow retain the exact tile-choice stream.
+// [TEN025-08] Retain the exact CPython integer-seeded MT19937 and rejection-based choice stream.
+class PythonIntegerRandom(seed: Long) {
+    private val state = LongArray(624);
+    private var index = 624
+    private val mask = 0xffffffffL
+    init {
+        val absolute = java.math.BigInteger.valueOf(seed).abs();
+        val words = mutableListOf<Long>();
+        var value = absolute
+        do {
+            words += value.and(java.math.BigInteger.valueOf(mask)).toLong();
+            value = value.shiftRight(32)
+        }
+        while (value.signum() != 0)
+            state[0] = 19650218L
+        for (i in 1..623)
+            state[i] = (1812433253L * (state[i - 1] xor(state[i - 1] ushr 30)) + i) and mask
+        var i = 1;
+        var j = 0
+        repeat(max(624, words.size)) {
+            state[i] = (
+                (state[i] xor((state[i - 1] xor(state[i - 1] ushr 30)) * 1664525L)) + words[j] + j
+            ) and mask
+            i++;
+            j++;
+            if (i >= 624) {
+                state[0] = state[623];
+                i = 1
+            };
+            if (j >= words.size)
+                j = 0
+        }
+        repeat(623) {
+            state[i] = (
+                (state[i] xor((state[i - 1] xor(state[i - 1] ushr 30)) * 1566083941L)) - i
+            ) and mask
+            i++;
+            if (i >= 624) {
+                state[0] = state[623];
+                i = 1
+            }
+        }
+        state[0] = 0x80000000L
+    }
+    private fun word(): Long {
+        if (index >= 624) {
+            for (i in 0..623) {
+                val y = (state[i] and 0x80000000L) or(state[(i + 1) % 624] and 0x7fffffffL);
+                state[i] = state[(i + 397) % 624] xor(y ushr 1) xor(if ((y and 1L) != 0L) 0x9908b0dfL else 0L)
+            }
+            index = 0
+        }
+        var y = state[index++];
+        y = y xor(y ushr 11);
+        y = y xor((y shl 7) and 0x9d2c5680L);
+        y = y xor((y shl 15) and 0xefc60000L);
+        y = y xor(y ushr 18);
+        return y and mask
+    }
+    fun below(n: Int): Int {
+        require(n>0);
+        val bits = 32 - Integer.numberOfLeadingZeros(n);
+        var result: Long
+        do {
+            result = word() ushr(32 - bits)
+        }
+        while (result >= n)
+            return result.toInt()
+    }
+}
+
+sealed interface InlayRegion {
+    val id: String
+}
+data class InlayNode(
+    override val id: String,
+    val column: Int,
+    val row: Int,
+    val centre: XY,
+    val variant: String,
+    val rotation: Double
+): InlayRegion
+data class InlayEdge(
+    override val id: String,
+    val kind: String,
+    val column: Int,
+    val row: Int,
+    val start: XY,
+    val end: XY,
+    val direction: NativeVector2,
+    val across: NativeVector2,
+    val length: Float
+): InlayRegion
+data class InlayFrame(
+    val region: InlayRegion,
+    val u: NativeVector2,
+    val w: NativeVector2,
+    val origin: NativeVector2,
+    val u0: Double,
+    val v0: Double
+)
+fun native2(x: Double, y: Double) = NativeVector2.binary32(x, y)
+fun XY.native() = native2(x, y)
+fun inlayRegionRecord(ctx: BlenderBuildContext, region: InlayRegion) = ctx.records.record {
+    string("id", region.id)
+    when (region) {
+        is InlayNode -> {
+            integer("column", region.column.toLong());
+            integer("row", region.row.toLong());
+            numbers("centre_xy_m", listOf(region.centre.x, region.centre.y));
+            string("variant", region.variant);
+            scalar("rotation_z_deg", region.rotation)
+        }
+        is InlayEdge -> {
+            string("kind", region.kind);
+            integer("column", region.column.toLong());
+            integer("row", region.row.toLong());
+            numbers("start_xy_m", listOf(region.start.x, region.start.y));
+            numbers("end_xy_m", listOf(region.end.x, region.end.y));
+            numbers(
+                "direction_xy",
+                listOf(region.direction.x.toDouble(), region.direction.y.toDouble())
+            );
+            numbers(
+                "across_xy",
+                listOf(region.across.x.toDouble(), region.across.y.toDouble())
+            );
+            scalar("length_m", region.length.toDouble())
+        }
+    }
+}
+// [TEN088-02] Resolve exact saved Material input, version, output and entity without creating geometry.
+// [TEN086-02] Resolve one exact saved wall Material producer/version/output and first matching entity.
+suspend fun loadSavedMaterial(
+    ctx: BlenderBuildContext,
+    input: String,
+    component: String,
+    version: String,
+    output: String,
+    entity: String
+): BlenderMaterialHandle {
+    val refs = ctx.inputs.artifacts(input);
+    require(refs.count == 1L) {
+        "Expected one exact saved Material artifact"
+    }
+    val ref = refs[0L];
+    require(
+        ref.componentId == component && ref.componentVersion == version && ref.outputName == output
+    ) {
+        "Material identity/version/output mismatch"
+    }
+    return ctx.blender.libraries.appendMaterials(ref).first {
+        ctx.blender.entities.identity(it) == entity
+    }
+}

@@ -1,0 +1,69 @@
+package artwork.thenali.models.floor_body
+
+import aurora.dreamiverse.sarga.creative.blender.artist.authoring.materialFieldMatch
+import aurora.dreamiverse.sarga.creative.blender.artist.authoring.materialRecordMatch
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.solids.authoring.FloorUnionReportV1
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.creative.components.schema.model.MetadataKey
+
+/**
+ * The original configuration and exact material input remain authoritative.
+ * The SDK uses the original six slab endpoints and the applied edge chamfer.
+ * FloorFieldSpec owns snapped rectangle-union partition, ordered exterior
+ * walls, exact affine carrier and area reduction. No native mesh/math engine lives here.
+ * The qualified recipe owns closed/manifold checks and named floor regions.
+ * 06 p13/08 p10 supply whole-model assignment and the original FACE attributes.
+ */
+// [TEN020-01] Bind the independently declared schema and both explicit operation choices.
+class FloorBody : ArtistBlenderComponent<FloorBodySchema>(FloorBodySchema::class) {
+    override val identity = ComponentIdentity("tenali-court-floor-body", "1.0.0")
+    private val parameterSnapshot = snapshotProperty(
+        "aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
+    private val root = componentRoot("floor_body", roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text,
+            constant("tenali.floor.model.floor_body")),
+        parameterSnapshot,
+        resultProperty("bedding_union_area_m2", FloorUnionReportV1.sourceArea,
+            NativeMetadataType.physicalArea(AreaUnit.SQUARE_METRE)),
+        resultProperty("bedding_union_partition_cells", FloorUnionReportV1.partitionCells,
+            NativeMetadataType.Integer),
+        snapshotProperty("contact_frames_json", SchemaSelection("values.contact_frames"),
+            ConfigurationFormat.JSON)))
+    // [TEN020-02] Preserve measured carrier splay/area equations and exact one-artifact saved Material binding.
+    private val stoneMaterial = materialInput("stone_material",
+        source = ComponentOutputRef("tenali-court-floor-stone-material", "1.0.0", "stone_material"),
+        cardinality = Cardinality.exactly(1L))
+    private val materialNames = materialRecordMatch(MetadataKey.text("aurora_parameters_json"), LargeSequence.of(
+        materialFieldMatch("edge_region_attribute", from(schema.edgeRegionAttribute)),
+        materialFieldMatch("bedding_region_attribute", from(schema.beddingRegionAttribute)),
+    ))
+    private val floorOutput = output("floor_body", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.floor.model.floor_body")), cardinality = Cardinality.exactly(1L))
+
+    override fun buildChoice() = artistBuild {
+        // [TEN020-03] [TEN020-04] [TEN020-05] The owning recipe preserves these source construction steps and their exact declared controls.
+        assets.requireMaterialRecord(input(stoneMaterial), materialNames)
+        val floor = create(forms.floorField(measurements.settings(schema.floor)), root)
+        // [TEN020-06] Preserve face-domain edge/bedding regions and prove positive closed meshes at identity transforms.
+        appearance.assign(floor, input(stoneMaterial).single(), MaterialAssignmentSpec.AllChildrenOneSlot)
+        output(floorOutput, floor)
+    }
+
+    // This is explicitly native metadata capture, never a geometry inverse.
+    // [TEN020-99] Observe the original owner-tagged stored parameter snapshot, with framework schema validation.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            parameterSnapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

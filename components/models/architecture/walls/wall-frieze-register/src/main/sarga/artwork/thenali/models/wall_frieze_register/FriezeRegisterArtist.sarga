@@ -1,0 +1,427 @@
+package artwork.thenali.models.wall_frieze_register
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+// Generic typed getter only;Common owns actual field resolution/presence and source provenance.
+class FriezeArtistValues(val measurements:Measurements) {
+    operator fun <T> get(field:SchemaField<T>):T=measurements.value(field)
+    fun <T> find(field:SchemaField<T>)=measurements.optional(field)
+}
+class FriezeRegisterArtist(val art:BlenderArtwork,val schema:WallFriezeRegisterSchema,val materials:Map<String,MaterialInput>) {
+    private val c=FriezeArtistValues(art.measurements)
+    private val prototypes=mutableListOf<ArtworkPrototype>()
+    private var pitch=c[schema.unitWidthFitReferenceWidthM]
+    private val centre=pitch/2
+    private val zmin=c[schema.zRangeM][0L]
+    private val zmax=c[schema.zRangeM][1L]
+    private fun point(x:Length,y:Length,z:Length)=Point3(x,y,z)
+    // [TEN088-03] Library prototype realization owns mesh lifecycle,actual attributes and smoothing.
+    private fun mesh(name:String,shape:GeometryRecipe,material:String,smooth:Boolean=false,band:Length?=null):ArtworkPrototype=with(art) {
+        val prototype=assemblies.prototype(shape.withMaterial(materials.getValue(material)),PrototypeSpec(name,
+            normalMethod=RecalculateNativeNormals,shading=if(smooth)Smooth else Flat,uv=UVSpec.None))
+        if(material.startsWith("accent_")||material=="screen_stone")attributes.write(prototype,
+            AttributeSpec.FaceScalar(c[schema.friezeFinishAttribute],fields.literal(if(name=="gold_background")c[schema.goldGroundFinishMode] else c[schema.friezeFinishMode])))
+        if(band!=null) {
+            attributes.write(prototype,AttributeSpec.CornerVector(c[schema.metricArtworkAttribute],SurfaceField { p -> Point3(p.x,p.z-band,Length.Zero) }))
+            attributes.write(prototype,AttributeSpec.CornerScalar(c[schema.metricArtworkEnabledAttribute],scalar(1.0)))
+            attributes.write(prototype,AttributeSpec.FaceScalar(c[schema.floralBandAttribute],scalar(1.0)))
+        };prototypes+=prototype;return prototype
+    }
+    private fun box(name:String,x0:Length,x1:Length,y0:Length,y1:Length,z0:Length,z1:Length,material:String,band:Length?=null)=
+        mesh(name,art.solids.box(BoxSpec.Bounds(Bounds3Spec(x0,x1,y0,y1,z0,z1,LocalIdentity))),material,band=band)
+    // [TEN088-04/05] Framework sweep and pole sampling;all measured path/radius/depth controls stay explicit.
+    private fun tube(name:String,path:SpecList<Point3>,radius:Length,material:String="gilt_material",closed:Boolean=false)=
+        mesh(name,art.solids.sweep(SweepSpec(art.profiles.circle(CircleSpec(radius*2,
+            CurveSamples.Count(c[schema.tessellationTubeSides]))),art.paths.guide(PathSpec.Polyline(path,closed)),
+            transport=TransportSpec.PlanarXZWithFallback,caps=if(closed)None else Flat)),material,true)
+    private fun ring(name:String,x:Length,z:Length,r:Length,t:Length,y:Length)=tube(name,
+        (0L until c[schema.tessellationCircle]).map { k -> val a=2*PI*k/c[schema.tessellationCircle];point(x+r*cos(a),y,z+r*sin(a)) },t,closed=true)
+    private fun dome(name:String,x:Length,z:Length,r:Length,y:Length,depth:Length,material:String)=mesh(name,
+        art.solids.surface(SurfaceField { theta,a -> point(x+r*sin(theta)*cos(a),y+depth*(1-cos(theta)),z+r*sin(theta)*sin(a)) },
+            SurfaceSampling.PoleGrid(c[schema.tessellationLatheProfileSteps],c[schema.tessellationCircle],
+                uRange=0.0..PI/2,vRange=0.0..2*PI,wrapV=true,backCap=Flat)),material,true)
+    // [TEN088-06] SDK station interpolation retains original neighbour-half tangents and five samples/span.
+    private fun pendant(name:String,x:Length,top:Length,bottom:Length,radius:Length,override:SpecList<SpecList<Scalar>>?) {
+        val raw=override?:c[schema.pendantProfile]
+        val profile=art.fields.sampleStations(StationFieldSpec.fromRows(raw,at=0L,value=1L,
+            interpolation=SourceNeighbourHalfDifferenceHermiteV1,extrapolation=Clamp),
+            StationSamples.PerInterval(5,includeFinal=true,interiorMinimum=scalar(.03)))
+        val shape=art.solids.surface(SurfaceField.Indexed { i,a -> val (f,rf)=profile[i]
+            val flute=1-c[schema.pendantFluteAmplitude]*(1-cos(c[schema.pendantFluteCount]*a))/2
+            point(x+radius*rf*flute*cos(a),c[schema.depthsMDropFront]+radius*rf*flute*sin(a),top+(bottom-top)*f) },
+            SurfaceSampling.IndexedRows(profile.size,c[schema.tessellationLatheSegments],vRange=0.0..2*PI,wrapV=true,caps=Flat))
+        mesh(name,shape,"gilt_material",true)
+    }
+    private fun cyclicCatmullOutline(points:SpecList<Point2>,samples:Long)=art.paths.sample(
+        art.paths.guide(PathSpec.CatmullRom(points,true,EndpointPolicy.Periodic)),CurveSamples.PerSpan(samples,includeFinal=false)).points2D
+    private fun radialClosedOutline(outline:SpecList<Point2>,rings:Long,front:Length,back:Length,height:(Scalar)->Length):GeometryRecipe {
+        val cx=outline.sumOf { it.x }/outline.size;val cz=outline.sumOf { it.y }/outline.size
+        return art.solids.surface(SurfaceField.IndexedRadial { t,index -> val p=outline[index];point(cx+(p.x-cx)*t,front-height(t),cz+(p.y-cz)*t) },
+            SurfaceSampling.ClosedRadialPatch(rings,outline.size,back=back))
+    }
+    suspend fun buildPrototypes()=with(art) {
+        // [TEN088-07] Preserve the background, independent blue border bands, rails and individually rounded border beads.
+        box(
+            "gold_background",
+            0.0,
+            pitch,
+            c[schema.depthsMBackgroundFront],
+            c[schema.depthsMBackgroundBack],
+            zmin,
+            zmax,
+            c[schema.goldGroundMaterialInput]
+        )
+        for ((i, b) in c[schema.borderBands].withIndex())
+            box(
+                "floral_band_" + i,
+                0.0,
+                pitch,
+                c[schema.depthsMBorderFront],
+                c[schema.depthsMBackgroundFront],
+                b[schema.borderBandsItemZMinM],
+                b[schema.borderBandsItemZMinM] + b[schema.borderBandsItemHeightM],
+                "accent_blue"
+            )
+        for ((i, r) in c[schema.borderRails].withIndex())
+            tube(
+                "horizontal_rail_" + i.toString().padStart(2, '0'),
+                listOf(
+                    point(
+                        0.0,
+                        c[schema.depthsMBorderFront] - .02,
+                        r[schema.borderRailsItemZM]
+                    ),
+                    point(
+                        pitch,
+                        c[schema.depthsMBorderFront] - .02,
+                        r[schema.borderRailsItemZM]
+                    )
+                ),
+                r[schema.borderRailsItemRadiusM]
+            )
+        for ((i, r) in c[schema.verticalRails].withIndex())
+            tube(
+                "vertical_rail_" + i.toString().padStart(2, '0'),
+                r[schema.verticalRailsItemZRangeM]
+                    .map {
+                z -> point(
+                    r[schema.verticalRailsItemUM],
+                    c[schema.depthsMBorderFront] - .02,
+                    z
+                )
+                },
+                r[schema.verticalRailsItemRadiusM]
+            )
+        for ((i, row) in c[schema.beadRows].withIndex())
+            for (j in 0 until row[schema.beadRowsItemCount].toIntExact())
+                dome(
+                    "border_bead_" + i + "_" + j.toString().padStart(3, '0'),
+                    (j + .5) * pitch / row[schema.beadRowsItemCount],
+                    row[schema.beadRowsItemZM],
+                    row[schema.beadRowsItemRadiusM],
+                    c[schema.depthsMBorderFront] - .02,
+                    row[schema.beadRowsItemRadiusM],
+                    "gilt_material"
+                )
+        // [TEN088-08] Close the independently curved red scallop and gold underlip to their original flat mounting backs.
+        val steps = c[schema.tessellationCurveSteps].toLongExact();
+        val cross = c[schema.tessellationPetalAngularSteps].toLongExact()
+        fun curve(upper: Boolean, t: Double): Point2 {
+            val x0 = if (upper) c[schema.scallopCurvesUpperStartXM] else c[schema.scallopCurvesLowerStartXM]
+                ;
+            val x1 = if (upper) c[schema.scallopCurvesUpperEndXM] else c[schema.scallopCurvesLowerEndXM]
+                ;
+            val zc = if (upper) c[schema.scallopCurvesUpperCentreZM] else c[schema.scallopCurvesLowerCentreZM]
+                ;
+            val ze = if (upper) c[schema.scallopCurvesUpperEndZM] else c[schema.scallopCurvesLowerEndZM]
+                ;
+            val power = if (upper) c[schema.scallopCurvesUpperPower] else c[schema.scallopCurvesLowerPower];
+            return Point2(x0 + (x1 - x0) * t, zc + (ze - zc) * abs(2 * t - 1).pow(power))
+        }
+        val scallop=solids.surface(SurfaceField { t,u -> val up=curve(true,t);val low=curve(false,t)
+            val depth=c[schema.depthsMRedCrownRelief]*sin(PI*u)*sin(PI*t).pow(.3)
+            point(up.x,c[schema.depthsMScallopFront]-depth,up.y*(1-u)+low.y*u) },
+            SurfaceSampling.ClosedPatch(steps,cross,back=c[schema.depthsMScallopBack]))
+        mesh("rigid_red_scallop",scallop,"accent_red",true)
+        for ((i, key) in listOf("upper", "lower").withIndex())
+            tube(
+                "scallop_" + key + "_gold_rim",
+                (0..steps).map {
+                k -> val p = curve(i == 0, k.toDouble() / steps);
+                point(p.x, c[schema.depthsMGoldTubesFront], p.y)
+                },
+                c[schema.scallopCurvesRimRadiiM][i.toLong()]
+            )
+        val underlip=solids.surface(SurfaceField { t,u -> val p=curve(false,t)
+            val width=c[schema.scallopCurvesLowerUnderlipWidthM]*max(.01,sin(PI*t)).pow(.4)
+            point(p.x,c[schema.depthsMGoldTubesFront]+Length.metres(.006)-c[schema.scallopCurvesLowerUnderlipDepthM]*sin(PI*u),p.y-width*u) },
+            SurfaceSampling.ClosedPatch(steps,4L,back=c[schema.depthsMScallopBack]))
+        mesh("scallop_lower_gold_underlip",underlip,"gilt_material",true)
+        // [TEN088-09] Retain each independently closed ivory petal's sampled angular halfwidth and shallow convex physical relief.
+        val zc = c[schema.medallionCentreZM]
+        for ((i, r) in c[schema.medallionRings].withIndex())
+            ring(
+                "medallion_ring_" + i,
+                centre,
+                zc,
+                r[schema.medallionRingsItemRadiusM],
+                r[schema.medallionRingsItemTubeRadiusM],
+                c[schema.depthsMMedallionRingsFront]
+            )
+        val rs = c[schema.tessellationPetalRadialSteps].toLongExact();
+        val ts = c[schema.tessellationPetalAngularSteps].toLongExact();
+        val halfwidths = c[schema.petalProfileRadialHalfwidthSamples]
+        for (petal in 0 until c[schema.petalCount].toLongExact()) {
+            val theta = 2 * PI * petal / c[schema.petalCount] + c[schema.petalProfileAngleOffsetRadians];
+            val field=SurfaceField { t,u ->
+                val r=c[schema.petalProfileRootRadiusM]+(c[schema.petalProfileTipRadiusM]-c[schema.petalProfileRootRadiusM])*t
+                var width=halfwidths.last()[1L]
+                for((a,b)in halfwidths.zipWithNext())if(a[0L]<=t&&t<=b[0L]) { width=a[1L]+(b[1L]-a[1L])*(t-a[0L])/(b[0L]-a[0L]);break }
+                val angle=theta+u*width
+                val relief=c[schema.depthsMPetalRelief]*max(0.0,sin(PI*t)).pow(.6)*max(0.0,1-u*u).pow(.7)
+                point(centre+r*sin(angle),c[schema.depthsMPetalBase]-relief,zc+r*cos(angle)) }
+            val shape=solids.surface(field,SurfaceSampling.ClosedPatch(rs,ts,vRange=-1.0..1.0,
+                back=c[schema.depthsMPetalBase]+Length.metres(.01)))
+            val petalPrototype=mesh("ivory_petal_"+petal.toString().padStart(2,'0'),shape,"screen_stone",true)
+            val seam=observations.boundaryPath(petalPrototype,BoundaryId.FrontPerimeter).map { it.withY(it.y-Length.metres(.004)) }
+            tube("petal_gold_seam_"+petal.toString().padStart(2,'0'),seam,c[schema.petalProfileEdgeTubeRadiusM],closed=true)
+        }
+        // [TEN088-10] Preserve circular medallion beads, inset/bosses, terminal buttons and every pendant profile override.
+        for (j in 0 until c[schema.medallionBeadsCount].toLongExact()) {
+            val a = 2 * PI * j / c[schema.medallionBeadsCount];
+            dome(
+                "rosette_bead_" + j.toString().padStart(2, '0'),
+                centre + c[schema.medallionBeadsRadialM] * sin(a),
+                zc + c[schema.medallionBeadsRadialM] * cos(a),
+                c[schema.medallionBeadsRadiusM],
+                c[schema.depthsMMedallionRingsFront] - .008,
+                c[schema.medallionBeadsRadiusM],
+                "gilt_material"
+            )
+        }
+        dome(
+            "teal_inset",
+            centre,
+            zc,
+            c[schema.tealInsetDiameterM] / 2,
+            c[schema.depthsMTealEdge],
+            c[schema.depthsMTealDome],
+            "accent_teal"
+        );
+        dome(
+            "central_gilt_boss",
+            centre,
+            zc,
+            c[schema.centreGiltBossDiameterM] / 2,
+            c[schema.depthsMBossFront],
+            c[schema.centreGiltBossDiameterM] / 3,
+            "gilt_material"
+        )
+        for ((i, b) in c[schema.terminalButtons].withIndex()) {
+            ring(
+                "terminal_ring_" + i,
+                b[schema.terminalButtonsItemUM],
+                b[schema.terminalButtonsItemZM],
+                b[schema.terminalButtonsItemRadiusM],
+                .008,
+                c[schema.depthsMGoldTubesFront]
+            );
+            dome(
+                "terminal_button_" + i,
+                b[schema.terminalButtonsItemUM],
+                b[schema.terminalButtonsItemZM],
+                b[schema.terminalButtonsItemBossRadiusM],
+                c[schema.depthsMGoldTubesFront],
+                b[schema.terminalButtonsItemBossRadiusM] * .5,
+                "gilt_material"
+            )
+        }
+        for ((i, p) in c[schema.pendants].withIndex())
+            pendant(
+                "pendant_" + i,
+                p[schema.pendantsItemUM],
+                p[schema.pendantsItemTopZM],
+                p[schema.pendantsItemBottomZM],
+                p[schema.pendantsItemMaxRadiusM],
+                p.find(schema.pendantsItemProfileOverride).presentOrNull()
+            )
+        // [TEN088-11] Cyclic five-sample Catmull-Rom finial outlines become individually closed eight-ring physical crowns.
+        val rect = c[schema.sourceProfileFrontRectanglePx];
+        val pixelScale = c[schema.sourceProfileMetresPerRecordPixel]
+        for ((index, raw) in c[schema.centreFinialLeafOutlinesRecordPx].withIndex()) {
+            val outline = cyclicCatmullOutline(
+                raw
+                    .map {
+                    Point2(it[0L], it[1L])
+                },
+                5
+            ).map {
+                Point2((it.x - rect[0L]) * pixelScale, zmin + (rect[3L] - it.y) * pixelScale)
+            }
+            val m = radialClosedOutline(
+                outline,
+                8,
+                c[schema.depthsMGoldTubesFront],
+                c[schema.depthsMGoldTubesFront] + .004
+            ) {
+                c[schema.centreFinialLeafReliefM] * cos(it * PI / 2)
+            }
+            mesh("central_finial_leaf_" + index, m, "gilt_material", true)
+        }
+        dome(
+            "central_finial_boss",
+            c[schema.centreFinialUM],
+            c[schema.centreFinialZM],
+            c[schema.centreFinialCentreRadiusM],
+            c[schema.depthsMGoldTubesFront] - .018,
+            .025,
+            "gilt_material"
+        )
+        // [TEN088-12] Every large palmette keeps its own measured outline, front plane, edge relief and maximum carved depth.
+        for (leaf in c[schema.largePalmetteLeafProfiles]) {
+            val outline = cyclicCatmullOutline(
+                leaf[schema.largePalmetteLeafProfilesItemOutlineXzM].map {
+                    Point2(it[0L], it[1L])
+                },
+                5
+            )
+            val y = leaf[schema.largePalmetteLeafProfilesItemFrontYM];
+            val edge = leaf[schema.largePalmetteLeafProfilesItemEdgeReliefM];
+            val maximum = leaf[schema.largePalmetteLeafProfilesItemMaximumReliefM]
+            val m = radialClosedOutline( outline, 8, y, y + .004) {
+                t -> edge + (maximum - edge) * cos(t * PI / 2).pow(.8)
+            }
+            mesh(leaf[schema.largePalmetteLeafProfilesItemName], m, "gilt_material", true)
+        }
+        for ((i, pal) in c[schema.smallPalmettes].withIndex()) {
+            dome(
+                "palmette_" + i + "_centre_boss",
+                pal[schema.smallPalmettesItemUM],
+                pal[schema.smallPalmettesItemZM] - .1 * pal[schema.smallPalmettesItemHeightM],
+                .035,
+                c[schema.depthsMGoldTubesFront] - .012,
+                .028,
+                "gilt_material"
+            )
+            for ((j, z) in pal[schema.smallPalmettesItemBeadZM].withIndex())
+                dome(
+                    "palmette_" + i + "_bead_" + j,
+                    pal[schema.smallPalmettesItemUM],
+                    z,
+                    if (j != 0)
+                        .022 else .035,
+                        c[schema.depthsMGoldTubesFront],
+                        .025,
+                        "gilt_material"
+                    )
+        }
+
+        // [TEN088-13] Rasterize approved vector-outline occupancy, build analytic leaf crowns and split diagonal surface fans.
+        val front = c[schema.depthsMBorderFront] - .035;
+        val nativeSize = c[schema.sourceProfileNativePngSizePx];
+        val recordSize = c[schema.sourceProfileCoordinateRecordSizePx]
+        for (profile in c[schema.nativeBorderProfiles]) {
+            val row = profile[schema.nativeBorderProfilesItemRow].toIntExact();
+            val index = profile[schema.nativeBorderProfilesItemIndex].toIntExact();
+            val crop = profile[schema.nativeBorderProfilesItemSourceCropNativeXyxy]
+            val parts = profile[schema.nativeBorderProfilesItemOutlinePartsLocalNativePx]
+            val w = (crop[2L] - crop[0L]).toIntExact();
+            val h = (crop[3L] - crop[1L]).toIntExact();
+            val cx = w / 2.0;
+            val cy = h * .87
+            val large = c[schema.borderSculptureLargeLotusIndices].any {
+                it == index.toDouble()
+            };
+            val lobes = if (large) c[schema.borderSculptureLargeLobes] else c[schema.borderSculptureSmallLobes]
+            val mask=images.vectorMask(VectorMaskSpec(parts,Size2Pixels(w,h),sample=CellCentre,fill=EvenOdd))
+            val foundation=profile[schema.nativeBorderProfilesItemFoundationDepthM]
+            val ratio=nativeSize[0L]/recordSize[0L]
+            val crown=SurfaceField.PixelGrid { x,y -> var relief=foundation;val dx=x-cx;val dy=cy-y
+                for(lobe in lobes) {
+                    val angle=lobe[0L];val length=h*lobe[1L];val halfwidth=w*lobe[2L]
+                    val along=dx*sin(angle)+dy*cos(angle);val across=dx*cos(angle)-dy*sin(angle);val t=along/length
+                    if(0<t&&t<1) { val radius=halfwidth*sin(PI*t).pow(.8)
+                        if(abs(across)<radius)relief=max(relief,foundation+c[schema.borderSculptureReliefDepthM]*sin(PI*t).pow(.6)*(1-(across/radius).pow(2)).pow(.7)) }
+                }
+                point(((crop[0L]+x)/ratio-rect[0L])*pixelScale,front-relief,zmin+(rect[3L]-(crop[1L]+y)/ratio)*pixelScale)
+            }
+            val shape=forms.maskedSurface(MaskedSurfaceSpec(mask,crown,
+                back=front+foundation,topology=SplitDiagonalContactsV1,sampling=OriginalIntegerLattice))
+            mesh("border_"+row+"_lotus_"+index.toString().padStart(2,'0')+"_sculpted_leaves",shape,"gilt_material",true)
+        }
+        for ((row, yPx) in c[schema.borderSculptureCentreRecordYPx].withIndex()) {
+            val z = zmin + (rect[3L] - yPx) * pixelScale;
+            val height = c[schema.borderSculptureHeightM]
+            for ((column, xPx) in c[schema.borderSculptureBeadColumnRecordXPx].withIndex())
+                for (k in 0..2)
+                    dome(
+                        "border_" + row + "_separator_" + column.toString().padStart(2, '0') + "_" + k,
+                        (xPx - rect[0L]) * pixelScale,
+                        z + (k + .5) * height / 3,
+                        c[schema.borderSculptureBeadRadiusM],
+                        front,
+                        c[schema.borderSculptureBeadRadiusM],
+                        "gilt_material"
+                    )
+        }
+        // [TEN088-14] Preserve complete sculpture size; fit only civil joining spans and keep metric floral coordinates in actual metres.
+        // Original prototype fit executes ONCE,before either output shares/copies its data.
+        val reference=c[schema.unitWidthFitReferenceWidthM];val actual=c[schema.repeatPitchM];val dx=c[schema.unitWidthFitOrnamentTranslationXM]
+        val spans=c[schema.unitWidthFitFullSpanParts].toSet()
+        for(prototype in prototypes) {
+            val span=prototype.name in spans
+            topology.mapPositions(prototype,PositionField { p -> p.withX(if(span)p.x*actual/reference else p.x+dx) })
+            if(span)attributes.refreshFromPosition(prototype,c[schema.metricArtworkAttribute],component=X,onlyIfPresent=true)
+        }
+
+    }
+    suspend fun realize(name:String,entity:String,root:ArtworkCollection)=with(art) {
+        // [TEN088-14] Source width-fit guards and all source sculpture dimensions stay independent.
+        val reference=c[schema.unitWidthFitReferenceWidthM];val actual=c[schema.repeatPitchM]
+        val dx=c[schema.unitWidthFitOrnamentTranslationXM]
+        require(abs(dx-(actual-reference)/2)<Length.metres(1e-10)&&abs(c[schema.lengthM]-actual*c[schema.medallionCount])<Length.metres(1e-8))
+        val centres=c[schema.centresUM];require(centres.size==c[schema.medallionCount].toLongExact())
+        require(centres.indices.all { abs(centres[it]-((it+.5)*actual+c[schema.registerPhaseOffsetM]))<Length.metres(1e-8) })
+        require(c[schema.declaredVariantsFriezeRegisterUnitCount].toLongExact()==c[schema.medallionCount].toLongExact()&&c[schema.declaredVariantsFriezeUnitUnitCount].toLongExact()==1L)
+        val unitPitch=c.find(schema.unitOutputRepeatPitchM).presentOrNull()?:actual
+        require(c[schema.declaredVariantsFriezeUnitLengthM]==unitPitch&&c[schema.declaredVariantsFriezeUnitJointPlanesUM]==SpecList.of(Length.Zero,unitPitch))
+        val spans=c[schema.unitWidthFitFullSpanParts].toSet();val phaseParts=c[schema.registerPhaseParts].toSet()
+        require(prototypes.map { it.name }.toSet().containsAll(phaseParts))
+        val count=if(name=="frieze_register")c[schema.declaredVariantsFriezeRegisterUnitCount].toLongExact() else c[schema.declaredVariantsFriezeUnitUnitCount].toLongExact()
+        for(unit in 0L until count)for(prototype in prototypes) {
+            val label=prototype.name;val span=label in spans
+            val phase=if(name=="frieze_register"&&label in phaseParts)c[schema.registerPhaseOffsetM] else Length.Zero
+            // Copy policy is explicit and NONMUTATING with respect to the retained prototype.
+            var geometry=assemblies.copyPrototypeData(prototype,if(unit!=0L||phase!=Length.Zero)PrivateData else SharedData)
+            if(name=="frieze_unit"&&abs(unitPitch-actual)>Length.metres(1e-10)) {
+                geometry=assemblies.copyPrototypeData(geometry,PrivateData)
+                topology.mapPositions(geometry,PositionField { p -> p.withX(if(span)p.x*unitPitch/actual else p.x+(unitPitch-actual)/2) })
+                if(span)attributes.refreshFromPosition(geometry,c[schema.metricArtworkAttribute],component=X,onlyIfPresent=true)
+            }
+            if(unit!=0L||phase!=Length.Zero)placements.bake(geometry,PlacementSpec.Translation(Point3(unit*actual+phase,Length.Zero,Length.Zero)))
+            create(geometry,role(entity+".unit_"+unit.toString().padStart(2,'0')+"."+label,
+                nativeName=constant(name+"."+unit.toString().padStart(2,'0')+"."+label),properties=roleProperties(
+                    property("aurora_entity_id",NativeMetadataType.Text,constant(entity+".unit_"+unit.toString().padStart(2,'0')+"."+label)),
+                    property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-wall-frieze-register")),
+                    property("source_unit_part",NativeMetadataType.Text,constant(label)),property("repeat_index",NativeMetadataType.Long,constant(unit)))),parent=root)
+        }
+    }
+}

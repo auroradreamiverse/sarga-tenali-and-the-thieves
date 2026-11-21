@@ -1,0 +1,119 @@
+package artwork.thenali.materials.carpet_textile_material
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+
+// [TEN002-01] Full separate measured schema, original identity and exact frozen ports.
+class CarpetTextileMaterial : ArtistBlenderComponent<CarpetTextileMaterialSchema>(CarpetTextileMaterialSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-carpet-textile-material", "1.0.0")
+    private val in_pile_weave = inputPort("pile_weave", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-carpet-texture", "1.0.0", "pile_weave"), cardinality = Cardinality.exactly(1L))
+    private val in_gold_pattern = inputPort("gold_pattern", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-carpet-texture", "1.0.0", "gold_pattern"), cardinality = Cardinality.exactly(1L))
+    private val in_backing_weave = inputPort("backing_weave", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-carpet-texture", "1.0.0", "backing_weave"), cardinality = Cardinality.exactly(1L))
+    private val out_crimson_pile = output("crimson_pile", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.carpet_textile_material.crimson_pile")), cardinality = Cardinality.exactly(1L))
+    private val out_gold_yarn = output("gold_yarn", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.carpet_textile_material.gold_yarn")), cardinality = Cardinality.exactly(1L))
+    private val out_woven_backing = output("woven_backing", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.carpet_textile_material.woven_backing")), cardinality = Cardinality.exactly(1L))
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    // [TEN002-03] Original names/entities, full actual source records and both independent geometry contracts.
+    private val materialRoles = roleFamily("surfaces", schema.surfaces, rowBindings(schema.surfaces_record) {
+        roleRow(entityId = fromRow(schema.surfaces__entity_id), nativeName = fromRow(schema.surfaces__name), properties = roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-carpet-textile-material")),
+            property("aurora_component_type", NativeMetadataType.Text, text("material")), snapshot,
+            sourceArtifactsProperty("aurora_source_artifacts_json", schema.sourceOccurrences, ConfigurationFormat.JSONSortedKeys),
+            snapshotProperty("aurora_geometry_region_contract_json", SchemaSelection("values.region_binding"), ConfigurationFormat.JSONSortedKeys),
+            snapshotProperty("aurora_geometry_surface_contract_json", SchemaSelection("values.geometry_surface_contract"), ConfigurationFormat.JSONSortedKeys)))
+    })
+    private fun outputFor(entity: String) = when (entity) {
+        "tenali.court.furnishings.material.carpet_textile_material.crimson_pile" -> out_crimson_pile
+        "tenali.court.furnishings.material.carpet_textile_material.gold_yarn" -> out_gold_yarn
+        "tenali.court.furnishings.material.carpet_textile_material.woven_backing" -> out_woven_backing
+        else -> error("Undeclared material entity")
+    }
+    override fun buildChoice() = artistBuild {
+        // [TEN002-02] [SURF-02] Every row is independently checked; SDK deduplicates native source containers by actual digest.
+        requireScene(SceneRequirement.NativeObjectCountEquals(0L))
+        requireSources(measurements.settings(schema.sourceRequirements))
+        for (row in measurements.rows(schema.surfaces)) {
+            val s = row.values
+            val ownedGraph = appearance.graph(materialRoles.at(row), ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
+                val uvField = fields.coordinates(CoordinateSpec.UVDefault)
+                val uv = CoordinateSpec.Input(uvField)
+                // [TEN002-04] [SURF-01] Ordinary equations below retain native operations, shared inputs and exact literal/default presence.
+
+                val goldFields = fields.savedGroup(TextureGroupCallSpec(input = in_gold_pattern,
+                    selection = measurements.settings(schema.groupSelection(in_gold_pattern)), coordinates = uv, bindings = TextureGroupBindings.Empty,
+                    outputs = SpecList.of(schema.socketGoldTone, schema.socketGoldMask, schema.socketThreadHeight, schema.socketReliefHeight), name = text("Actual saved gold_pattern"), occurrence = OccurrenceId.of(row, "gold")))
+                val gold_gold_tone = goldFields.output(schema.socketGoldTone)
+                val gold_gold_mask = goldFields.output(schema.socketGoldMask)
+                val gold_thread_height = goldFields.output(schema.socketThreadHeight)
+                val gold_relief_height = goldFields.output(schema.socketReliefHeight)
+                val goldPigment = fields.mix(MixFieldSpec(factor = scalar(1.0), left = measurements.value(schema.gold_base_color_linear), right = fields.input(gold_gold_tone), method = ColourMixMethod.Multiply))
+                // [TEN002-05] All three original yarn/backing/pile branches remain visible.
+                var finish: SurfaceRecipe
+                var height: ShaderFieldSpec<Length>
+                if (s[schema.surfaces__name] == "gold_yarn") {
+                    height = gold_thread_height
+                    finish = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured carpet " + s[schema.surfaces__name]), ior = measurements.value(schema.ior),
+                        baseColour = fields.input(goldPigment), metallic = measurements.value(schema.gold_metallic), roughness = measurements.value(schema.gold_roughness)), SurfaceDefaultsRef.NativeFresh)
+                } else if (s[schema.surfaces__name] == "woven_backing") {
+
+                    val backingFields = fields.savedGroup(TextureGroupCallSpec(input = in_backing_weave,
+                        selection = measurements.settings(schema.groupSelection(in_backing_weave)), coordinates = uv, bindings = TextureGroupBindings.Empty,
+                        outputs = SpecList.of(schema.socketColourVariation, schema.socketWeaveHeight), name = text("Actual saved backing_weave"), occurrence = OccurrenceId.of(row, "backing")))
+                    val backing_colour_variation = backingFields.output(schema.socketColourVariation)
+                    val backing_weave_height = backingFields.output(schema.socketWeaveHeight)
+                    val grain = fields.divide(fields.subtract(backing_colour_variation, scalar(1.0)), measurements.value(schema.backing_source_colour_range))
+                    val gain = fields.add(scalar(1.0), fields.multiply(grain, measurements.value(schema.backing_colour_peak_to_peak)))
+                    val colour = fields.mix(MixFieldSpec(factor = scalar(1.0), left = measurements.value(schema.backing_base_color_linear), right = fields.input(gain), method = ColourMixMethod.Multiply))
+                    height = backing_weave_height
+                    finish = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured carpet " + s[schema.surfaces__name]), ior = measurements.value(schema.ior),
+                        baseColour = fields.input(colour), roughness = measurements.value(schema.backing_roughness)), SurfaceDefaultsRef.NativeFresh)
+                } else {
+
+                    val pileFields = fields.savedGroup(TextureGroupCallSpec(input = in_pile_weave,
+                        selection = measurements.settings(schema.groupSelection(in_pile_weave)), coordinates = uv, bindings = TextureGroupBindings.Empty,
+                        outputs = SpecList.of(schema.socketColourVariation, schema.socketDamaskMask, schema.socketWeaveHeight, schema.socketPileHeight), name = text("Actual saved pile_weave"), occurrence = OccurrenceId.of(row, "pile")))
+                    val pile_colour_variation = pileFields.output(schema.socketColourVariation)
+                    val pile_damask_mask = pileFields.output(schema.socketDamaskMask)
+                    val pile_weave_height = pileFields.output(schema.socketWeaveHeight)
+                    val pile_pile_height = pileFields.output(schema.socketPileHeight)
+                    val grain = fields.divide(fields.subtract(pile_colour_variation, scalar(1.0)), measurements.value(schema.pile_source_colour_range))
+                    val gain = fields.add(scalar(1.0), fields.add(fields.multiply(grain, measurements.value(schema.pile_fibre_colour_peak_to_peak)), fields.multiply(fields.subtract(pile_damask_mask, scalar(0.5)), measurements.value(schema.pile_damask_colour_peak_to_peak))))
+                    val dyed = fields.mix(MixFieldSpec(factor = scalar(1.0), left = measurements.value(schema.pile_base_color_linear), right = fields.input(gain), method = ColourMixMethod.Multiply))
+                    val colour = fields.mixColour(gold_gold_mask, dyed, goldPigment)
+                    val metallic = fields.multiply(gold_gold_mask, measurements.value(schema.gold_metallic))
+                    val roughness = fields.add(measurements.value(schema.pile_roughness), fields.multiply(gold_gold_mask, measurements.value(schema.gold_roughness) - measurements.value(schema.pile_roughness)))
+                    val sheen = fields.multiply(fields.subtract(scalar(1.0), gold_gold_mask), measurements.value(schema.pile_sheen))
+                    val specular = fields.mixColour(gold_gold_mask, measurements.value(schema.pile_specular_tint_linear), literal(LinearRgba.WHITE))
+                    val geometric = fields.clamp(fields.attribute(AttributeFieldSpec(measurements.value(schema.geometryEmbroideryAttribute),
+                        ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault)), method = NativeClampNodeV1)
+                    val pileHeight = fields.add(fields.multiply(pile_weave_height, measurements.value(schema.pile_analytic_weave_weight)), fields.add(fields.multiply(pile_pile_height, measurements.value(schema.pile_height_weight)), fields.multiply(grain, measurements.value(schema.pile_source_fibre_height_peak_to_peak_m))))
+                    height = fields.add(fields.multiply(pileHeight, fields.subtract(scalar(1.0), gold_gold_mask)), fields.add(fields.multiply(gold_thread_height, gold_gold_mask), fields.multiply(gold_relief_height, fields.subtract(scalar(1.0), geometric))))
+                    finish = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured carpet " + s[schema.surfaces__name]), ior = measurements.value(schema.ior),
+                        baseColour = fields.input(colour), metallic = fields.input(metallic), roughness = fields.input(roughness),
+                        sheen = SheenSpec(fields.input(sheen), measurements.value(schema.pile_sheen_tint_linear), measurements.value(schema.pile_sheen_roughness)), specularTint = fields.input(specular)), SurfaceDefaultsRef.NativeFresh)
+                }
+                // [TEN002-06] One exact physical Bump; omitted fresh Principled sockets stay unassigned.
+                appearance.finish(finish, SurfaceFinishSpec(bump = BumpSpec(height,
+                    measurements.value(schema.normal_strength), literal(Length.metres(1.0)), name = text("Actual saved metre-scale carpet pile / yarn"))))
+            }
+            val material = materialize(ownedGraph, materialRoles.at(row) )
+            output(outputFor(s[schema.surfaces__entity_id]), material)
+        }
+        requireScene(SceneRequirement.NativeObjectCountEquals(0L))
+    }
+    // [TEN002-07] Stored metadata is provenance; edited-native shader reconstruction remains unsupported.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

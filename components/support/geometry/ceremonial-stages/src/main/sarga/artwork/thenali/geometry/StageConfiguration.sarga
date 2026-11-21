@@ -1,0 +1,142 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+
+// Pure typed views over existing schema-owned fields, never parsers, maps or value
+// classes. ownedRecordField/ownedRecordSequenceField are planned checked conveniences
+// resolving the receiving record's already-frozen exact descriptor, with no new schema.
+// Every owned*Sequence/Rows lookup preserves the frozen element/cardinality contract;
+// it cannot redeclare a looser ListType. ownedRecordField also supports checked
+// containment views over the schema's explicitly expanded parent/child field graph.
+// [STAGE-05] Source protocol/box parameter reads remain exact schema-owned typed
+// reads here; the same adapters serve every measured method without copying values
+// into a generated class or accepting an untyped property dictionary.
+// [TEN043-02] Read exact owned minister schema fields through checked typed views.
+// [TEN075-02] Read exact owned family/variant schema fields through checked typed views.
+public fun ConfigurationValues.scalar(path: String): Double {
+    val key = FieldPath.parse(path)
+    // Declared-kind selection preserves integer versus scalar schema ownership;
+    // this is an explicit arithmetic adapter, never string/Boolean/unit coercion.
+    return when (declaredNumericKind(key)) {
+        SchemaNumericKind.INTEGER -> get(ownedIntegerField(key)).toDouble()
+        SchemaNumericKind.SCALAR -> get(ownedScalarField(key))
+        else -> error("A declared dimensionless scalar/integer field is required: $path")
+    }
+}
+public fun ConfigurationValues.scalarOr(path: String, fallback: Double): Double = if (has(path)) scalar(path) else fallback
+public fun ConfigurationValues.count(path: String): Long = get(field(FieldPath.parse(path), IntegerType.int64()))
+public fun ConfigurationValues.text(path: String): String = get(field(FieldPath.parse(path), StringType()))
+public fun ConfigurationValues.flag(path: String): Boolean = get(field(FieldPath.parse(path), BooleanType()))
+public fun ConfigurationValues.flagOr(path: String, fallback: Boolean): Boolean = find(field(FieldPath.parse(path), BooleanType()))
+    .orNull() ?: fallback
+public fun ConfigurationValues.metres(path: String): Double = get(field(FieldPath.parse(path), LengthType(LengthUnit
+    .METRE))).inUnit(LengthUnit.METRE)
+public fun ConfigurationValues.radians(path: String): Double = get(ownedAngleField(FieldPath.parse(path))).inUnit(AngleUnit
+    .RADIAN)
+public fun ConfigurationValues.record(path: String): ConfigurationRecord = get(ownedRecordField(FieldPath.parse(path)))
+public fun ConfigurationValues.records(path: String): LargeSequence<ConfigurationRecord> = get(ownedRecordSequenceField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.record(path: FieldPath): ConfigurationRecord = get(ownedRecordField(path))
+public fun ConfigurationValues.records(path: FieldPath): LargeSequence<ConfigurationRecord> = get(ownedRecordSequenceField(path))
+public fun ConfigurationValues.metres(path: FieldPath): Double = get(field(path, LengthType(LengthUnit.METRE)))
+    .inUnit(LengthUnit.METRE)
+public fun ConfigurationValues.has(path: String): Boolean = containsDeclaredValue(FieldPath.parse(path))
+public fun ConfigurationValues.scalars(path: String): LargeSequence<Double> = get(ownedScalarSequenceField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.lengths(path: String): LargeSequence<Length> = get(ownedLengthSequenceField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.metreVector(path: String): NativeVec3 {
+    val v = lengths(path);
+    require(v.size == 3L)
+    return NativeVec3.binary32(
+        v[0L].inUnit(LengthUnit.METRE),
+        v[1L].inUnit(LengthUnit.METRE),
+        v[2L].inUnit(LengthUnit.METRE)
+    )
+}
+public fun ConfigurationValues.vector(path: String): NativeVec3 {
+    val v = scalars(path);
+    require(v.size == 3L);
+    return NativeVec3.binary32(v[0L], v[1L], v[2L])
+}
+public fun ConfigurationValues.lengthRows(path: String): LargeSequence<LargeSequence<Length>> = get(ownedLengthRowsField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.lengthCubes(path: String): LargeSequence<LargeSequence<LargeSequence<Length>>> =
+    get(ownedLengthCubeField(FieldPath.parse(path)))
+public fun ConfigurationValues.degreeVector(path: String): NativeVec3 {
+    val values = get(ownedAngleSequenceField(FieldPath.parse(path)));
+    require(values.size == 3L)
+    return NativeVec3.binary32(
+        values[0L].inUnit(AngleUnit.RADIAN),
+        values[1L].inUnit(AngleUnit.RADIAN),
+        values[2L].inUnit(AngleUnit.RADIAN)
+    )
+}
+public fun ConfigurationValues.metreVectors(path: String): LargeSequence<NativeVec3> = get(ownedMetreVectorSequenceField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.vectors(path: String): LargeSequence<NativeVec3> = get(ownedScalarVectorSequenceField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.metrePairs(path: String): LargeSequence<Vector2d> = lengthRows(path).mapOwned {
+    row -> require(row.size == 2L);
+    Vector2d(row[0L].inUnit(LengthUnit.METRE), row[1L].inUnit(LengthUnit.METRE))
+}
+public fun ConfigurationValues.scalarPairs(path: String): LargeSequence<Vector2d> = get(ownedScalarRowsField(FieldPath
+    .parse(path))).mapOwned {
+    row -> require(row.size == 2L);
+    Vector2d(row[0L], row[1L])
+}
+public fun ConfigurationValues.angles(path: String): LargeSequence<Angle> = get(ownedAngleSequenceField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.angleDegrees(path: String): Double = get(ownedAngleField(FieldPath.parse(path)))
+    .inUnit(AngleUnit.DEGREE)
+public fun ConfigurationValues.counts(path: String): LargeSequence<Long> = get(ownedIntegerSequenceField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.countRows(path: String): LargeSequence<LargeSequence<Long>> = get(ownedIntegerRowsField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.strings(path: String): LargeSequence<String> = get(ownedStringSequenceField(FieldPath
+    .parse(path)))
+public fun ConfigurationValues.metreScalars(path: String): LargeSequence<Double> = lengths(path).mapOwned {
+    it.inUnit(LengthUnit.METRE)
+}
+
+public fun ConfigurationValues.metreVector64(path: String): Vector3d {
+    val v = lengths(path);
+    require(v.size == 3L);
+    return Vector3d(
+        v[0L].inUnit(LengthUnit.METRE),
+        v[1L].inUnit(LengthUnit.METRE),
+        v[2L].inUnit(LengthUnit.METRE)
+    )
+}
+public fun ConfigurationValues.vector64(path: String): Vector3d {
+    val v = scalars(path);
+    require(v.size == 3L);
+    return Vector3d(v[0L], v[1L], v[2L])
+}
+public fun ConfigurationValues.metreVectors64(path: String): LargeSequence<Vector3d> = lengthRows(path).mapOwned {
+    v -> require(v.size == 3L);
+    Vector3d(
+        v[0L].inUnit(LengthUnit.METRE),
+        v[1L].inUnit(LengthUnit.METRE),
+        v[2L].inUnit(LengthUnit.METRE)
+    )
+}
+public fun ConfigurationValues.widthStations(path: String): LargeSequence<ProfileStation<Double, Double>> {
+    val tuples = get(ownedTupleSequenceField(FieldPath.parse(path)))
+    return tuples.mapOwned {
+        tuple -> ProfileStation(
+            tuple.get(tuple.ownedScalarSlot(0L)),
+            tuple.get(tuple.ownedLengthSlot(1L)).inUnit(LengthUnit.METRE)
+        )
+    }
+}
+
+public fun ConfigurationValues.angleRadians(path: String): Double = get(ownedAngleField(FieldPath.parse(path)))
+    .inUnit(AngleUnit.RADIAN)

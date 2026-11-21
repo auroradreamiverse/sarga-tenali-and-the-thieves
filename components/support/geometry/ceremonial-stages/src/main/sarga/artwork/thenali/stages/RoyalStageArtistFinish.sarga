@@ -1,0 +1,221 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+
+import artwork.thenali.geometry.RoyalStageSchemaFragments
+// Source artistic branches and equations;Common owns generic measured geometry,cloth fitting and native lifecycle.
+// [TEN039-16] Complete guardians and the exact split between continuous crown
+// [TEN060-16] Complete guardians and the exact split between continuous crown
+// [TEN059-16] Complete guardians and the exact split between continuous crown
+// deformation and rigid mounted sculpture groups.
+public suspend fun RoyalStageArtist.buildGuardiansAndCrown() {
+    val sculpture = v.record("guardian_sculpture");
+    val centres = v.metreVectors("guardian_lion_local_centres_xyz_m");
+    val yaws = sculpture.angles("yaws_deg");
+    val mirrors = sculpture.scalars("mirror_x_by_instance")
+    for (n in 0L until min(centres.size, yaws.size))
+        g.guardian(
+            "guardian_lion_" + n.toString().padStart(2, '0'),
+            sculpture,
+            r,
+            centres[n],
+            yaws[n].inUnit(AngleUnit.DEGREE),
+            mirrors[n]
+        )
+    if (kind != RoyalStageKind.KING)
+        art.progress(kind.name + "_REAR_AND_FOUR_TIED_CLOTHS_BUILT")
+    val crown = v.record("crown_arch_geometry");
+    val selected = mutableListOf<ArtworkObject>();
+    val namespace = v.text("entity_namespace") + "."
+    val selectedPrefixes = listOf(
+        "cornice.",
+        "gem_",
+        "finial_front",
+        "finial_rear",
+        "finial_left",
+        "finial_right",
+        "ruby_finial_",
+        "swag_",
+        "pearl_",
+        "tassel_",
+        "roof.coffered_soffit"
+    )
+    for (obj in root.allObjects) {
+        val role = art.assemblies.properties.string(obj, "aurora_entity_id").removePrefix(namespace);
+        if (selectedPrefixes.any {
+            role.startsWith(it)
+        })
+            selected.add(obj)
+    }
+    val prefixes = crown.strings("rigid_role_prefixes");
+    val tokens = crown.strings("rigid_role_contains");
+    val rigid = linkedMapOf<String, MutableList<ArtworkObject>>();
+    val continuous = mutableListOf<ArtworkObject>()
+    for (obj in selected) {
+        val role = art.assemblies.properties.string(obj, "aurora_entity_id").removePrefix(namespace);
+        val matches = prefixes.any {
+            role.startsWith(it)
+        }
+        if (matches || tokens.any {
+            it in role
+        }) {
+            val key = if (matches) role.substringBefore('.') else role;
+            rigid.getOrPut(key) {
+                mutableListOf()
+            }.add(obj)
+        } else continuous.add(obj)
+    }
+    g.bendCrown(
+        continuous,
+        cw / 2.0,
+        crown.metres("centre_rise_m"),
+        crown.metres("edge_drop_m"),
+        crown.count("rail_subdivisions")
+    )
+    for (objects in rigid.values)
+        g.shiftCrownGroup(objects, cw / 2.0, crown.metres("centre_rise_m"), crown.metres("edge_drop_m"))
+    val ids = root.allObjects.map {
+        art.assemblies.properties.stringOr(it, "aurora_entity_id", "")
+    }
+    require(
+        ids.count {
+            ".tie_tassel_" in it && it.endsWith(".turned_head")
+        }.toLong() == counts.count("corner_hanging_tassels")
+    )
+    require(
+        ids.count {
+            it.endsWith(".tie_rosette_pendant.turned_head")
+        }.toLong() == counts.count("main_rosette_pendants")
+    )
+}
+
+// [TEN039-17] Bind typed semantic stone regions only after all actual stone/inlay
+// [TEN060-17] Bind typed semantic stone regions only after all actual stone/inlay
+// [TEN059-17] Bind typed semantic stone regions only after all actual stone/inlay
+// topology is complete. Derived records use Common's existing schema-owned values.
+public suspend fun RoyalStageArtist.bindStoneRegions() {
+    val finish = v.record("stone_surface_regions");
+    val band = finish.metres("surface_band_half_depth_m");
+    val margin = finish.metres("boundary_margin_m")
+    fun box(minimum: MetreVector3, maximum: MetreVector3): BoundSourceView = art.measurements.deriveBoundRecord(schema
+        .surfaceBox) {
+        set(
+            schema.surfaceBoxMinimum,
+            LargeSequence.inline(
+                listOf(
+                    Length.metres(minimum.x),
+                    Length.metres(minimum.y),
+                    Length.metres(minimum.z)
+                )
+            )
+        )
+        set(
+            schema.surfaceBoxMaximum,
+            LargeSequence.inline(
+                listOf(
+                    Length.metres(maximum.x),
+                    Length.metres(maximum.y),
+                    Length.metres(maximum.z)
+                )
+            )
+        )
+    }
+    val regions = mutableListOf<BoundSourceView>()
+    for (index in 0L until min(fronts.size, min(tops.size, stairWidths.size))) {
+        if (index == 0L)
+            continue;
+        val bottom = tops[index - 1L];
+        val plane = fronts[index] + detail.metres("boolean_overlap_m") / 2.0;
+        val width = stairWidths[index]
+        regions.add(
+            box(
+                MetreVector3(-width / 2.0 - margin, plane - band, bottom - margin),
+                MetreVector3(width / 2.0 + margin, plane + band, tops[index] + margin)
+            )
+        )
+    }
+    g.bindSurfaceBoxes(
+        body,
+        finish,
+        LargeSequence.inline(regions),
+        finish.vector("normal_xyz"),
+        finish.scalar("normal_cosine")
+    )
+    val foundationRegion = box(
+        MetreVector3(-w / 2.0 - margin, -d / 2.0 - band, -margin),
+        MetreVector3(w / 2.0 + margin, -d / 2.0 + band, p.metres("foundation_height_m") + margin)
+    )
+    g.bindSurfaceBoxes(
+        foundation,
+        finish,
+        LargeSequence.inline(listOf(foundationRegion)),
+        finish.vector("normal_xyz"),
+        finish.scalar("normal_cosine")
+    )
+}
+
+// [TEN039-18] Exact final geometry identity/type/unit-scale acceptance checks and claims.
+// [TEN060-18] Exact final geometry identity/type/unit-scale acceptance checks and claims.
+// [TEN059-18] Exact final geometry identity/type/unit-scale acceptance checks and claims.
+public fun RoyalStageArtist.verifyStage() {
+    art.assemblies.properties.integer(root, "created_geometry_count", root.allObjects.size)
+    require(
+        root.allObjects.none {
+            it.kind in listOf(ArtworkObjectKind.CAMERA, ArtworkObjectKind.LIGHT)
+        }
+    )
+    val ids = root.allObjects.map {
+        art.assemblies.properties.stringOr(it, "aurora_entity_id", "")
+    };
+    require(ids.none {
+        "construction." in it
+    });
+    require(ids.toSet().size.toLong() == root.allObjects.size)
+    require(
+        root.allObjects.all {
+            obj -> (0..2).all {
+                abs(obj.scale[it] - 1.0)<1e-6
+            }
+        }
+    )
+}
+
+suspend fun RoyalStageArtist.compose() {
+    prepare();
+    buildStone();
+    buildSupports()
+    if (kind != RoyalStageKind.KING)
+        art.progress(kind.name + "_FOUR_MEASURED_SUPPORTS_BUILT")
+    buildRoof();
+    if (kind != RoyalStageKind.KING)
+        art.progress(kind.name + "_DOME_AND_FINIAL_BUILT")
+    buildCornice();
+    if (kind != RoyalStageKind.KING)
+        art.progress(kind.name + "_CORNICE_JEWELS_AND_VALANCES_BUILT")
+    buildTextiles();
+    buildGuardiansAndCrown();
+    bindStoneRegions();
+    verifyStage()
+
+}

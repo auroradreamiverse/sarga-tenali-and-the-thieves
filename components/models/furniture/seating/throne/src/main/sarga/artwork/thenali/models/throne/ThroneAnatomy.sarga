@@ -1,0 +1,341 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.operation.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+
+internal data class FacialLandmark(val name: String, val point: Vector3d, val surface: Vector3d)
+internal data class CavityRegion(val x: Double, val z: Double, val y: Double, val radii: Vector3d, val kind: String)
+internal data class MouthCut(val centre: Vector3d, val radii: Vector3d)
+internal data class FaceRay(val x: Double, val z: Double, val y: Double)
+internal data class TriangulationTrial(
+    val quad: String,
+    val ngon: String,
+    val closed: Boolean,
+    val badEdges: Long,
+    val volume: Double,
+    val difference: Double,
+    val samePositions: Boolean
+)
+internal data class TriangulationEvidence(
+    val stage: String,
+    val attempts: List<TriangulationTrial>,
+    val quad: String,
+    val ngon: String
+)
+// [TEN083-19] Pure geometric/report records retain source landmarks/evidence. All
+// configuration remains in Common's immutable exact owned ConfigurationRecords.
+internal class ThroneAnatomy(val owner: ThroneGeometry) {
+    val ctx = owner.ctx;
+    val v = owner.v;
+    val r = owner.r;
+    val pose = owner.pose;
+    val binding = owner.binding;
+    val root get() = owner.root;
+    val g get() = owner.g
+    val landmarkRecords = linkedMapOf<NativeObject, List<FacialLandmark>>();
+    val anatomicalRegions = linkedMapOf<NativeObject, LargeSequence<ConfigurationRecord>>();
+    val triangulationHistory = linkedMapOf<NativeObject, MutableList<TriangulationEvidence>>()
+    fun n(x: Double, y: Double, z: Double) = owner.n(x, y, z);
+    fun n(p: Vector3d) = owner.n(p);
+    fun d(p: NativeVec3) = owner.d(p);
+    fun zero() = owner.zero()
+    suspend fun ray(obj: NativeObject, x: Double, z: Double): SurfaceHit = ctx.blender.queries.rayObject(obj, n(x, 2.0, z), n(0.0, -1.0, 0.0), 4.0)
+    fun physicalVolume(obj: NativeObject): Double {
+        val volume = abs(ctx.blender.topology.signedVolume(obj.mesh));
+        require(volume>0.0) {
+            "Actual positive solid required: " + obj.name
+        };
+        return volume
+    }
+    // [TEN083-20] Closed outward CSG operands and exact-vertex triangulation trials
+    // preserve volume within the authored absolute/relative bounds before acceptance.
+    fun outward(obj: NativeObject): Double {
+        val inspection = ctx.blender.topology.inspect(obj.mesh);
+        require(inspection.edges.all {
+            it.isManifold
+        }) {
+            "Closed actual Boolean operand required: " + obj.name
+        };
+        val signed = ctx.blender.topology.signedVolume(obj.mesh);
+        require(abs(signed)>1e-12) {
+            "Nonzero actual Boolean solid required: " + obj.name
+        }
+        if (signed<0.0) {
+            ctx.blender.topology.reverseFaces(
+                obj.mesh,
+                ElementSelection.allFaces(obj.mesh),
+                AttributePolicy.PRESERVE_OR_FAIL
+            );
+            ctx.blender.meshes.update(obj.mesh)
+        };
+        require(ctx.blender.topology.signedVolume(obj.mesh)>0.0) {
+            "Outward actual Boolean operand required: " + obj.name
+        };
+        ctx.blender.properties.number(obj, "actual_input_signed_volume_before_orientation_m3", signed);
+        return abs(signed)
+    }
+    suspend fun triangulate(obj: NativeObject, stage: String) {
+        val before = outward(obj);
+        val positions = obj.mesh.vertices.map {
+            Triple(it.position.x, it.position.y, it.position.z)
+        }.sortedWith(compareBy({
+            it.first
+        }, {
+            it.second
+        }, {
+            it.third
+        }));
+        val contract = v.record("anatomical_topology_contract");
+        val allowed = max(
+            contract.scalar("maximum_triangulation_volume_difference_m3"),
+            before * contract.scalar("maximum_triangulation_relative_volume_difference")
+        );
+        val attempts = mutableListOf<TriangulationTrial>();
+        var accepted: TriangulationTrial? = null;
+        val methods = contract.records("triangulation_methods")
+        for (index in 0L until methods.size) {
+            val method = methods[index];
+            ctx.blender.topology.editableCopy(obj.mesh).use {
+                trial ->
+                trial.triangulate(
+                    quadMethod = QuadTriangulationMethod.fromSource(method.text("quad_method")),
+                    ngonMethod = NgonTriangulationMethod.fromSource(method.text("ngon_method"))
+                )
+                val closed = trial.edges.all {
+                    it.isManifold
+                };
+                val after = trial.signedVolume();
+                val same = trial.vertices.map {
+                    Triple(it.position.x, it.position.y, it.position.z)
+                }.sortedWith(compareBy({
+                    it.first
+                }, {
+                    it.second
+                }, {
+                    it.third
+                })) == positions
+                val record = TriangulationTrial(
+                    method.text("quad_method"),
+                    method.text("ngon_method"),
+                    closed,
+                    trial.edges.count {
+                        !it.isManifold
+                    }.toLong(),
+                    after,
+                    abs(before - after),
+                    same
+                );
+                attempts.add(record)
+                if (closed && after>0.0 && same && abs(before - after) <= allowed) {
+                    trial.publishTo(obj.mesh, AttributePolicy.PRESERVE_OR_FAIL);
+                    ctx.blender.meshes.update(obj.mesh);
+                    accepted = record
+                }
+            }
+            if (accepted != null)
+                break
+        }
+        require(accepted != null) {
+            "No exact-vertex tessellation retained a closed positive anatomical surface: $stage " + obj.name +
+            " allowed $allowed attempts $attempts"
+        }
+        val actual = outward(obj);
+        require(
+            obj.mesh.vertices.map {
+                Triple(it.position.x, it.position.y, it.position.z)
+            }.sortedWith(compareBy({
+                it.first
+            }, {
+                it.second
+            }, {
+                it.third
+            })) == positions
+        ) {
+            "Tessellation publication must preserve every actual vertex"
+        };
+        require(abs(actual - before) <= allowed) {
+            "Tessellation publication must retain actual volume"
+        }
+        ctx.blender.properties.string(obj, "actual_last_predeformation_triangulation_stage", stage);
+        ctx.blender.properties.boolean(obj, "actual_triangulation_preserved_all_vertex_coordinates", true);
+        ctx.blender.properties.number(obj, "actual_triangulation_volume_difference_m3", abs(actual - before));
+        val a = accepted!!;
+        val history = triangulationHistory.getOrPut(obj) {
+            mutableListOf()
+        };
+        history.add(TriangulationEvidence(stage, attempts, a.quad, a.ngon))
+        ctx.blender.properties.structuredReportAsJson(
+            obj,
+            "actual_triangulation_evidence_json",
+            structuredReport {
+                records("$", history) {
+                    entry -> string("stage", entry.stage);
+                    records("attempts", entry.attempts) {
+                        trial -> string("quad_method", trial.quad);
+                        string("ngon_method", trial.ngon);
+                        boolean("closed", trial.closed);
+                        integer("nonmanifold_edges", trial.badEdges);
+                        number("signed_volume_m3", trial.volume);
+                        number("volume_difference_m3", trial.difference);
+                        boolean("all_vertex_coordinates_preserved", trial.samePositions)
+                    };
+                    string("accepted_quad_method", entry.quad);
+                    string("accepted_ngon_method", entry.ngon)
+                }
+            },
+            rootArray = true,
+            encoding = StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+        )
+    }
+    suspend fun protectedRays(head: NativeObject, registration: ConfigurationRecord, stage: String): List<FaceRay> {
+        ctx.blender.evaluate.updateViewLayer();
+        val records = mutableListOf<FaceRay>();
+        val features = v.record("source_sculpture_geometry").records("eye_features")
+        for (number in 0L until features.size) {
+            val source = features[number].metreScalars("source_xz_m");
+            val x = source[0L] * registration.scalar("eye_x_scale");
+            val z = source[1L] + registration.metres("eye_z_offset_m");
+            val hit = ray(head, x, z);
+            require(hit is SurfaceHit.Found) {
+                "Actual eye region must survive anatomical construction: $stage " + head.name + " $number volume " +
+                physicalVolume(head) + " vertices " + head.mesh.vertices.size
+            };
+            records.add(FaceRay(x, z, hit.point.y))
+        };
+        return records
+    }
+    // [TEN083-21] Every anatomical subtraction protects unaffected measured face rays,
+    // reshapes true almond sockets and checks actual removed solid volume independently.
+    suspend fun carve(
+        head: NativeObject,
+        role: String,
+        centre: Vector3d,
+        radii: Vector3d,
+        segments: Long,
+        rings: Long
+    ) {
+        val contract = v.record("anatomical_csg_contract");
+        ctx.blender.evaluate.updateViewLayer();
+        val retention = v.record("cranial_reconstruction_geometry").record("source_face_retention");
+        val rays = mutableListOf<FaceRay>();
+        val xs = retention.metreScalars("x_samples_m");
+        val zs = retention.metreScalars("z_samples_m")
+        for (ix in 0L until xs.size)
+            for (iz in 0L until zs.size) {
+            val x = xs[ix];
+            val z = zs[iz];
+            if (
+                ((x - centre.x) / (radii.x + contract.metres("protected_ray_xz_margin_m"))).pow(2) + ((z - centre
+                    .z) / (radii.z + contract.metres("protected_ray_xz_margin_m"))).pow(2) <= 1.0
+            )
+                continue;
+            val hit = ray(head, x, z);
+            if (hit is SurfaceHit.Found)
+                rays.add(FaceRay(x, z, hit.point.y))
+            }
+        val cutter = g.ellipsoid(role, n(centre), radii, "gilt", segments, rings)
+        if (".true_eye_socket_" in role) {
+            triangulate(cutter, "before_almond_cutter_field");
+            val edge = v.record("anatomical_eye_shape").scalar("socket_edge_factor");
+            for (vertex in cutter.mesh.vertices) {
+                val q = ((vertex.position.x - centre.x) / radii.x).coerceIn(-1.0, 1.0);
+                ctx.blender.meshes.setVertex(
+                    cutter.mesh,
+                    vertex.index,
+                    vertex.position.withZ(
+                        centre.z + (vertex.position.z - centre.z) * (edge + (1.0 - edge) * sqrt(max(0.0, 1.0 -
+                            q * q)))
+                    )
+                )
+            };
+            ctx.blender.meshes.update(cutter.mesh)
+        }
+        val before = outward(head);
+        val cutterVolume = outward(cutter);
+        ctx.blender.evaluate.updateViewLayer();
+        owner.bool(
+            head,
+            cutter,
+            "Closed anatomical difference $role",
+            BooleanOperation.DIFFERENCE,
+            BooleanSolver.fromSource(contract.text("difference_solver"))
+        );
+        val after = outward(head);
+        val removed = before - after
+        require(
+            removed>contract.scalar("minimum_actual_removed_volume_m3") && removed <= cutterVolume + contract
+                .scalar("maximum_volume_roundoff_m3")
+        ) {
+            "Anatomical cut must retain the solid outside the actual cutter: $role $before $cutterVolume $after"
+        };
+        ctx.blender.evaluate.updateViewLayer()
+        for (old in rays) {
+            val hit = ray(head, old.x, old.z);
+            require(
+                hit is SurfaceHit.Found && old.y - hit.point.y <= contract.metres("maximum_protected_front_reduction_m")
+            ) {
+                "Anatomical subtraction must retain unaffected facial surface: $role $old $hit"
+            }
+        }
+        ctx.blender.properties.integer(
+            head,
+            "actual_closed_cutter_count",
+            ctx.blender.properties.integerOr(head, "actual_closed_cutter_count", 0L) + 1L
+        );
+        ctx.blender.properties.integer(
+            head,
+            "actual_independent_csg_front_retention_ray_count",
+            ctx.blender.properties.integerOr(head, "actual_independent_csg_front_retention_ray_count", 0L) + rays
+                .size
+        )
+    }
+    fun mouthCut(registration: ConfigurationRecord): MouthCut {
+        val source = v.record("source_sculpture_geometry").record("mouth_cut");
+        var c = source.metreVector64("centre");
+        var rr = source.metreVector64("radii");
+        c = c + Vector3d(
+            registration.metres("mouth_x_offset_m"),
+            0.0,
+            registration.metres("mouth_z_offset_m")
+        );
+        rr = Vector3d(
+            rr.x * registration.scalar("mouth_width_factor"),
+            rr.y,
+            rr.z * registration.scalar("mouth_height_factor")
+        );
+        val drop = registration.metres("upper_lip_drop_m");
+        require(drop >= 0.0 && drop<rr.z);
+        return MouthCut(c - Vector3d(0.0, 0.0, drop / 2.0), rr - Vector3d(0.0, 0.0, drop / 2.0))
+    }
+    fun recordLandmarks(obj: NativeObject, key: String, features: List<FacialLandmark>) {
+        ctx.blender.properties.structuredReportAsJson(
+            obj,
+            key,
+            structuredReport {
+                records("$", features) {
+                    f -> string("name", f.name);
+                    numbers("point", listOf(f.point.x, f.point.y, f.point.z));
+                    numbers("surface", listOf(f.surface.x, f.surface.y, f.surface.z))
+                }
+            },
+            rootArray = true,
+            encoding = StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+        )
+    }
+}

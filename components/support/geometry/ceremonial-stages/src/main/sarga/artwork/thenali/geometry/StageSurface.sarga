@@ -1,0 +1,407 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.foundation.math.model.Vector2d
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// Source assertions without an authored message are distinguishable because
+// the throne's original foot normalisation recovery catches exactly that case.
+class GeometryAssertionFailure(val sourceMessage: String) : IllegalStateException(sourceMessage)
+
+// [STAGE-19] Actual evaluated triangles in the exact object-world frame, epsilon zero;
+// native temporary mesh lifetime ends after the immutable owned BVH is constructed.
+// [TEN075-13] Royal seat piping independently queries the actual native cushion surface.
+suspend fun StageGeometry.actualSurfaceTree(surface: NativeObject): NativeBvh {
+    if (surface.kind == NativeObjectKind.MESH)
+        context.blender.meshes.update(surface.mesh)
+    context.blender.evaluate.updateViewLayer()
+    return context.blender.evaluate.meshSnapshot(surface).use {
+        snapshot ->
+        snapshot.calculateLoopTriangles()
+        val points = context.buffers.vector3Builder();
+        for (vertex in snapshot.vertices)
+            points.append(surface.worldMatrix * vertex.position)
+        val triangles = context.buffers.triangleIndexBuilder();
+        for (triangle in snapshot.loopTriangles)
+            triangles.append(triangle.vertices)
+        context.blender.queries.bvhFromTriangles(points.freeze(), triangles.freeze(), epsilon = Length.metres(0.0))
+    }
+}
+
+// [STAGE-20] Directed front-surface ray query from a half-distance offset.
+suspend fun StageGeometry.surfaceProject(tree: NativeBvh, point: NativeVec3, outward: NativeVec3, distanceM: Double): Pair<NativeVec3, NativeVec3> {
+    val normal = outward.normalized();
+    val hit = tree.ray(point + normal * (distanceM / 2.0), -normal, distanceM)
+    require(hit is SurfaceHit.Found) {
+        "Measured surface guide misses actual geometry: $point"
+    }
+    return hit.point to hit.normal.normalized()
+}
+
+// [STAGE-21] Preserve iterative signed nearest-triangle correction and the exact
+// representable Float32-neighbourhood search; never widen the physical tolerance.
+suspend fun StageGeometry.surfaceOffset(
+    tree: NativeBvh,
+    initial: NativeVec3,
+    signedDistanceM: Double,
+    toleranceM: Double,
+    iterations: Long
+): NativeVec3 {
+    data class Error(
+        val value: Double,
+        val delta: NativeVec3,
+        val normal: NativeVec3,
+        val sign: Double,
+        val distance: Double
+    )
+    suspend fun errorAt(point: NativeVec3): Error {
+        val hit = tree.nearest(point);
+        if (hit !is SurfaceHit.Found)
+            throw GeometryAssertionFailure("")
+        val delta = point - hit.point;
+        val sign = if (delta.dot(hit.normal)<0.0) - 1.0 else 1.0
+        return Error(signedDistanceM - sign * hit.distance, delta, hit.normal, sign, hit.distance)
+    }
+    var point = initial.copy()
+    for (index in 0L until iterations) {
+        val e = errorAt(point);
+        if (abs(e.value) <= toleranceM)
+            return point
+        val gradient = if (e.distance>toleranceM) e.delta.normalized() * e.sign else e.normal.normalized();
+        point += gradient * e.value
+    }
+    var bestError = abs(errorAt(point).value)
+    for (level in 0..2) {
+        val base = point.copy();
+        val steps = (0..2).map {
+            axis -> max(
+                Math.scalb(1.0, context.numerics.frexpExponent(base[axis]) - 24),
+                toleranceM / 2.0
+            ) * (level + 1)
+        }
+        for (dx in listOf(-steps[0], 0.0, steps[0]))
+            for (dy in listOf(-steps[1], 0.0, steps[1]))
+                for (dz in listOf(-steps[2], 0.0, steps[2])) {
+            val trial = base + NativeVec3.binary32(dx, dy, dz);
+            val error = abs(errorAt(trial).value)
+            if (error<bestError) {
+                point = trial;
+                bestError = error
+            };
+            if (error <= toleranceM)
+                return trial
+                }
+    }
+    require(bestError <= toleranceM) {
+        "Actual surface offset did not converge at mesh precision: $bestError, $signedDistanceM"
+    };
+    return point
+}
+
+// [STAGE-22] Actual surface-fitted scallop, measured nested fold offset, metric UV,
+// sewn corners and source 1e-7 merge/dissolve thresholds.
+suspend fun StageGeometry.curvedSurfaceScallop(
+    role: String,
+    surface: NativeObject,
+    centre: NativeVec3,
+    radiiM: Pair<Double,
+    Double>,
+    theta0: Double,
+    theta1: Double,
+    topM: Double,
+    spec: ConfigurationRecord,
+    material: String,
+    thicknessM: Double
+): Pair<NativeObject, LargeSequence<NativeVec3>> {
+    val tree = actualSurfaceTree(surface);
+    val(rx, ry) = radiiM;
+    val nu = spec.count("resolution_u");
+    val nv = spec.count("resolution_v")
+    val vertices = context.buffers.vector3Builder();
+    val uv = context.buffers.vector2dBuilder();
+    val vertical = context.buffers.mutableDoubles(nu + 1L, 0.0)
+    var previous: LargeSequence<NativeVec3>? = null;
+    var seamCount = 0L;
+    var hem: LargeSequence<NativeVec3> = LargeSequence.inline(emptyList())
+    for (row in 0L..nv) {
+        val t = row.toDouble() / nv;
+        val ring = context.buffers.vector3Builder()
+        for (k in 0L..nu) {
+            val u = k.toDouble() / nu;
+            val theta = theta0 + (theta1 - theta0) * u;
+            val sag = sin(PI * u);
+            val z = topM - spec.metres("drop_m") * sag * t
+            val guide = centre + NativeVec3.binary32(rx * cos(theta), ry * sin(theta), z);
+            val outward = NativeVec3.binary32(cos(theta) / rx, sin(theta) / ry, 0.0)
+            val(point, normal) = surfaceProject(tree, guide, outward, spec.metres("projection_distance_m"))
+            val offset = spec.metres("seam_surface_offset_m") + spec.metres("fold_amplitude_m") * (1.0 + sin(PI *
+                t * spec.scalar("nested_fold_count"))) * sin(PI * t) * sag
+            ring.append(point + normal * offset)
+        }
+        val points = ring.freeze();
+        var arc = 0.0
+        for (k in 0L..nu) {
+            if (k>0L)
+                arc += (points[k] - points[k - 1L]).length;
+            previous?.let {
+                vertical[k] += (points[k] - it[k]).length
+            };
+            vertices.append(points[k]);
+            uv.append(Vector2d(arc, vertical[k]))
+        }
+        if (row == 0L)
+            seamCount = points.size;
+        if (row == nv)
+            hem = points;
+        previous = points
+    }
+    val obj = grid(role, vertices.freeze(), uv.freeze(), nu, nv, material, thicknessM)
+    context.blender.topology.mergeByDistance(
+        obj.mesh,
+        ElementSelection.allVertices(obj.mesh),
+        Length.metres(1e-7),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    context.blender.topology.dissolveDegenerate(
+        obj.mesh,
+        ElementSelection.allEdges(obj.mesh),
+        Length.metres(1e-7),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    context.blender.topology.recalculateNormals(
+        obj.mesh,
+        ElementSelection.allFaces(obj.mesh),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    context.blender.properties.boolean(obj, "actual_surface_fitted_cloth", true);
+    context.blender.properties.integer(obj, "actual_seam_point_count", seamCount);
+    return obj to hem
+}
+
+// [STAGE-23] Invalidate cached undeformed mask before fitting each actual surface station.
+suspend fun StageGeometry.curvedSurfaceMask(
+    role: String,
+    surface: NativeObject,
+    centre: NativeVec3,
+    radiiM: Pair<Double,
+    Double>,
+    theta: Double,
+    zM: Double,
+    pixels: Pair<Long,
+    Long>,
+    runs: List<MaskRun>,
+    physicalM: Pair<Double,
+    Double>,
+    depthM: Double,
+    embedM: Double,
+    distanceM: Double,
+    toleranceM: Double,
+    iterations: Long,
+    material: String,
+    projectionMode: String = "surface_normal"
+): NativeObject {
+    val obj = maskRelief(
+        role,
+        NativeVec3.binary32(0.0, 0.0, 0.0),
+        pixels,
+        runs,
+        physicalM,
+        depthM,
+        material
+    );
+    val base = obj.mesh
+    if (base.users>1L)
+        context.blender.objects.setMesh(obj, context.blender.meshes.copy(base))
+    geometryCache.entries.removeAll {
+        it.value == base
+    };
+    fitSurfaceObject(
+        obj,
+        surface,
+        centre,
+        radiiM,
+        theta,
+        zM,
+        embedM,
+        distanceM,
+        toleranceM,
+        iterations,
+        projectionMode
+    )
+    context.blender.topology.recalculateNormals(
+        obj.mesh,
+        ElementSelection.allFaces(obj.mesh),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    require(context.blender.topology.inspect(obj.mesh).edges.all {
+        it.isManifold
+    });
+    require(context.blender.topology.signedVolume(obj.mesh)>0.0)
+    context.blender.properties.boolean(obj, "actual_surface_fitted_relief", true);
+    context.blender.properties.number(obj, "actual_surface_embed_m", embedM);
+    return obj
+}
+
+// [STAGE-24] Preserve radial/elliptic-normal choices and signed surface offset for leaves.
+// [TEN043-18] Minister finials use the complete actual radial surface-fitting source algorithm.
+// [TEN075-12] Royal foot petals use the complete actual surface-fitting source algorithm.
+suspend fun StageGeometry.curvedSurfaceLeaf(
+    role: String,
+    surface: NativeObject,
+    centre: NativeVec3,
+    radiiM: Pair<Double,
+    Double>,
+    theta: Double,
+    zM: Double,
+    axis: NativeVec3,
+    lengthM: Double,
+    widthM: Double,
+    depthM: Double,
+    curlM: Double,
+    embedM: Double,
+    distanceM: Double,
+    toleranceM: Double,
+    iterations: Long,
+    material: String,
+    samples: Long,
+    across: Long,
+    projectionMode: String = "surface_normal"
+): NativeObject {
+    val obj = leaf(
+        role,
+        NativeVec3.binary32(0.0, 0.0, 0.0),
+        axis,
+        lengthM,
+        widthM,
+        depthM,
+        curlM,
+        material,
+        samples,
+        across
+    )
+    fitSurfaceObject(
+        obj,
+        surface,
+        centre,
+        radiiM,
+        theta,
+        zM,
+        embedM,
+        distanceM,
+        toleranceM,
+        iterations,
+        projectionMode
+    )
+    context.blender.topology.mergeByDistance(
+        obj.mesh,
+        ElementSelection.allVertices(obj.mesh),
+        Length.metres(1e-7),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    context.blender.topology.dissolveDegenerate(
+        obj.mesh,
+        ElementSelection.allEdges(obj.mesh),
+        Length.metres(1e-7),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    context.blender.topology.recalculateNormals(
+        obj.mesh,
+        ElementSelection.allFaces(obj.mesh),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    require(context.blender.topology.inspect(obj.mesh).edges.all {
+        it.isManifold
+    });
+    require(context.blender.topology.signedVolume(obj.mesh)>0.0)
+    context.blender.properties.boolean(obj, "actual_surface_fitted_relief", true);
+    context.blender.properties.number(obj, "actual_surface_embed_m", embedM);
+    return obj
+}
+private suspend fun StageGeometry.fitSurfaceObject(
+    obj: NativeObject,
+    surface: NativeObject,
+    centre: NativeVec3,
+    radiiM: Pair<Double,
+    Double>,
+    theta: Double,
+    zM: Double,
+    embedM: Double,
+    distanceM: Double,
+    toleranceM: Double,
+    iterations: Long,
+    mode: String
+) {
+    val tree = actualSurfaceTree(surface);
+    val(rx, ry) = radiiM;
+    val speed = hypot(rx * sin(theta), ry * cos(theta));
+    require(mode in listOf("radial", "surface_normal"))
+    for (vertex in obj.mesh.vertices) {
+        val p = vertex.position;
+        val angle = theta + p.x / speed;
+        val guide = centre + NativeVec3.binary32(rx * cos(angle), ry * sin(angle), zM + p.z)
+        val normal = if (mode == "radial") NativeVec3.binary32(rx * cos(angle), ry * sin(angle), 0.0) else NativeVec3
+            .binary32(cos(angle) / rx, sin(angle) / ry, 0.0)
+        val(location, n) = surfaceProject(tree, guide, normal, distanceM);
+        context.blender.meshes.setVertex(
+            obj.mesh,
+            vertex.index,
+            surfaceOffset(tree, location + n * (-embedM - p.y), -embedM - p.y, toleranceM, iterations)
+        )
+    }
+}
+
+// [STAGE-25] Build bisector normals from the two actual triangles adjacent to each
+// selected grid path edge; retain exact edge keys and the source tangent test.
+suspend fun StageGeometry.gridPathGuides(surface: NativeObject, nu: Long, nv: Long, column: Long, normalSign: Double): Pair<LargeSequence<NativeVec3>, LargeSequence<NativeVec3>> {
+    val mesh = surface.mesh;
+    context.blender.meshes.update(mesh);
+    context.blender.meshes.calculateLoopTriangles(mesh);
+    val matrix = surface.worldMatrix
+    val indices = (0L..nv).map {
+        it * (nu + 1L) + column
+    };
+    val points = context.buffers.vector3Builder();
+    for (i in indices)
+        points.append(matrix * mesh.vertices[i].position)
+    val wanted = indices.zipWithNext().mapIndexed {
+        row, (a, b) -> min(a, b) to max(a, b) to row.toLong()
+    }.toMap()
+    val normals = mutableMapOf<Long, MutableList<NativeVec3>>()
+    for (triangle in mesh.loopTriangles) {
+        val tri = triangle.vertices
+        for (edge in 0..2) {
+            val a = tri[edge];
+            val b = tri[(edge + 1) % 3];
+            val row = wanted[min(a, b) to max(a, b)] ?: continue
+            val aa = matrix * mesh.vertices[tri[0]].position;
+            val bb = matrix * mesh.vertices[tri[1]].position;
+            val cc = matrix * mesh.vertices[tri[2]].position
+            val normal = (bb - aa).cross(cc - aa);
+            require(normal.length>0.0);
+            normals.getOrPut(row) {
+                mutableListOf()
+            }.add(normal.normalized() * normalSign)
+        }
+    }
+    val p = points.freeze();
+    val result = context.buffers.vector3Builder()
+    for (row in 0L until nv) {
+        val items = normals[row] ?: emptyList();
+        require(items.size == 2) {
+            "Two actual cloth triangles required along internal path"
+        }
+        val normal = (items[0] + items[1]).normalized();
+        val tangent = (p[row + 1L] - p[row]).normalized();
+        require(abs(normal.dot(tangent))<1e-4);
+        result.append(normal)
+    }
+    return p to result.freeze()
+}

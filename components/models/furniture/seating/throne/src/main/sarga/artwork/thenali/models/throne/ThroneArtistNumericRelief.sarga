@@ -1,0 +1,62 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.furniture.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+// Full source artistic equations/branches;managed forms,fields,casts,queries and topology are illustrative Common SDK calls.
+// [TEN083-14] Decode the exact authored numeric occupancy/depth bytes with typed
+// codecs, verify both digests, then build the full shared-vertex closed pixel relief.
+// These bytes describe measured geometry and never enter a Material/photo shader.
+internal suspend fun ThroneArtist.sourceRelief(role: String, spec: BoundSourceView, intercept: Double, slope: Double): ArtworkObject {
+    val dimensions = spec.counts("size_px");
+    val width = dimensions[0L];
+    val height = dimensions[1L];
+    val raw=art.images.numericBytes(EncodedNumericBytesSpec(spec.text("mask_zlib_base64"),Base64Zlib,width*height,spec.text("mask_sha256")))
+    val heights=art.images.numericBytes(EncodedNumericBytesSpec(spec.text("height_zlib_base64"),Base64Zlib,width*height,spec.text("height_sha256")))
+    val projection = v.record("source_front_projection");
+    val tilt = projection.angleRadians("look_down_deg");
+    val principal = projection.scalars("principal_point_px");
+    val origin = spec.counts("origin_px");
+    val field=MetricReliefProjection { x,y,amount,front ->
+        val depth=if(front)spec.metres("minimum_depth_m")+spec.metres("rounded_depth_m")*amount else 0.0
+        val px=origin[0L]+x;val py=origin[1L]+y
+        val a=projection.metres("target_z_m")+(principal[1L]-py)/(projection.scalar("pixels_per_m")*cos(tilt))
+        val z=(a+tan(tilt)*(intercept+depth))/(1.0-tan(tilt)*slope)
+        n((principal[0L]-px)/projection.scalar("pixels_per_m"),intercept+slope*z+depth,z)
+    }
+    val draft=art.details.maskedCellCast(MetricEncodedCellCastSpec(raw,heights,width,height,field,
+        cornerSampling=OccupiedCornerAverage,diagonalContacts=SharedPointContacts,closedBoundary=true))
+    val obj = g.mesh(role, draft, "gilt", true);
+    art.assemblies.properties.boolean(obj, "actual_source_numeric_carving", true);
+    art.assemblies.properties.string(obj, "source_original_sha256", spec.text("source_sha256"));
+    art.assemblies.properties.numbers(
+        obj,
+        "actual_relief_depth_range_m",
+        listOf(
+            spec.metres("minimum_depth_m"),
+            spec.metres("minimum_depth_m") + spec.metres("rounded_depth_m")
+        )
+    );
+    art.assemblies.properties.boolean(obj, "no_source_photo_shader", true);
+    return obj
+}

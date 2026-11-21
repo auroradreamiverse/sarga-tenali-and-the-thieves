@@ -1,0 +1,75 @@
+package artwork.thenali.materials.gallery_rosewood_material
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+/** Exact saved source group and frozen source schema.
+ * Original local identity, snapshots and independent tints.
+ * The ordered palette and explicit native MULTIPLY_ADD remain distinct
+ * from multiply followed by add. One bump feeds both normals; the tangent is a vector.
+ */
+// [TEN033-01] Bind the full separate schema; framework owns all configuration parsing and publication.
+class GalleryRosewoodMaterial : ArtistBlenderComponent<GalleryRosewoodMaterialSchema>(GalleryRosewoodMaterialSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-gallery-rosewood-material", "1.0.0")
+    private val grainInput = inputPort("wood_grain", ArtworkTextureGroup.contract,
+        source = ComponentOutputRef("tenali-court-gallery-rosewood-texture", "1.0.0", "wood_grain"), cardinality = Cardinality.exactly(1L))
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
+    private val sourceArtifacts = sourceArtifactsProperty("aurora_source_artifacts_json",
+        schema.sourceOccurrences, ConfigurationFormat.JSON, ArtifactRecordCodec.SourceArtifactRecordV1)
+    // [TEN033-03] All surfaces remain independently owned local materials with original names and parameter provenance.
+    private val surfaceRole = role("dark_rosewood", nativeName = from(schema.finish_name), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, from(schema.finish_entity_id)), snapshot,
+        snapshotProperty("aurora_surface_values_json", SchemaSelection("values.surfaces.0"), ConfigurationFormat.JSON),
+        property("coordinate_contract", NativeMetadataType.Text, from(schema.coordinate_contract)), sourceArtifacts))
+    private val surfaceOutput = output("dark_rosewood", ArtworkMaterial.contract,
+        entities = listOf(NativeEntityId("tenali.court.furnishings.material.gallery_rosewood_material.dark_rosewood")), cardinality = Cardinality.exactly(1L))
+    private val maskSocket = TypedSocketKey(SocketName("grain_mask"), ScalarType.binary64(), Output)
+    private val roughnessSocket = TypedSocketKey(SocketName("roughness_modulation"), ScalarType.binary64(), Output)
+    private val heightSocket = TypedSocketKey(SocketName("height_m"), LengthType(LengthUnit.METRE), Output)
+
+    override fun buildChoice() = artistBuild {
+        // [TEN033-02] Append exact saved groups once per source container, retaining every validation and binding record.
+        requireSources(measurements.settings(schema.sourceRequirements))
+        val grainCallFields = fields.savedGroup(measurements.settings(schema.grainCall(grainInput, SpecList.of(maskSocket, roughnessSocket, heightSocket), OccurrenceId("Actual saved gallery wood grain"))))
+        val mask = grainCallFields.output(maskSocket)
+        val roughness = grainCallFields.output(roughnessSocket)
+        val height = grainCallFields.output(heightSocket)
+        // [TEN033-05] [SURF-01] The owning recipe preserves these source construction steps and their exact declared controls.
+        val colour = fields.ramp(RampSpec(source = mask, knots = SpecList.of(
+            RampKnot(scalar(0.0), measurements.value(schema.finish_dark_color_linear)),
+            RampKnot(scalar(1.0), measurements.value(schema.finish_light_color_linear)),
+            RampKnot(scalar(0.5), measurements.value(schema.finish_base_color_linear))),
+            interpolation = RampInterpolation.Linear, colourMode = RampColourMode.RGB, name = text("Owned dark rosewood pigment palette")))
+        val tangent = DirectionFieldSpec.Transform(DirectionFieldSpec.Constant(literal(Direction3(0.0, 0.0, 1.0)), CoordinateSpace.Object),
+            from = CoordinateSpace.Object, to = CoordinateSpace.World, kind = VectorTransformKind.VECTOR, normalize = literal(false))
+        // [TEN033-04] Preserve all measured shader settings, specular tint and coat tint.
+        val base = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured dark carved rosewood"),
+            baseColour = fields.input(colour), metallic = measurements.value(schema.finish_metallic),
+            roughness = measurements.value(schema.finish_roughness), ior = measurements.value(schema.finish_ior),
+            specularTint = measurements.value(schema.finish_specular_tint_linear),
+            coat = CoatSpec.patch(weight = measurements.value(schema.finish_coat_weight), roughness = measurements.value(schema.finish_coat_roughness), tint = measurements.value(schema.finish_coat_tint_linear)),
+            anisotropy = AnisotropySpec.patch(amount = measurements.value(schema.finish_anisotropy), tangent = tangent)), SurfaceDefaultsRef.NativeFresh)
+        val material = materialize(appearance.finish(base, SurfaceFinishSpec(
+            roughness = fields.multiplyAdd(roughness, measurements.value(schema.finish_roughness_variation), measurements.value(schema.finish_roughness)),
+            bump = BumpSpec(height, measurements.value(schema.finish_normal_strength), literal(Length.metres(1.0)),
+                targets = SpecList.of(BumpTarget.Normal, BumpTarget.CoatNormal)))), surfaceRole,
+            MaterialDisplaySpec(diffuseColour = measurements.value(schema.finish_base_color_linear)))
+        output(surfaceOutput, material)
+    }
+    // Exact stored parameters remain an explicit metadata capture.
+    // [TEN033-06] Original capture scans owned parameter JSON and fails if no record exists.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

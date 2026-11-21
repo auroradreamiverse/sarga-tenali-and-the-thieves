@@ -1,0 +1,238 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+
+// [TEN039-13] Every independently measured long/short face repeat retains its own
+// [TEN060-13] Every independently measured long/short face repeat retains its own
+// [TEN059-13] Every independently measured long/short face repeat retains its own
+// corner gem offsets, rigid yaw, finials, ruby fields, literal carvings and textile trim.
+public suspend fun RoyalStageGeometry.buildCornice() {
+    val corniceZ = roof.metreScalars("cornice_z_range_m");
+    val positions = j.scalars("face_green_positions_fraction")
+    for (face in faces()) {
+        val a = native(face.start.x, face.start.y, 0.0);
+        val b = native(face.end.x, face.end.y, 0.0);
+        val length = (b - a).length;
+        val along = (b - a).normalized();
+        val outward = along.cross(native(0.0, 0.0, 1.0))
+        val longFace = face.name in listOf("front", "rear");
+        val count = if (longFace) j.count("cornice_green_count") - 1L else j.count("side_swag_count");
+        val origin = (a + b) / 2.0;
+        val before = root.allObjects.toSet()
+        fun station(n: Long) = if (longFace)(length / 2.0 - j.metres("face_inset_m")) * positions[n] else -length /
+        2.0 + j.metres("face_inset_m") + (length - 2.0 * j.metres("face_inset_m")) * n / count
+        fun scaledProfile(scale: Double, flame: Boolean = false) = (
+            if (flame)
+                v.record("cornice_flame_finial").metrePairs("profile_rz_m") else o.metrePairs("small_finial_profile_m")
+            ).mapOwned {
+            Vector2d(it.x * scale, it.y * scale)
+            }
+        suspend fun flameLeaves(role: String, base: NativeVec3, scale: Double) {
+            val flame = v.record("cornice_flame_finial");
+            val signs = flame.counts("leaf_signs")
+            for (index in 0L until signs.size) {
+                val sign = signs[index];
+                val axis = flame.vector("leaf_axis_abs_xyz");
+                axis.x *= sign.toDouble()
+                g.leaf(
+                    role + ".lotus_leaf_" + sign.toString(),
+                    base + flame.metreVector("leaf_base_xyz_m") * scale,
+                    axis,
+                    flame.metres("leaf_length_m") * scale,
+                    flame.metres("leaf_width_m") * scale,
+                    flame.metres("leaf_depth_m") * scale,
+                    flame.metres("leaf_curl_m") * scale,
+                    "gilt",
+                    r.count("leaf_length_samples"),
+                    r.count("leaf_width_samples")
+                )
+            }
+        }
+
+        for (n in 0L..count) {
+            val u = station(n);
+            val suffix = n.toString().padStart(2, '0')
+            if (longFace || (n != 0L && n != count)) {
+                val gemBefore = root.allObjects.toSet();
+                g.jewel(
+                    "gem_${face.name}_green_$suffix",
+                    zero(),
+                    j.metreVector64("green_radii_m"),
+                    "emerald",
+                    j,
+                    r,
+                    true
+                )
+                val corner = longFace && (n == 0L || n == count);
+                val cornerYaw = if (corner) {
+                    if (n == 0L)
+                        - j.angleDegrees("corner_gem_face_yaw_deg") else j.angleDegrees("corner_gem_face_yaw_deg")
+                } else 0.0
+                val offset = if (corner) j.metres("corner_gem_front_offset_m") else j.metres("gem_front_offset_m");
+                val gemU = if (corner) u + Math.copySign(j.metres("corner_station_along_outset_m"), u) else u
+                g.bakePose(
+                    root.allObjects.toSet() - gemBefore,
+                    native(gemU, -offset, j.metres("gem_centre_z_m")),
+                    cornerYaw
+                )
+                var scale = if (longFace) j.scalars("face_finial_scales")[n] else if (n % 2L == 0L)
+                    j.scalar("major_finial_scale") else j.scalar("minor_finial_scale")
+                if (n == 0L || n == count)
+                    scale = j.scalar("corner_finial_scale")
+                val finialU = if (n == 0L || n == count) u + Math.copySign(j.metres("corner_finial_along_outset_m"), u) else u
+                val role = "finial_${face.name}_$suffix";
+                val base = native(finialU, 0.0, corniceZ[1L]);
+                val flame = kind != RoyalStageKind.KING && n != 0L && n != count
+                g.lathe(role, base, scaledProfile(scale, flame), "gilt", r.count("small_segments"));
+                if (flame)
+                    flameLeaves(role, base, scale)
+            }
+            if (n == count)
+                continue;
+            val u2 = station(n + 1L);
+            val mid = (u + u2) / 2.0
+            g.jewel(
+                "gem_${face.name}_ruby_$suffix",
+                native(mid, -j.metres("gem_front_offset_m"), j.metres("gem_centre_z_m")),
+                j.metreVector64("red_radii_m"),
+                "ruby",
+                j,
+                r,
+                false
+            )
+            val rubyRole = "ruby_finial_${face.name}_$suffix";
+            val rubyBase = native(mid, 0.0, corniceZ[1L]);
+            val rubyScale = j.scalar("ruby_finial_scale")
+            g.lathe(
+                rubyRole,
+                rubyBase,
+                scaledProfile(rubyScale, kind != RoyalStageKind.KING),
+                "gilt",
+                r.count("small_segments")
+            );
+            if (kind != RoyalStageKind.KING)
+                flameLeaves(rubyRole, rubyBase, rubyScale)
+            val relief = v.record("cornice_carving_glyph");
+            val fractions = j.scalars("cornice_relief_positions_fraction");
+            val px = pixels(relief)
+            for (index in 0L until fractions.size) {
+                val width = j.metres("cornice_relief_width_m");
+                val point = u + (u2 - u) * fractions[index]
+                g.maskRelief(
+                    "cornice.${face.name}.flower_${suffix}_" + index.toString().padStart(2, '0'),
+                    native(
+                        point,
+                        -roof.metres("cornice_panel_depth_m") / 2.0 - detail.metres("relief_face_offset_m"),
+                        j.metres("gem_centre_z_m")
+                    ),
+                    px,
+                    runs(relief),
+                    width to width * px.second / px.first,
+                    j.metres("cornice_relief_thickness_m"),
+                    "gilt"
+                )
+            }
+            g.scallop(
+                "swag_${face.name}_$suffix",
+                native(u, 0.0, 0.0),
+                native(u2, 0.0, 0.0),
+                t.metres("swag_lower_z_m"),
+                t.metres("swag_drop_m"),
+                v.scalar("swag_nested_fold_count"),
+                t.metres("fold_amplitude_m"),
+                "crimson_silk",
+                r.count("swag_u"),
+                r.count("swag_v"),
+                v.metres("cloth_thickness_m")
+            )
+            for (
+                (arc, drop) in listOf(t.metres("pearl_valance_sag_m"), t.metres("gold_pearl_sag_m")).withIndex()
+            ) {
+                val z = if (arc == 0) j.metres("gem_centre_z_m") - detail.metres("pearl_arc_top_offset_m") else t
+                    .metres("swag_lower_z_m") - detail.metres("gold_arc_top_offset_m")
+                val beadCount = if (arc == 0) j.count("pearl_valance_count") else j.count("gold_swag_bead_count");
+                val centres = ctx.buffers.vector3Builder()
+                for (q in 0L until beadCount)
+                    centres.append(
+                        native(
+                            u + (u2 - u) * q / (beadCount - 1L),
+                            -detail.metres("face_bead_front_offset_m"),
+                            z - drop * sin(PI * q / (beadCount - 1L))
+                        )
+                    )
+                val radius = if (arc == 0) j.metres("pearl_radius_m") else j.metres("gold_swag_bead_radius_m")
+                g.beads(
+                    "pearl_${face.name}_${suffix}_arc$arc",
+                    centres.freeze(),
+                    ctx.buffers.doubles(beadCount, radius),
+                    if (arc == 0)
+                        "pearl" else "gilt",
+                        r.count("bead_segments"),
+                        r.count("bead_rings")
+                    )
+            }
+            val edge = ctx.buffers.curvePointBuilder()
+            for (q in 0L..r.count("swag_u"))
+                edge.append(
+                    CurvePoint(
+                        native(
+                            u + (u2 - u) * q / r.count("swag_u"),
+                            -detail.metres("cloth_hem_front_offset_m"),
+                            t.metres("swag_lower_z_m") - t.metres("swag_drop_m") * sin(PI * q / r.count("swag_u"))
+                        )
+                    )
+                )
+            g.tube(
+                "swag_${face.name}_$suffix.hem",
+                edge.freeze(),
+                t.metres("gold_swag_rope_radius_m"),
+                "gilt",
+                false,
+                r.count("curve_resolution")
+            )
+            for (k in 0L until t.count("fringe_thread_count_per_swag")) {
+                val s = k.toDouble() / (t.count("fringe_thread_count_per_swag") - 1L);
+                val x = u + (u2 - u) * s;
+                val z = t.metres("swag_lower_z_m") - t.metres("swag_drop_m") * sin(PI * s)
+                g.tube(
+                    "swag_${face.name}_$suffix.fringe_" + k.toString().padStart(2, '0'),
+                    points(
+                        native(x, -detail.metres("cloth_hem_front_offset_m"), z),
+                        native(
+                            x,
+                            -detail.metres("cloth_hem_front_offset_m"),
+                            z - t.metres("fringe_gilt_drop_m")
+                        )
+                    ),
+                    t.metres("fringe_thread_radius_m"),
+                    "gilt",
+                    false,
+                    r.count("curve_resolution")
+                )
+            }
+        }
+        for (n in 0L..count) {
+            if (face.name in listOf("right", "left") && (n == 0L || n == count))
+                continue
+            g.tassel(
+                "tassel_${face.name}_" + n.toString().padStart(2, '0'),
+                native(
+                    station(n),
+                    -detail.metres("tassel_front_offset_m"),
+                    t.metres("swag_lower_z_m") - detail.metres("tassel_top_offset_m")
+                ),
+                t,
+                r
+            )
+        }
+        g.bakePose(
+            root.allObjects.toSet() - before,
+            native(origin.x, origin.y, 0.0),
+            face.yaw
+        )
+    }
+}

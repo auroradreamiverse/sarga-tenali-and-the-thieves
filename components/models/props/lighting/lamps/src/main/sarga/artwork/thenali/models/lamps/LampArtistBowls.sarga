@@ -1,0 +1,369 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+
+// [TEN042-08] Real hollow vessel: measured dense outer section is stored through the
+// source Float32 Vector stage, then normals/inner wall offsets use NumPy Binary64.
+internal suspend fun LampArtistGeometry.bowl(role: String, spec: BoundSourceView, hubRadius: Double? = null): ArtworkObject {
+    val rim = spec.metres("rim_z_m");
+    val depth = spec.metres("depth_m");
+    val radius = spec.metres("body_radius_m")
+    val normalized = v.scalarPairs("bowl_outer_sampled_section_normalized_r_height");
+    val outerBuilder = art.values.vector2dBuilder()
+    for (i in 0L until normalized.size) {
+        val p = MetreVector2.binary32(normalized[i].x * radius, rim + normalized[i].y * depth);
+        outerBuilder.append(MetreVector2(p.x, p.y))
+    }
+    val outer = outerBuilder.freeze();
+    val innerBuilder = art.values.vector2dBuilder()
+    for (i in 0L until outer.size) {
+        val tangent = when (i) {
+            0L -> outer[1L] - outer[0L];
+            outer.size - 1L -> outer[i] - outer[i - 1L];
+            else -> (outer[i + 1L] - outer[i - 1L]) / 2.0
+        }
+        val n = MetreVector2(-tangent.y, tangent.x) / tangent.length;
+        val p = outer[i] + n * details.metres("bowl_wall_thickness_m")
+        innerBuilder.append(MetreVector2(if (i == 0L) 0.0 else max(0.0, p.x), p.y))
+    }
+    val inner = innerBuilder.freeze();
+    val profile = art.values.vector2dBuilder();
+    for (i in 0L until outer.size)
+        profile.append(outer[i]);
+    for (i in inner.size - 1L downTo 0L)
+        profile.append(inner[i])
+    val shell = finish(
+        g.lathe(
+            "$role.closed_hollow_bowl",
+            MetreVector3.binary32(0.0, 0.0, 0.0),
+            profile.freeze(),
+            "polished_brass",
+            r.count("lathe_segments")
+        )
+    )
+    art.assemblies.properties.number(shell, "actual_bowl_wall_thickness_m", details.metres("bowl_wall_thickness_m"));
+    art.assemblies.properties.vector2dSequenceAsJson(shell, "actual_outer_profile_rz_json", outer);
+    art.assemblies.properties.vector2dSequenceAsJson(shell, "actual_inner_profile_rz_json", inner)
+    art.assemblies.properties.integer(shell, "actual_wick_spout_count", spec.count("wick_count"));
+    art.assemblies.properties.integer(shell, "actual_lotus_petal_count", spec.count("lotus_petal_count"))
+    val fractions = craft.scalars("bowl_z_fraction_range");
+    val z0 = rim + depth * fractions[0L];
+    val z1 = rim + depth * fractions[1L]
+    petalBand(
+        "$role.lotus",
+        shell,
+        z0,
+        z1,
+        spec.count("lotus_petal_count"),
+        radius * 0.78,
+        craft.scalar("bowl_leaf_width_pitch_ratio")
+    )
+    ring(
+        "$role.rolled_rim",
+        MetreVector3.binary32(0.0, 0.0, rim),
+        radius * details.scalar("rolled_rim_radius_ratio"),
+        v.metres("bowl_rim_bead_radius_m"),
+        MetreVector3.binary32(0.0, 0.0, 1.0)
+    )
+    val recessZ = rim - depth * details.scalar("lower_recess_depth_fraction")
+    ring(
+        "$role.lower_recess",
+        MetreVector3.binary32(0.0, 0.0, recessZ),
+        radiusAt(outer, recessZ) + details.metres("recess_surface_offset_m"),
+        details.metres("recess_ring_radius_m"),
+        MetreVector3.binary32(0.0, 0.0, 1.0),
+        "aged_bronze"
+    )
+    // [TEN042-09] Oil really contacts the inner vessel and contains the standing boss hole.
+    val oilTop = rim - v.metres("oil_surface_below_rim_m");
+    val oilBottom = oilTop - v.metres("oil_visible_depth_m")
+    val oilPoints = mutableListOf(MetreVector2(radiusAt(inner, oilBottom), oilBottom));
+    for (i in 0L until inner.size)
+        if (inner[i].y>oilBottom && inner[i].y<oilTop)
+            oilPoints.add(inner[i]);
+    oilPoints.add(MetreVector2(radiusAt(inner, oilTop), oilTop))
+    for (i in oilPoints.indices)
+        oilPoints[i] = MetreVector2(oilPoints[i].x + details.metres("oil_wall_contact_embed_m"), oilPoints[i].y)
+    var hubProfile: LargeSequence<MetreVector2> = LargeSequence.inline(emptyList());
+    val oil: ArtworkObject
+    if (hubRadius != null && hubRadius != 0.0) {
+        val hubZ0 = rim - depth - details.metres("hub_bowl_embed_m");
+        val hubZ1 = rim + details.metres("hub_upper_overlap_m")
+        val radii = details.scalars("hub_profile_radius_fractions");
+        val heights = details.scalars("hub_profile_height_fractions");
+        val h = art.values.vector2dBuilder()
+        for (i in 0L until min(radii.size, heights.size))
+            h.append(MetreVector2(hubRadius * radii[i], hubZ0 + (hubZ1 - hubZ0) * heights[i]));
+        hubProfile = h.freeze()
+        val innerOil = mutableListOf(
+            MetreVector2(radiusAt(hubProfile, oilTop) - details.metres("oil_wall_contact_embed_m"), oilTop)
+        )
+        for (i in hubProfile.size - 1L downTo 0L)
+            if (hubProfile[i].y>oilBottom && hubProfile[i].y<oilTop)
+                innerOil.add(
+                    MetreVector2(
+                        hubProfile[i].x - details.metres("oil_wall_contact_embed_m"),
+                        hubProfile[i].y
+                    )
+                )
+        innerOil.add(
+            MetreVector2(
+                radiusAt(hubProfile, oilBottom) - details.metres("oil_wall_contact_embed_m"),
+                oilBottom
+            )
+        )
+        oil = finish(
+            g.lathe(
+                "$role.visible_oil",
+                MetreVector3.binary32(0.0, 0.0, 0.0),
+                LargeSequence.inline(oilPoints + innerOil + listOf(oilPoints.first())),
+                "oil",
+                r.count("lathe_segments")
+            ),
+            true
+        )
+    } else oil = finish(
+        g.lathe(
+            "$role.visible_oil",
+            MetreVector3.binary32(0.0, 0.0, 0.0),
+            LargeSequence.inline(listOf(MetreVector2(0.0, oilBottom)) + oilPoints + listOf(MetreVector2(0.0, oilTop))),
+            "oil",
+            r.count("lathe_segments")
+        )
+    )
+    art.assemblies.properties.number(oil, "actual_oil_top_z_m", oilTop);
+    art.assemblies.properties.number(oil, "actual_oil_bottom_z_m", oilBottom);
+    art.assemblies.properties.string(
+        oil,
+        "actual_vessel_entity",
+        art.assemblies.properties.string(shell, "aurora_entity_id")
+    )
+    if (hubRadius != null && hubRadius != 0.0)
+        finish(
+            g.lathe(
+                "$role.integral_centre_boss",
+                MetreVector3.binary32(0.0, 0.0, 0.0),
+                hubProfile,
+                "polished_brass",
+                r.count("lathe_segments")
+            )
+        )
+    // [TEN042-10] Closed thin-wall spouts and source40-step wick-bend angle solve.
+    val dimensions = spec.metreScalars("spout_length_width_depth_m");
+    val l = dimensions[0L];
+    val w = dimensions[1L];
+    val d = dimensions[2L]
+    val overlap = spec.metres("spout_root_overlap_m");
+    val wick = variant.record("wick_geometry")
+    for (index in 0L until spec.count("wick_count")) {
+        val phase = if (variant.has("wick_phase_deg")) variant.radians("wick_phase_deg") else 0.0;
+        val angle = 2.0 * PI * index / spec.count("wick_count") + phase
+        val radial = MetreVector3.binary32(cos(angle), sin(angle), 0.0);
+        val tangent = MetreVector3.binary32(-radial.y, radial.x, 0.0);
+        val centre = radial * (radius - overlap + l / 2.0)
+        val section = art.values.vector2dBuilder()
+        for (k in 0L..r.count("spout_radial")) {
+            val t = k.toDouble() / r.count("spout_radial");
+            section.append(MetreVector2(t, -d + d * t * t))
+        }
+        for (k in r.count("spout_radial") downTo 0L) {
+            val t = k.toDouble() / r.count("spout_radial");
+            section.append(
+                MetreVector2(
+                    max(0.0, t - details.metres("spout_shell_thickness_m") / (min(l, w) / 2.0)),
+                    -d + d * t * t + details.metres("spout_shell_thickness_m")
+                )
+            )
+        }
+        val suffix = index.toString().padStart(2, '0');
+        val spout = g.lathe(
+            "$role.spout.$suffix",
+            MetreVector3.binary32(0.0, 0.0, 0.0),
+            section.freeze(),
+            "polished_brass",
+            r.count("spout_around")
+        )
+        art.topology.mapMetreVertices(spout) { vertex ->
+            val p = vertex.position;
+            centre + radial * (p.x * l / 2.0) + tangent * (p.y * w / 2.0) + MetreVector3.binary32(0.0, 0.0, rim +
+                    p.z)
+        
+}
+        finish(spout);
+        art.assemblies.properties.integer(spout, "actual_spout_index", index);
+        art.assemblies.properties.numbers(spout, "actual_spout_dimensions_m", listOf(l, w, d));
+        art.assemblies.properties.string(
+            spout,
+            "actual_vessel_entity",
+            art.assemblies.properties.string(shell, "aurora_entity_id")
+        )
+        val seated = wick.metres("seated_length_m");
+        val exposed = wick.metres("exposed_length_m");
+        val total = seated + exposed;
+        val outward = wick.metres("outward_bend_m");
+        var lo = 0.00001;
+        var hi = 2.3
+        repeat(40) {
+            val theta = (lo + hi) / 2.0;
+            if ((1.0 - cos(theta)) / theta<outward / total)
+                lo = theta else hi = theta
+        }
+        val theta = (lo + hi) / 2.0;
+        val bendRadius = total / theta;
+        val start = centre + MetreVector3.binary32(
+            0.0,
+            0.0,
+            rim - d + details.metres("spout_shell_thickness_m") - details.metres("wick_socket_embed_m")
+        )
+        val samples = r.count("wick_path_samples");
+        val charStart = total - wick.metres("charred_tip_length_m");
+        val cottonEnd = charStart + details.metres("wick_charred_overlap_m")
+        // [TEN042-11] Genuine cotton braid strands and independently tapered charred tips.
+        for (
+            piece in listOf(
+                WickPiece("cotton", 0.0, cottonEnd, "cotton_wick"),
+                WickPiece("charred_tip", charStart, total, "charred_tip")
+            )
+        ) {
+            val strands = if (piece.name == "cotton") wick.count("braid_strand_count") else 1L
+            for (strand in 0L until strands) {
+                val path = art.values.curvePointBuilder();
+                val axisPath = art.values.vector3Builder()
+                for (k in 0L..samples) {
+                    val s = piece.start + (piece.end - piece.start) * k / samples;
+                    val a = s / bendRadius
+                    var point = start + radial * (bendRadius * (1.0 - cos(a))) + MetreVector3.binary32(0.0, 0.0, bendRadius *
+                        sin(a));
+                    val t = k.toDouble() / samples
+                    val ratio = if (piece.name == "cotton") {
+                        val normal = radial * cos(a) - MetreVector3.binary32(0.0, 0.0, sin(a));
+                        val phaseAngle = 2.0 * PI * s / wick.metres("braid_pitch_m") + 2.0 * PI * strand / strands
+                        point += (normal * cos(phaseAngle) + tangent * sin(phaseAngle)) * wick.metres("braid_orbit_radius_m");
+                        1.0
+                    } else {
+                        val original = v.scalarPairs("charred_tip_radius_profile_t_ratio");
+                        val swapped = art.values.vector2dBuilder();
+                        for (i in 0L until original.size)
+                            swapped.append(MetreVector2(original[i].y, original[i].x));
+                        radiusAt(swapped.freeze(), t)
+                    }
+                    axisPath.append(point);
+                    path.append(CurvePoint(point, ratio))
+                }
+                val partSuffix = if (piece.name == "cotton") "cotton.strand.$strand" else piece.name
+                val tubeRadius = if (piece.name == "cotton") wick.metres("braid_strand_radius_m") else wick.metres("diameter_m") /
+                2.0
+                val obj = finish(
+                    g.tube(
+                        "$role.wick.$suffix.$partSuffix",
+                        path.freeze(),
+                        tubeRadius,
+                        piece.material,
+                        false,
+                        r.count("curve_resolution")
+                    )
+                );
+                val actualPath = axisPath.freeze();
+                var arcLength = 0.0
+                for (i in 0L until actualPath.size - 1L)
+                    arcLength += (actualPath[i + 1L] - actualPath[i]).length
+                art.assemblies.properties.integer(obj, "actual_wick_index", index);
+                art.assemblies.properties.string(obj, "actual_wick_part", piece.name);
+                art.assemblies.properties.number(obj, "actual_wick_diameter_m", wick.metres("diameter_m"));
+                art.assemblies.properties.number(obj, "actual_centreline_arc_length_m", arcLength)
+                art.assemblies.properties.number(obj, "actual_wick_exposed_length_m", exposed);
+                art.assemblies.properties.number(obj, "actual_wick_seated_length_m", seated)
+                val rootId = art.assemblies.properties.string(root, "aurora_entity_id");
+                art.assemblies.properties.string(obj, "actual_socket_entity", "$rootId.$role.spout.$suffix");
+                art.assemblies.properties.string(obj, "actual_charred_entity", "$rootId.$role.wick.$suffix.charred_tip")
+                art.assemblies.properties.number(obj, "actual_charred_tip_length_m", wick.metres("charred_tip_length_m"));
+                art.assemblies.properties.string(
+                    obj,
+                    "actual_vessel_entity",
+                    art.assemblies.properties.string(shell, "aurora_entity_id")
+                );
+                art.assemblies.properties.vectorSequenceAsJson(obj, "actual_metric_axial_path_xyz_m_json", actualPath)
+                if (piece.name == "cotton") {
+                    art.assemblies.properties.integer(obj, "actual_cotton_braid_strand_index", strand);
+                    art.assemblies.properties.number(obj, "actual_braid_pitch_m", wick.metres("braid_pitch_m"));
+                    art.assemblies.properties.integer(obj, "actual_bundle_strand_count", strands)
+                }
+            }
+        }
+    }
+    return shell
+}
+private data class WickPiece(val name: String, val start: Double, val end: Double, val material: String)
+
+// [TEN042-12] Source free crown petals preserve separate raised/recess layers and
+// the independently measured radius/height profile of their actual carrier.
+internal suspend fun LampArtistGeometry.freeCrownPetals(carrier: ArtworkObject, spec: BoundSourceView) {
+    for (index in 0L until spec.count("count")) {
+        val angle = 2.0 * PI * index / spec.count("count")
+        for (
+            layer in listOf(
+                CrownLayer(
+                    "recess",
+                    spec.metres("width_m") * spec.scalar("margin_width_ratio"),
+                    spec.metres("margin_depth_m"),
+                    "aged_bronze"
+                ),
+                CrownLayer("raised", spec.metres("width_m"), spec.metres("depth_m"), "polished_brass")
+            )
+        ) {
+            val obj = g.leaf(
+                "suspension.crown_petal." + index.toString().padStart(2, '0') + "." + layer.name,
+                MetreVector3.binary32(0.0, 0.0, 0.0),
+                spec.vector("axis_xyz"),
+                spec.metres("height_m"),
+                layer.width,
+                layer.depth,
+                0.0,
+                layer.material,
+                r.count("leaf_along"),
+                r.count("leaf_across")
+            )
+            art.topology.mapMetreVertices(obj) { vertex ->
+                val p = vertex.position;
+                val t = (p.z / spec.metres("height_m")).coerceIn(0.0, 1.0);
+                val wave = sin(PI * t).pow(craft.scalar("source_helper_width_power"));
+                val across = if (wave>1e-8) 2.0 * p.x / (layer.width * wave) else 0.0
+                val height = layer.depth * sin(PI * t) * max(0.0, 1.0 - across * across).pow(spec.scalar("rounded_section_power"));
+                val theta = angle + p.x / spec.metres("guide_radius_m")
+                val radius = radiusAt(spec.metrePairs("radius_height_profile_m"), p.z) + (if (p.y<0.0) height else -height)
+                MetreVector3.binary32(radius * cos(theta), radius * sin(theta), spec.metres("bottom_z_m") +
+                        p.z)
+            
+}
+            finish(obj);
+            art.assemblies.properties.integer(obj, "actual_free_lotus_petal_index", index);
+            art.assemblies.properties.string(
+                obj,
+                "actual_lotus_carrier_entity",
+                art.assemblies.properties.string(carrier, "aurora_entity_id")
+            )
+        }
+    }
+}
+private data class CrownLayer(val name: String, val width: Double, val depth: Double, val material: String)

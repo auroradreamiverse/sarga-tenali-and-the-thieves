@@ -1,0 +1,99 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+
+// [TEN042-16] Full source final metric-UV algorithm. NumPy mean/dot/norm primitives
+// use explicitly selected Binary64 C-order reduction policies; native KD queries
+// receive the original deliberate Float32 mean-triangle conversion.
+internal suspend fun LampGeometry.finishMetricUv() {
+    val policy = v.record("metric_surface_uv_policy")
+    for (obj in root.allObjects) {
+        finish(obj);
+        ctx.blender.topology.triangulate(
+            obj.mesh,
+            ElementSelection.allFaces(obj.mesh),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        ctx.blender.meshes.update(obj.mesh)
+        val layer = ctx.blender.meshes.requireUvLayer(obj.mesh, "Actual surface metres")
+        // The original computes this Float32 origin before its independent NumPy mean.
+        var originalOrigin = NativeVec3.binary32(0.0, 0.0, 0.0);
+        for (vertex in obj.mesh.vertices)
+            originalOrigin += vertex.position;
+        originalOrigin /= obj.mesh.vertices.size.toDouble()
+        val axial = if (
+            ctx.blender.properties.hasNonemptyString(obj, "actual_metric_axial_path_xyz_m_json")
+        ) ctx.blender.properties.readDeclaredVector3dSequence(obj, "actual_metric_axial_path_xyz_m_json") else null
+        val axialTree = if (axial != null) ctx.blender.queries.kdTree(axial.size - 1L) else null
+        if (axial != null) {
+            for (index in 0L until axial.size - 1L) {
+                val a = axial[index];
+                val b = axial[index + 1L]
+                requireNotNull(axialTree).insert(
+                    (
+                        NativeVec3.binary32(a.x, a.y, a.z) + NativeVec3.binary32(b.x, b.y, b.z)
+                    ) / 2.0,
+                    index
+                )
+            };
+            requireNotNull(axialTree).balance()
+        }
+        val coordinates = ctx.buffers.vector3dBuilder();
+        for (vertex in obj.mesh.vertices) {
+            val p = vertex.position;
+            coordinates.append(Vector3d(p.x, p.y, p.z))
+        };
+        val points = coordinates.freeze()
+        val uvOrigin = ctx.numerics.meanAxis0(points, NumericReduction.NUMPY_BINARY64_C_ORDER)
+        for (face in obj.mesh.polygons) {
+            val ids = face.vertexIndices;
+            require(ids.size == 3);
+            val a = points[ids[0]];
+            val b = points[ids[1]];
+            val c = points[ids[2]]
+            var normal = (b - a).cross(c - a);
+            val magnitude = normal.length;
+            require(magnitude>1e-20) {
+                "Actual nondegenerate triangle required for metre UV"
+            };
+            normal /= magnitude
+            var seed = policy.vector64("primary_axis_xyz");
+            if (abs(seed.dot(normal))>policy.scalar("alternate_axis_dot_threshold"))
+                seed = policy.vector64("alternate_axis_xyz")
+            var axis = seed - normal * seed.dot(normal);
+            axis /= axis.length;
+            var other = normal.cross(axis)
+            if (axial != null) {
+                val centre64 = ctx.numerics.meanAxis0(LargeSequence.inline(listOf(a, b, c)), NumericReduction
+                    .NUMPY_BINARY64_C_ORDER)
+                val nearest = requireNotNull(axialTree).nearest(NativeVec3.binary32(centre64.x, centre64.y, centre64
+                    .z));
+                val index = nearest.index
+                var direction = axial[index + 1L] - axial[index];
+                direction /= direction.length;
+                val projected = direction - normal * direction.dot(normal);
+                val length = projected.length
+                other = if (length>policy.scalar("axial_direction_minimum_tangent_fraction")) projected / length else axis
+                    .copy()
+                axis = other.cross(normal);
+                axis /= axis.length
+            }
+            for (corner in face.corners) {
+                val p = points[corner.vertexIndex] - uvOrigin;
+                ctx.blender.meshes.setCornerUv(layer, corner.index, NativeVec2.binary32(p.dot(axis), p.dot(other)))
+            }
+        }
+        ctx.blender.properties.boolean(obj, "actual_metric_triangle_uv", true);
+        ctx.blender.properties.string(
+            obj,
+            "aurora_whole_asset_owner",
+            ctx.blender.properties.string(root, "aurora_entity_id")
+        )
+    }
+}

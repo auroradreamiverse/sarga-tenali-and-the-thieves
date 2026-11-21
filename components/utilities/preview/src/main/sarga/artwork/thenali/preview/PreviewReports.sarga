@@ -1,0 +1,184 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.video.model.*
+
+// A typed report projection keeps the exact original JSON layout, nulls,
+// numeric kinds and conditional branches. The SDK validates and encodes it; no project writer remains.
+// field/record/rows are aliases for common registered reportBindings, not renderer callbacks.
+// [PREVIEW-32] Explicit report projection preserves original JSON field names and
+internal fun PreviewSchema.previewManifest(environment: Boolean): BoundFragment<PreviewManifestSpec> {
+    val selectionProjection = reportRecord(PreviewReportKey.Selection) {
+        field("source_scene", PreviewSelectionKey.SourceScene)
+        field("preview_scene", PreviewSelectionKey.PreviewScene)
+        field("declared_geometry", PreviewSelectionKey.DeclaredGeometrySorted)
+        field("excluded_source_objects", PreviewSelectionKey.ExcludedSourceObjectsSorted)
+    }
+    val textureProjection = reportRows(PreviewReportKey.TexturesSortedByName) {
+        field("name", PreviewTextureKey.Name)
+        field("source", PreviewTextureKey.NativeSourceName)
+        field("packed", PreviewTextureKey.Packed)
+        field("tile_numbers", PreviewTextureKey.TileNumbersOrEmpty)
+    }
+    val turntableCameraProjection = reportRecord(PreviewReportKey.TurntableCamera) {
+        field("projection", PreviewCameraKey.ProjectionSourceName)
+        field("rotation_envelope_half_extents", PreviewCameraKey.RotationEnvelopeHalfExtents)
+        field("distance", PreviewCameraKey.DistanceMetres)
+        field("ortho_scale", PreviewCameraKey.OrthoScaleMetresOrNull)
+        field("framing_margin", from(framingMargin))
+        field("location", PreviewCameraKey.NativeLocation)
+    }
+    val tourCameraProjection = reportRecord(PreviewReportKey.EnvironmentTour) {
+        field("mode", constant("interior_camera_tour"))
+        field("architecture_static", constant(true))
+        field("camera_bounds_xyz_m", from(cameraBounds))
+        field("shots", reportRows(PreviewTourKey.Shots) {
+            field("name", PreviewShotKey.Name)
+            field("frame_start", PreviewShotKey.FirstFrame)
+            field("frame_end", PreviewShotKey.LastFrame)
+            field("position_start_m", PreviewShotKey.AuthoredPositionStart)
+            field("position_end_m", PreviewShotKey.AuthoredPositionEnd)
+            field("target_start_m", PreviewShotKey.AuthoredTargetStart)
+            field("target_end_m", PreviewShotKey.AuthoredTargetEnd)
+            field("lens_mm", PreviewShotKey.AuthoredLensMillimetres)
+            field("camera_object", PreviewShotKey.NativeCameraName)
+        })
+        field("actual_instance_boxes_checked", PreviewTourKey.ActualInstanceBoxesChecked)
+        field("camera_positions_checked", PreviewTourKey.CameraPositionsChecked)
+        field("required_camera_clearance_m", from(clearance))
+        field("minimum_actual_instance_box_clearance_m", PreviewTourKey.MinimumActualInstanceBoxClearance)
+        field("camera_route_positions_m", PreviewTourKey.NativeRoutePositions)
+        field("cuts_only_between_declared_shots", constant(true))
+    }
+    val deviceProjection = reportChoice(PreviewReportKey.Device, cases = reportCases(
+        NonCycles to reportRecord { field("engine", PreviewDeviceKey.Engine) },
+        CyclesCPU to reportRecord {
+            field("requested", PreviewDeviceKey.Requested)
+            field("selected", PreviewDeviceKey.Selected)
+            field("devices", reportRows(PreviewDeviceKey.ActiveDevices) {
+                field("name", PreviewDeviceEntryKey.Name); field("type", PreviewDeviceEntryKey.Type)
+            })
+        },
+        CyclesGPU to reportRecord {
+            field("requested", PreviewDeviceKey.Requested)
+            field("selected", PreviewDeviceKey.Selected)
+            field("devices", reportRows(PreviewDeviceKey.ActiveDevices) {
+                field("name", PreviewDeviceEntryKey.Name); field("type", PreviewDeviceEntryKey.Type)
+            })
+            field("metal_binary_archives", PreviewDeviceKey.MetalBinaryArchivesOrNull)
+        }))
+    val turnInspectionProjection = reportRows(PreviewReportKey.QuarterTurnInspections) {
+        field("frame", PreviewInspectionKey.Subframe)
+        field("degrees", PreviewInspectionKey.ActualNativeRotationDegrees)
+    }
+    val tourInspectionProjection = reportRows(PreviewReportKey.ShotMidpointInspections) {
+        field("frame", PreviewInspectionKey.Frame)
+        field("shot", PreviewInspectionKey.Shot)
+        field("camera_location", PreviewInspectionKey.NativeCameraLocation)
+    }
+    return PreviewManifestSpec.bind(report = PreviewReportV1,
+        bindings = reportBindings(PreviewSourceManifestV1) {
+            field(PreviewSourceManifestV1.preview_mode, constant(if (environment) "interior_camera_tour" else "prop_turntable"))
+            field(PreviewSourceManifestV1.architecture_static, constant(environment))
+            field(PreviewSourceManifestV1.utility_export, constant(if (environment) "render_environment" else "render_turntable"))
+            field(PreviewSourceManifestV1.utility_id, constant(UTILITY_NAME))
+            field(PreviewSourceManifestV1.utility_version, constant("1.0.0"))
+            field(PreviewSourceManifestV1.component_id, PreviewReportKey.SourceComponentId)
+            field(PreviewSourceManifestV1.component_version, PreviewReportKey.SourceVersion)
+            field(PreviewSourceManifestV1.source_output, PreviewReportKey.SourceOutput)
+            field(PreviewSourceManifestV1.measurement_id, from(measurementId))
+            field(PreviewSourceManifestV1.source_sha256, PreviewReportKey.SourceSha256)
+            field(PreviewSourceManifestV1.source_unchanged, PreviewReportKey.SourceUnchanged)
+            field(PreviewSourceManifestV1.source_geometry_count, PreviewReportKey.SourceGeometryCount)
+            field(PreviewSourceManifestV1.materials, PreviewReportKey.MaterialNamesSorted)
+            field(PreviewSourceManifestV1.selection, selectionProjection)
+            field(PreviewSourceManifestV1.declared_entity_ids, PreviewReportKey.DeclaredEntityIdsSorted)
+            field(PreviewSourceManifestV1.textures, textureProjection)
+            field(PreviewSourceManifestV1.bounds_min, PreviewReportKey.BoundsMinimum)
+            field(PreviewSourceManifestV1.bounds_max, PreviewReportKey.BoundsMaximum)
+            field(PreviewSourceManifestV1.pivot, PreviewReportKey.Pivot)
+            field(PreviewSourceManifestV1.camera, if (environment) tourCameraProjection else turntableCameraProjection)
+            field(PreviewSourceManifestV1.axis, if (environment) constant(null) else PreviewReportKey.RotationAxisName)
+            // Original environment report is integer zero; prop angle reports are Binary64 degrees.
+            if (environment) field(PreviewSourceManifestV1.rotation_degrees, constant(0L))
+            else field(PreviewSourceManifestV1.rotation_degrees, from(rotationDegrees),
+                codec = ReportNumberCodec.Quantity(unit = AngleUnit.DEGREE, numberKind = Binary64))
+            field(PreviewSourceManifestV1.duration_seconds, PreviewReportKey.ActualDurationSeconds)
+            field(PreviewSourceManifestV1.fps, PreviewReportKey.Fps)
+            field(PreviewSourceManifestV1.frame_count, PreviewReportKey.FrameCount)
+            field(PreviewSourceManifestV1.resolution, PreviewReportKey.Resolution)
+            field(PreviewSourceManifestV1.engine, PreviewReportKey.Engine)
+            field(PreviewSourceManifestV1.samples, PreviewReportKey.Samples)
+            field(PreviewSourceManifestV1.render_device, deviceProjection)
+            field(PreviewSourceManifestV1.blender_version, PreviewReportKey.NativeVersion)
+            // [PREVIEW-04] Manifest paths are owner-relative where possible, otherwise filenames.
+            field(PreviewSourceManifestV1.video, PreviewReportKey.VideoWorkspaceRelativeOrFilename)
+            field(PreviewSourceManifestV1.preview_scene, PreviewReportKey.SceneWorkspaceRelativeOrFilename)
+            field(PreviewSourceManifestV1.encoding, constant("ffmpeg/libx264"))
+            field(PreviewSourceManifestV1.video_probe, PreviewReportKey.VideoProbeWithRelativeFilename)
+            field(PreviewSourceManifestV1.frames_directory, PreviewReportKey.FramesWorkspaceRelativeOrFilename)
+            field(PreviewSourceManifestV1.temporary_frames_removed_after_encoding, PreviewReportKey.TemporaryFramesRemoved)
+            field(PreviewSourceManifestV1.stills, PreviewReportKey.StillsWorkspaceRelativeOrFilename)
+            field(PreviewSourceManifestV1.inspection_angles, if (environment) tourInspectionProjection else turnInspectionProjection)
+            field(PreviewSourceManifestV1.video_sha256, PreviewReportKey.VideoSha256)
+            field(PreviewSourceManifestV1.video_bytes, PreviewReportKey.VideoBytes)
+        }, pathBase = WorkspaceRelativeOrFilename, keepNullFields = true)
+}
+
+// Registered typed alias of the original manifest layout; no source field is inferred or dropped.
+internal object PreviewSourceManifestV1 : RegisteredReportSchema("thenali-preview-source-manifest", 1) {
+    val preview_mode = field("preview_mode", ReportType.Text)
+    val architecture_static = field("architecture_static", ReportType.Boolean)
+    val utility_export = field("utility_export", ReportType.Text)
+    val utility_id = field("utility_id", ReportType.Text)
+    val utility_version = field("utility_version", ReportType.Text)
+    val component_id = field("component_id", ReportType.Text)
+    val component_version = field("component_version", ReportType.Text)
+    val source_output = field("source_output", ReportType.Text)
+    val measurement_id = field("measurement_id", ReportType.NullableText)
+    val source_sha256 = field("source_sha256", ReportType.Text)
+    val source_unchanged = field("source_unchanged", ReportType.Boolean)
+    val source_geometry_count = field("source_geometry_count", ReportType.Integer)
+    val materials = field("materials", ReportType.TextSequence)
+    val selection = field("selection", ReportType.ClosedProjectedRecord)
+    val declared_entity_ids = field("declared_entity_ids", ReportType.TextSequence)
+    val textures = field("textures", ReportType.ClosedProjectedRecordSequence)
+    val bounds_min = field("bounds_min", ReportType.Vector3Binary64)
+    val bounds_max = field("bounds_max", ReportType.Vector3Binary64)
+    val pivot = field("pivot", ReportType.Vector3Binary64)
+    val camera = field("camera", ReportType.ClosedProjectedRecord)
+    val axis = field("axis", ReportType.NullableText)
+    val rotation_degrees = field("rotation_degrees", ReportType.OneOf(ReportType.Integer, ReportType.Binary64))
+    val duration_seconds = field("duration_seconds", ReportType.Binary64)
+    val fps = field("fps", ReportType.Integer)
+    val frame_count = field("frame_count", ReportType.Integer)
+    val resolution = field("resolution", ReportType.IntegerPair)
+    val engine = field("engine", ReportType.Text)
+    val samples = field("samples", ReportType.Integer)
+    val render_device = field("render_device", ReportType.ClosedProjectedRecord)
+    val blender_version = field("blender_version", ReportType.Text)
+    val video = field("video", ReportType.Text)
+    val preview_scene = field("preview_scene", ReportType.Text)
+    val encoding = field("encoding", ReportType.Text)
+    val video_probe = field("video_probe", ReportType.AdmittedRecord)
+    val frames_directory = field("frames_directory", ReportType.Text)
+    val temporary_frames_removed_after_encoding = field("temporary_frames_removed_after_encoding", ReportType.Boolean)
+    val stills = field("stills", ReportType.TextSequence)
+    val inspection_angles = field("inspection_angles", ReportType.ClosedProjectedRecordSequence)
+    val video_sha256 = field("video_sha256", ReportType.Text)
+    val video_bytes = field("video_bytes", ReportType.Integer)
+}

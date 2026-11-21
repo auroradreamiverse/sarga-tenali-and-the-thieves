@@ -1,0 +1,90 @@
+package artwork.thenali.assemblies.floor
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+
+// [TEN019-01] Original identity, exact saved children and single complete-floor output.
+class FloorComplete : ArtistBlenderComponent<FloorCompleteSchema>(FloorCompleteSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-floor", "1.0.0")
+    private val bodyInput = modelInput("floor_body", source = ComponentOutputRef("tenali-court-floor-body", "1.0.0", "floor_body"), cardinality = Cardinality.exactly(1L))
+    private val panelInput = modelInput("panel_field", source = ComponentOutputRef("tenali-court-floor-panel-field", "1.0.0", "panel_field"), cardinality = Cardinality.exactly(1L))
+    private val inlayInput = modelInput("inlay_network", source = ComponentOutputRef("tenali-court-floor-inlay-network", "1.0.0", "inlay_network"), cardinality = Cardinality.exactly(1L))
+    private val result = output("complete_floor", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.floor.assembly.complete_floor")), cardinality = Cardinality.exactly(1L))
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    // [TEN019-02] Original root, actual-source subset packet and declared result observations retain exact codecs.
+    private val root = componentRoot(from(schema.name), roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)),
+        property("aurora_component_version", NativeMetadataType.Text, text("1.0.0")),
+        property("aurora_component_type", NativeMetadataType.Text, text("assembly")), snapshot,
+        sourceArtifactsProperty("aurora_source_artifacts_json", schema.sourceOccurrences, ConfigurationFormat.JSONSortedKeys,
+            ArtifactRecordCodec.ProjectedMap(key = InputId, duplicates = LastDeclaredWins, fields = recordFields(
+                alias("component_id", ProducerComponentId), alias("version", ProducerVersion), alias("output", OutputId),
+                alias("entity_id", SelectedEntityId), alias("sha256", ActualContentSHA256), alias("path", ResolvedAbsolutePath)))),
+        reportProperty("actual_bounds_xyz_m", AssemblyReportV1, reportBindings(AssemblyReportV1) {
+            field(AssemblyReportV1.actualBounds, AxisPairsXYZMetresV1) }, ConfigurationFormat.JSON),
+        resultProperty("saved_child_count", AssemblyReportV1.savedChildCount, NativeMetadataType.Integer),
+        resultProperty("saved_child_geometry_preserved", AssemblyReportV1.sourceDataIdentityPreserved, NativeMetadataType.Boolean),
+        resultProperty("all_shared_resource_identities_unique", ResourceSharingReportV1.identitiesUnique, NativeMetadataType.Boolean),
+        property("top_contacts_z_m", NativeMetadataType.Length(LengthUnit.METRE), from(schema.finishedSurfaceZM))))
+    override fun buildChoice() = artistBuild {
+        // [TEN019-03] Independent footprint, photographic carrier, bedding and flush-surface relationships; no child rebuild.
+        requireSources(measurements.settings(schema.sourceRequirements))
+        val bodyFootprints = SourceValueRef(bodyInput, MetadataKey.configurationField<RectangleBoundsList>("aurora_parameters_json", "bedding_footprints_xyxy_m"))
+        requireSource(input(bodyInput), SourceExpectations(SpecList.of(
+            SourceCheck.EqualSource(bodyFootprints, SourceValueRef(panelInput, MetadataKey.configurationField<RectangleBoundsList>("aurora_parameters_json", "inlay_exclusion_rectangles_xyxy_m"))),
+            SourceCheck.EqualSource(bodyFootprints, SourceValueRef(inlayInput, MetadataKey.configurationField<RectangleBoundsList>("aurora_parameters_json", "carrier_rectangles_xyxy_m"))),
+            SourceCheck.EqualSource(SourceValueRef(bodyInput, MetadataKey.configurationField<CarrierWarpSpec>("aurora_parameters_json", "carrier_x_edge_splay")),
+                SourceValueRef(panelInput, MetadataKey.configurationField<CarrierWarpSpec>("aurora_parameters_json", "carrier_x_edge_splay"))),
+            SourceCheck.EqualSource(SourceValueRef(bodyInput, MetadataKey.configurationField<CarrierWarpSpec>("aurora_parameters_json", "carrier_x_edge_splay")),
+                SourceValueRef(inlayInput, MetadataKey.configurationField<CarrierWarpSpec>("aurora_parameters_json", "carrier_x_edge_splay"))),
+            SourceCheck.EqualSource(SourceValueRef(bodyInput, MetadataKey.configurationField<Length>("aurora_parameters_json", "contact_frames.panel_bed.z_m")),
+                SourceValueRef(panelInput, MetadataKey.configurationField<Length>("aurora_parameters_json", "tile_z_range_m.0"))),
+            SourceCheck.EqualSource(SourceValueRef(bodyInput, MetadataKey.configurationField<Length>("aurora_parameters_json", "contact_frames.inlay_bed.z_m")),
+                SourceValueRef(inlayInput, MetadataKey.configurationField<Length>("aurora_parameters_json", "z_range_m.0"))))))
+        requireSource(input(panelInput), SourceExpectations(SpecList.of(SourceCheck.MetadataEquals(
+            MetadataKey.configurationField<Length>("aurora_parameters_json", "tile_z_range_m.1"), measurements.value(schema.finishedSurfaceZM)))))
+        requireSource(input(inlayInput), SourceExpectations(SpecList.of(SourceCheck.MetadataEquals(
+            MetadataKey.configurationField<Length>("aurora_parameters_json", "z_range_m.1"), measurements.value(schema.finishedSurfaceZM)))))
+        // [TEN019-05] [TEN019-06] Resource identity is only the candidate key; exact actual image bytes/raw parameters/recursive graphs prove sharing.
+        val identity = IdentitySelectionSpec(keys = SpecList.of(NativePropertyKey("aurora_entity_id")), missing = SkipFalsyEntityV1)
+        val graph = NativeGraphFingerprintSpec(method = SourceSortedShaderGraphV1, parameters = NativePropertyKey("aurora_parameters_json"),
+            imageIdentity = NativePropertyKey("aurora_entity_id"), imageContent = ImageContentObservationRef.PriorImageSharingPass,
+            serialization = PythonSortedKeysJsonV1, hash = SHA256)
+        val sharing = ResourceSharingSpec(scope = NativeResourceScope.ManagedCandidate,
+            images = ImageSharingSpec(identity, Float32BytesSizeColourSpaceV1),
+            groups = GroupSharingSpec(identity, RawParametersAndGraphV1, NativePropertyKey("aurora_parameters_json"), graph),
+            materials = MaterialSharingSpec(identity, RawParametersAndGraphV1, NativePropertyKey("aurora_parameters_json"), graph),
+            order = KeepFirstNativeCollectionOrder, method = VerifyThenRemapV1)
+        // [TEN019-07] [TEN019-08] Exact appended source hierarchy, shared data, measured TR matrices and original naming/provenance.
+        val policy = AssemblyPolicy(reuse = CopyObjectsSharedData, transforms = PlacementTimesSavedWorld,
+            sourceAdmission = AppendExactNamedCollections, sourceHash = ObserveActualBytes,
+            resourceSharing = sharing, sharingStage = AfterSourceAdmissionBeforeHierarchyCopy,
+            hierarchy = HierarchyCopySpec(objectName = textExpression("{destination.name}__{source.name}"),
+                collectionName = textExpression("{destination.name}.{source.name}"),
+                sourceIdentity = "aurora_source_entity_id", entity = textExpression("{instance.entity}.{source.entity}"),
+                childRecord = SourceRowSnapshot(ConfigurationFormat.JSONSortedKeys)),
+            unitScale = RequireExactlyOne, matrix = TranslationThenNativeEulerXYZ, existingMembers = ReuseExactSource,
+            publication = ContributeToParent, report = AssemblyReportSpec(AssemblyReportV1, bounds = NativeStoredObjectBoundBoxCornersWorldV1))
+        val complete = create(assemblies.assemble(measurements.settings(schema.assembly(root, policy))), root)
+        // [TEN019-09] All owned object bound-box corners, source geometry identity and exact child cardinality are independent acceptance gates.
+        requireOutput(complete, ModelRequirements(SpecList.of(
+            ModelRequirement.BoundsWithin(measurements.value(schema.bounds), measurements.value(schema.surfaceToleranceM), NativeStoredObjectBoundBoxCornersWorldV1),
+            ModelRequirement.SavedChildCountEquals(measurements.value(schema.instances).size), ModelRequirement.SharedSourceDataIdentity)))
+        output(result, complete)
+    }
+    // [TEN019-99] Original owner-tagged stored parameter snapshot; edited mesh reconstruction is not implied.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

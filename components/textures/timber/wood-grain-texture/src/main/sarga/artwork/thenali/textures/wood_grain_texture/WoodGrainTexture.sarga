@@ -1,0 +1,83 @@
+package artwork.thenali.textures.wood_grain_texture
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+
+/** Exact group identity, metric input and ordered output interface.
+ * The SDK owns noise/math nodes, sockets, links and coordinate writes.
+ * Source coordinate order and independent normalized 4D occurrences remain explicit.
+ * The distinctive source field equations are authored directly below.
+ */
+// [TEN103-01] Bind the complete separate schema and delegate file parsing to Sarga.
+class WoodGrainTexture : ArtistBlenderComponent<WoodGrainTextureSchema>(WoodGrainTextureSchema::class) {
+    override val identity = ComponentIdentity("tenali-wood-grain-texture", "1.0.0")
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
+    // [TEN103-02] Create the owned reusable shader group with the unchanged IDs and channels.
+    private val textureRole = role("texture", nativeName = from(schema.name), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entity_id)), snapshot,
+        snapshotProperty("aurora_sockets_json", SchemaSelection("values.channels"), ConfigurationFormat.JSON)))
+    private val coordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"),
+        PhysicalVector3Type(LengthUnit.METRE), default = null, domain = CoordinateSpace.Object)
+    private val textureInterface = TextureGroupInterface(inputs = SpecList.of(coordinates), outputs = SpecList.of(
+        TypedSocketKey(SocketName("grain_mask"), ScalarType.binary64(), Output),
+        TypedSocketKey(SocketName("height_m"), LengthType(LengthUnit.METRE), Output),
+        TypedSocketKey(SocketName("roughness_modulation"), ScalarType.binary64(), Output)), interfaceOrder = schema.channelOrder)
+    private val textureOutput = textureOutput("texture", textureRole, textureInterface,
+        entities = listOf(NativeEntityId("tenali.pillar.texture.wood_grain")), cardinality = Cardinality.exactly(1L))
+
+    override fun buildChoice() = artistBuild {
+        // [TEN103-04] Translate, then Euler-XYZ rotate, then scale in the original metric object frame.
+        val metric = CoordinateSpec.Transform(source = CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)),
+            origin = measurements.value(schema.coordinateOrigin), rotation = measurements.value(schema.coordinateRotation),
+            scale = measurements.value(schema.coordinateScale), order = CoordinateTransformOrder.SubtractRotateScale,
+            method = CoordinateMappingMethod.MetricMappingV1)
+        // [TEN103-03] [TEN103-05] The owning recipe preserves these source construction steps and their exact declared controls.
+        val broad = fields.noiseNode(NoiseFieldSpec(method = NoiseMethod.NativeFbm4DV1,
+            coordinates = metric, domain = FieldDomain.Explicit(metric), scale = NoiseScaleInput.PhysicalWavelength(measurements.value(schema.broadWavelength)),
+            detail = scalar(2.0), roughness = scalar(0.6), seed = count(0L), w = measurements.value(schema.seed),
+            dimensions = NoiseDimensions.FourD, distortion = scalar(0.0),
+            lacunarity = measurements.value(schema.noise_lacunarity), normalize = literal(true), name = text("Broad longitudinal heartwood grain")))
+        val colourOffset = fields.arithmetic(ArithmeticFieldSpec<ScalarVector3>(ArithmeticOperation.VectorSubtract,
+            SpecList.of(ShaderValue.Link(broad.colour), ShaderValue.Literal(literal(ScalarVector3(0.5, 0.5, 0.5)))),
+            clamp = false, conversion = FieldConversion.LinearColourToVector))
+        val warp = fields.multiply(colourOffset, measurements.value(schema.grainWarp))
+        // [TEN103-06] Broad longitudinal heartwood warps only X/Y; fine fibres retain their own anisotropic scales.
+        val warped = CoordinateSpec.Input(fields.add(fields.coordinates(metric), warp))
+        val fine = fields.noiseNode(NoiseFieldSpec(method = NoiseMethod.NativeFbm4DV1,
+            coordinates = warped, domain = FieldDomain.Explicit(warped), scale = NoiseScaleInput.PhysicalWavelength(measurements.value(schema.fineWavelength)),
+            detail = measurements.value(schema.fibre_detail), roughness = measurements.value(schema.fibre_roughness), seed = count(0L), w = measurements.value(schema.seed) + scalar(1.0),
+            dimensions = NoiseDimensions.FourD, distortion = scalar(0.0),
+            lacunarity = measurements.value(schema.noise_lacunarity), normalize = literal(true), name = text("Fine wood fibres")))
+        val blended = fields.add(fields.multiply(broad.factor, measurements.value(schema.broad_grain_weight)),
+            fields.multiply(fine.factor, scalar(1.0) - measurements.value(schema.broad_grain_weight)))
+        val contrast = fields.mapRange(MapRangeFieldSpec(value = blended,
+            fromMinimum = measurements.value(schema.grain_mask_black_point), fromMaximum = measurements.value(schema.grain_mask_white_point),
+            toMinimum = scalar(0.0), toMaximum = scalar(1.0), interpolation = RangeInterpolation.Linear, clamp = literal(true), steps = null,
+            zeroSpan = MapRangeZeroSpan.NativeZero, method = MapRangeMethod.NativeMapRangeV1))
+        val height = fields.multiply(fields.subtract(fine.factor, scalar(0.5)), measurements.value(schema.micro_bump_amplitude_m))
+        val roughness = fields.subtract(fields.multiply(contrast, scalar(2.0)), scalar(1.0))
+        val texture = realizeTexture(textures.group(TextureGroupSpec(fakeUser = literal(true), 
+            name = measurements.value(schema.name), inputs = SpecList.of(coordinates), outputs = SpecList.of(
+                TextureOutputSpec(SocketId("grain_mask"), SocketName("grain_mask"), ScalarType.binary64(), contrast),
+                TextureOutputSpec(SocketId("height_m"), SocketName("height_m"), LengthType(LengthUnit.METRE), height),
+                TextureOutputSpec(SocketId("roughness_modulation"), SocketName("roughness_modulation"), ScalarType.binary64(), roughness)),
+            method = TextureGroupMethod.OrderedNativeFieldsV1, interfaceOrder = measurements.settings(schema.channelOrder))), textureRole)
+        output(textureOutput, texture)
+    }
+    // Original stored controls are captured as declared provenance.
+    // [TEN103-07] The Python capture scans owned metadata and fails when absent.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.NodeGroup, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

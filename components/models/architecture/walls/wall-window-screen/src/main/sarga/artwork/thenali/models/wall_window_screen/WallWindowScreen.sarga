@@ -1,0 +1,105 @@
+package artwork.thenali.models.wall_window_screen
+
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.architecture.*
+
+// Tentative artist composition;original ports,resources and complete source schema retained.
+class WallWindowScreen : ArtistBlenderComponent<WallWindowScreenSchema>(WallWindowScreenSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-wall-window-screen", "1.0.0")
+    val in_wall_stone = input(
+        "wall_stone",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-stone-material", "1.0.0", "wall_stone"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_screen_stone = input(
+        "screen_stone",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-stone-material", "1.0.0", "screen_stone"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_accent_blue = input(
+        "accent_blue",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_blue"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_gilt_material = input(
+        "gilt_material",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val out_window_lower = output(
+        "window_lower",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.walls.model.window_lower")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val variant_window_lower = outputVariant(out_window_lower, "lower")
+    val out_window_clerestory = output(
+        "window_clerestory",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.walls.model.window_clerestory")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val variant_window_clerestory = outputVariant(out_window_clerestory, "clerestory")
+    val out_window_upper = output(
+        "window_upper",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.walls.model.window_upper")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val variant_window_upper = outputVariant(out_window_upper, "upper")
+    val collectionOutputs = mapOf(
+        "window_lower" to out_window_lower,
+        "window_clerestory" to out_window_clerestory,
+        "window_upper" to out_window_upper
+    )
+
+
+    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
+    override fun buildChoice()=artistBuild {
+        val source=measurements.boundView(schema.artistBindings)
+        files.backupVersions(0L)
+        val materials=source.records("saved_bindings").associate { b -> b.text("input_id") to
+            assets.materialByEntity(EntityMaterialLoadSpec(inputId=b.text("input_id"),producerComponent=b.text("component_id"),
+                producerVersion=b.text("version"),output=b.text("output_name"),entity=b.text("entity_id"),
+                entityProperty=NativePropertyKey("aurora_entity_id"),method=AppendAllThenFirstEntityV1,reuse=ArtifactIdentity)) }
+        for((name,key)in listOf("lower" to out_window_lower,"clerestory" to out_window_clerestory,"upper" to out_window_upper)) {
+            val eid="tenali.walls.model.window_"+name
+            val root=assemblies.collection(role(eid,nativeName=constant("window_"+name),properties=roleProperties(
+                property("aurora_entity_id",NativeMetadataType.Text,constant(eid)),
+                property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-wall-window-screen")),
+                property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0")),parameters,
+                property("variant",NativeMetadataType.Text,constant(name)),
+                property("mount_origin",NativeMetadataType.Text,constant("Exact rough-opening centre; localX horizontal, localZ vertical, interior negativeY")))))
+            WindowScreenArtist(this,source,root,eid,name,materials).compose()
+            output(key,assemblies.finishCollection(root))
+        }
+    }
+    override fun captureChoice()=artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
+            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

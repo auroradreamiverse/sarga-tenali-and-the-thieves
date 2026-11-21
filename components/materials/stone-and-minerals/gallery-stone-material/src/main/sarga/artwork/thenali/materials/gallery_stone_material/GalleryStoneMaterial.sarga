@@ -1,0 +1,102 @@
+package artwork.thenali.materials.gallery_stone_material
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+/** Complete source schema, exact saved groups and ordered source receipts.
+ * Independent pale-stone material role, display pigment and fresh socket assignments.
+ * The SDK owns current-normal projection, six shared group occurrences,
+ * normalized YZ/XZ/XY weights and ordered channel reduction. Only the mineral palette remains below.
+ */
+// [TEN035-01] Bind the full separate schema; framework owns all configuration parsing and publication.
+class GalleryStoneMaterial : ArtistBlenderComponent<GalleryStoneMaterialSchema>(GalleryStoneMaterialSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-gallery-stone-material", "1.0.0")
+    private val grainInput = inputPort("mineral_grain", ArtworkTextureGroup.contract,
+        source = ComponentOutputRef("tenali-court-gallery-stone-texture", "1.0.0", "mineral_grain"), cardinality = Cardinality.exactly(1L))
+    private val veinsInput = inputPort("pale_veins", ArtworkTextureGroup.contract,
+        source = ComponentOutputRef("tenali-court-gallery-stone-texture", "1.0.0", "pale_veins"), cardinality = Cardinality.exactly(1L))
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
+    // [TEN035-03] All surfaces remain independently owned local materials with original names and parameter provenance.
+    private val surfaceRole = role("pale_stone", nativeName = from(schema.finish_name), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, from(schema.finish_entity_id)), snapshot,
+        snapshotProperty("aurora_surface_values_json", SchemaSelection("values.surfaces.0"), ConfigurationFormat.JSON),
+        sourceArtifactsProperty("aurora_source_artifacts_json", schema.sourceOccurrences, ConfigurationFormat.JSON, ArtifactRecordCodec.SourceArtifactRecordV1),
+        property("coordinate_contract", NativeMetadataType.Text, from(schema.coordinate_contract))))
+    private val surfaceOutput = output("pale_stone", ArtworkMaterial.contract,
+        entities = listOf(NativeEntityId("tenali.court.furnishings.material.gallery_stone_material.pale_stone")), cardinality = Cardinality.exactly(1L))
+    private val coordinates = TypedSocketKey(SocketName("Coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), Input)
+    private val grainSource = FieldSourceId("mineral_grain")
+    private val veinsSource = FieldSourceId("pale_veins")
+    private val cloudKey = TypedChannelKey("cloud", ScalarType.binary64())
+    private val whiteKey = TypedChannelKey("white", ScalarType.binary64())
+    private val warmKey = TypedChannelKey("warm", ScalarType.binary64())
+    private val heightKey = TypedChannelKey("height", LengthType(LengthUnit.METRE))
+    private val roughKey = TypedChannelKey("rough", ScalarType.binary64())
+    private val grainKey = TypedChannelKey("grain", ScalarType.binary64())
+    private val heightSocket = TypedSocketKey(SocketName("height_m"), LengthType(LengthUnit.METRE), Output)
+
+    override fun buildChoice() = artistBuild {
+        // [TEN035-02] Append exact saved groups once per source container, retaining every validation and binding record.
+        requireSources(measurements.settings(schema.sourceRequirements))
+        val normal = appearance.normalField(NormalFieldSpec.Transform(NormalFieldSpec.Geometry(CoordinateSpace.World),
+            CoordinateSpace.World, CoordinateSpace.Object, Normal, PreserveNative))
+        // [TEN035-05] [SURF-01] The owning recipe preserves these source construction steps and their exact declared controls.
+        val projected = fields.triplanar(TriplanarSpec(coordinates = CoordinateSpec.ObjectShadedCurrent,
+            normal = normal, sharpness = measurements.value(schema.finish_projection_sharpness),
+            denominator = WeightDenominator.AtLeast(scalar(1e-8)), planes = SpecList.of(YZ, XZ, XY), sources = SpecList.of(
+                TriplanarSourceSpec(grainSource, input(grainInput), coordinates, SpecList.of(
+                    ProjectionOccurrenceSpec(YZ, OccurrenceId("mineral_grain.YZ"), text("Actual saved mineral_grain YZ"), null),
+                    ProjectionOccurrenceSpec(XZ, OccurrenceId("mineral_grain.XZ"), text("Actual saved mineral_grain XZ"), null),
+                    ProjectionOccurrenceSpec(XY, OccurrenceId("mineral_grain.XY"), text("Actual saved mineral_grain XY"), null))),
+                TriplanarSourceSpec(veinsSource, input(veinsInput), coordinates, SpecList.of(
+                    ProjectionOccurrenceSpec(YZ, OccurrenceId("pale_veins.YZ"), text("Actual saved pale_veins YZ"), null),
+                    ProjectionOccurrenceSpec(XZ, OccurrenceId("pale_veins.XZ"), text("Actual saved pale_veins XZ"), null),
+                    ProjectionOccurrenceSpec(XY, OccurrenceId("pale_veins.XY"), text("Actual saved pale_veins XY"), null)))),
+            channels = SpecList.of(
+                TriplanarChannelSpec(cloudKey, ShaderFieldSpec.ProjectionOutput(veinsSource, TypedSocketKey(SocketName("cloud_mask"), ScalarType.binary64(), Output))),
+                TriplanarChannelSpec(whiteKey, ShaderFieldSpec.ProjectionOutput(veinsSource, TypedSocketKey(SocketName("vein_mask"), ScalarType.binary64(), Output))),
+                TriplanarChannelSpec(warmKey, ShaderFieldSpec.ProjectionOutput(veinsSource, TypedSocketKey(SocketName("warm_vein_mask"), ScalarType.binary64(), Output))),
+                TriplanarChannelSpec(heightKey, fields.add(ShaderFieldSpec.ProjectionOutput(grainSource, heightSocket), ShaderFieldSpec.ProjectionOutput(veinsSource, heightSocket))),
+                TriplanarChannelSpec(roughKey, ShaderFieldSpec.ProjectionOutput(grainSource, TypedSocketKey(SocketName("roughness_modulation"), ScalarType.binary64(), Output))),
+                TriplanarChannelSpec(grainKey, ShaderFieldSpec.ProjectionOutput(grainSource, TypedSocketKey(SocketName("grain_mask"), ScalarType.binary64(), Output)))),
+            method = NativeWeightedTriplanarV1))
+        val cloud = fields.named(fields.mixColour(projected.channel(cloudKey), measurements.value(schema.finish_shadow_color_linear), measurements.value(schema.finish_light_color_linear)) , name = text("Owned pale mineral cloud palette"))
+        val warmCoverage = fields.power(projected.channel(warmKey), measurements.value(schema.finish_warm_vein_exponent))
+        val warm = fields.named(fields.mixColour(warmCoverage, cloud, measurements.value(schema.finish_warm_vein_color_linear)) , name = text("Preserved warm mineral filaments"))
+        val whiteCoverage = fields.power(projected.channel(whiteKey), measurements.value(schema.finish_white_vein_exponent))
+        val colour = fields.named(fields.mixColour(whiteCoverage, warm, measurements.value(schema.finish_pale_vein_color_linear)) , name = text("Preserved literal pale veins"))
+        val gain = fields.add(scalar(1.0), fields.multiply(fields.subtract(projected.channel(grainKey), scalar(0.5)),
+            measurements.value(schema.finish_mineral_colour_variation_fraction)))
+        // Identity conversion is a zero-node native socket view, preserving the direct scalar link.
+        val colourGain = fields.arithmetic(ArithmeticFieldSpec<Colour>(ArithmeticOperation.Identity,
+            SpecList.of(ShaderValue.Link(gain)), clamp = false, conversion = FieldConversion.NativeScalarToColourV1))
+        val pigment = fields.mix(MixFieldSpec(factor = scalar(1.0), left = fields.input(colour), right = fields.input(colourGain), method = ColourMixMethod.Multiply))
+        // [TEN035-04] Keep pale stone BSDF settings; zero metallic and separate coat/IOR values remain explicit.
+        val base = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured gallery pale terrace stone"),
+            baseColour = fields.input(pigment), metallic = scalar(0.0), roughness = measurements.value(schema.finish_roughness),
+            ior = measurements.value(schema.finish_ior), coat = CoatSpec.patch(weight = measurements.value(schema.finish_coat_weight), roughness = measurements.value(schema.finish_coat_roughness))),
+            SurfaceDefaultsRef.NativeFresh)
+        val material = materialize(appearance.finish(base, SurfaceFinishSpec(
+            roughness = fields.add(measurements.value(schema.finish_roughness), fields.multiply(projected.channel(roughKey), measurements.value(schema.finish_roughness_variation))),
+            bump = BumpSpec(projected.channel(heightKey), measurements.value(schema.finish_normal_strength), literal(Length.metres(1.0)),
+                targets = SpecList.of(BumpTarget.Normal, BumpTarget.CoatNormal)))), surfaceRole,
+            MaterialDisplaySpec(diffuseColour = measurements.value(schema.finish_base_color_linear)))
+        output(surfaceOutput, material)
+    }
+    // Capture observes original stored source parameters.
+    // [TEN035-06] Original capture scans owned parameter JSON and fails if no record exists.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

@@ -1,0 +1,63 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+
+// [TEN084-19] Final curve conversion/topology checks, actual triangle tangent metre
+// UVs for metal/thread/gems and whole-asset identity/count/placement metadata.
+internal suspend fun TiedDrapesArtist.finish() {
+    for (obj in root.allObjects) {
+        solid(obj)
+        if (
+            art.assemblies.properties.string(obj, "aurora_material_region") in listOf("gold_thread", "antique_brass", "emerald")
+        ) {
+            art.topology.triangulate(obj,TriangulationSpec.PreserveAttributes)
+            val origin=art.observations.meanMetrePosition(obj,MeanPositionSpec.SequentialNativeFloat32)
+            val policy=v.record("metric_surface_uv_policy")
+            art.uv.project(obj,UVSpec.SignedFaceTangents(primary=policy.vector("primary_axis_xyz"),alternate=policy.vector("alternate_axis_xyz"),
+                alternateDotThreshold=policy.scalar("alternate_axis_dot_threshold"),origin=origin,orientation=NormalCrossU,
+                layerName="Actual surface metres",reuseActiveLayer=true))
+            art.assemblies.properties.boolean(obj, "actual_metric_triangle_uv", true)
+        }
+        art.assemblies.properties.string(
+            obj,
+            "aurora_whole_asset_owner",
+            art.assemblies.properties.string(root, "aurora_entity_id")
+        )
+    }
+    art.assemblies.properties.integer(root, "actual_cloth_panel_count", v.count("cloth_panel_count"));
+    art.assemblies.properties.integer(root, "actual_emerald_rosette_count", 2L);
+    art.assemblies.properties.integer(root, "actual_tassel_count", 4L);
+    art.assemblies.properties.integer(root, "actual_header_tab_count", 4L)
+    art.assemblies.properties.string(root, "actual_panel_layout", v.text("panel_layout"));
+    art.assemblies.properties.recordAsJson(
+        root,
+        "placement_interface_json",
+        v.record("placement_interface"),
+        StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+    )
+    val ids = root.allObjects.map {
+        art.assemblies.properties.string(it, "aurora_entity_id")
+    };
+    require(ids.toSet().size == ids.size)
+}

@@ -1,0 +1,69 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.video.model.*
+
+// Only artifact admission remains in this ordinary utility adapter.
+// The root preview service owns source hashing/opening, native evaluation, render/encode ordering and publication.
+// [PREVIEW-17] Prefer the one Pipeline artifact input, otherwise accept an explicit
+private suspend fun previewSource(context: PreviewUtilityContext, schema: PreviewSchema, ports: PreviewPorts): ProjectFileRef {
+    val inputs = ports.artifacts(context)
+    require(inputs.size <= 1L) { "Preview accepts exactly one Component artifact" }
+    val reference = if (inputs.size == 1L) inputs[0L] else {
+        val args = context.configuration.values
+        val descriptor = args[schema.explicitArtifact]
+        context.artifacts.checkedReference(componentId = descriptor[schema.artifactId], version = descriptor[schema.artifactVersion],
+            outputName = descriptor[schema.artifactOutput], absolutePath = descriptor.find(schema.artifactAbsolute),
+            blendPath = descriptor.find(schema.artifactBlend), sha256 = descriptor.find(schema.artifactDigest),
+            measurementId = descriptor.find(schema.artifactMeasurement), entityIds = descriptor[schema.artifactEntities])
+    }
+    return context.artifacts.resolveSavedPath(reference, fallbackRoot = context.workspaceRoot.child("Blender"))
+}
+
+// One managed export call replaces the complete project-native preview engine.
+private suspend fun renderPreview(context: PreviewUtilityContext, environment: Boolean, ports: PreviewPorts): PreviewReceipt {
+    val schema = context.configuration.boundSchema(PreviewSchema::class)
+    val source = previewSource(context, schema, ports)
+    val measurements = context.configuration.measurements
+    val rotor = EntityRole("rotor", nativeName = constant("preview-tenali-component-util.rotation"))
+    // [PREVIEW-26] Environment geometry stays static; prop roots retain their world
+    val spec = if (environment) measurements.settings(EnvironmentTourSpec.bind(
+        selection = ModelSelection.DeclaredRenderable, shots = schema.tourShots(), range = schema.range,
+        sourceAnimation = RequireAbsentOnSelectedGeometry, method = NativeTourBoxClearanceV1,
+        cameraBounds = Bounds3Spec.bind(minimum = point3Binding(from(element(schema.cameraBounds, 0L, 0L)), from(element(schema.cameraBounds, 0L, 1L)), from(element(schema.cameraBounds, 0L, 2L))),
+            maximum = point3Binding(from(element(schema.cameraBounds, 1L, 0L)), from(element(schema.cameraBounds, 1L, 1L)), from(element(schema.cameraBounds, 1L, 2L)))),
+        render = schema.render(true), encode = schema.previewEncoding(), isolation = previewIsolation,
+        lighting = schema.interior, outputs = schema.previewOutputs(), device = schema.device,
+        // [PREVIEW-29] Midpoint shots or quarter-turn frames retain exact subframe times.
+        manifest = schema.previewManifest(true), inspection = ShotMidpointsV1))
+    else measurements.settings(PreviewSpec.bind(source = ModelInput.PreviewAdmittedSource, copy = PrivateCopy,
+        selection = ModelSelection.DeclaredRenderable, framing = schema.turntableFraming(),
+        motion = TurntableSpec.bind(target = rotor,
+            pivot = schema.pivot, axis = schema.axis, turns = from(schema.rotationDegrees) / constant(Angle.degrees(360.0)),
+            range = schema.range, interpolation = Linear, parentRule = ParentRule.CreateRootPreserveWorld.bind(
+                root = rotor, parent = constant(null), members = ModelSelection.DeclaredTopAncestors)),
+        render = schema.render(false), encode = schema.previewEncoding(), outputs = schema.previewOutputs(),
+        isolation = previewIsolation, lighting = schema.studio, device = schema.device,
+        manifest = schema.previewManifest(false), inspection = QuarterTurnsV1))
+    // [PREVIEW-18] [PREVIEW-30] [PREVIEW-01] SDK preview admission/render lifecycle owns these exact source stages.
+    val receipt = previews.export(context, source, spec, PreviewOutputPlan.Declared)
+    ports.claim(context, receipt)
+    return receipt
+}
+
+suspend fun renderTurntable(context: PreviewUtilityContext, ports: PreviewPorts): PreviewReceipt = renderPreview(context, false, ports)
+suspend fun renderEnvironment(context: PreviewUtilityContext, ports: PreviewPorts): PreviewReceipt = renderPreview(context, true, ports)

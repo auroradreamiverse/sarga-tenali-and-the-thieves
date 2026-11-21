@@ -1,0 +1,438 @@
+package artwork.thenali.textures.support
+
+import aurora.dreamiverse.sarga.creative.blender.component.model.BlenderBuildContext
+import aurora.dreamiverse.sarga.creative.blender.component.operation.NativeImage
+import aurora.dreamiverse.sarga.creative.blender.component.operation.PackedImagePath
+import aurora.dreamiverse.sarga.creative.blender.component.operation.RetainedFileInput
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.AlphaMode
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.BlenderImageFile
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.FloatRgba
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.FloatVec3
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.ImageInterpretation
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.UByteRgba
+import aurora.dreamiverse.sarga.creative.components.port.model.InputPortKey
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.Ascii4
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.Float32RgbPlane
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.Float32RgbaPlane
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.Float64Plane
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.Float64RgbPlane
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.Float64RgbaPlane
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.OwnedByteBlob
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.Complex64
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.CrcAlgorithm
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.DeflateOptions
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.DeflateStrategy
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.DeflateWrapper
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.FftAlgorithm
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.LinearSolveAlgorithm
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.NumericDType
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.PercentileAlgorithm
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.ResourceRef
+import aurora.dreamiverse.sarga.creative.foundation.spatial.model.Vec2
+import aurora.dreamiverse.sarga.creative.foundation.spatial.model.Vec3
+import aurora.dreamiverse.sarga.creative.foundation.spatial.model.Vec4
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+// DESIGN-BASED PUBLIC API SPELLINGS: owned planes, exact selected FFT/linear-solve/RNG
+// algorithms and native image IO need registered framework contracts. No Python bridge.
+typealias P64 = Float64Plane
+typealias RGB64 = Float64RgbPlane
+typealias RGBA64 = Float64RgbaPlane
+typealias RGB32 = Float32RgbPlane
+
+// [IMG-01] Source-image ports are admitted ExistingResource bindings before native
+// execution. A handler consumes that retained snapshot; it cannot discover a new file.
+class SourcePixels(val image: NativeImage, val pixels: RGB32, val source: RetainedFileInput)
+fun readSource(
+    ctx: BlenderBuildContext,
+    port: InputPortKey<BlenderImageFile>,
+    resource: ResourceRef,
+    sha256: String,
+    packOriginal: Boolean,
+    sourceLabel: String? = null,
+    expectedDimensions: Pair<Long,
+    Long>? = null
+): SourcePixels {
+    val source = ctx.inputs.retainedFile(port)
+    require(source.originalResource == resource)
+    ctx.files.requireSha256(source, sha256)
+    val image = ctx.blender.images.load(source, checkExisting = false, interpretation = ImageInterpretation.NON_COLOR)
+    if (expectedDimensions != null)
+        require(
+            image.width == expectedDimensions.first && image.height == expectedDimensions.second
+        )
+    val raw = ctx.blender.images.readPixelsFloat32(image)
+    val pixels = ctx.buffers.float32RgbPlane(image.width, image.height)
+    for (row in 0L until image.height)
+        for (col in 0L until image.width) {
+        val rgba = raw[col, image.height - 1L - row];
+        pixels[col, row] = FloatVec3(rgba.r, rgba.g, rgba.b)
+        }
+    if (packOriginal) {
+        ctx.blender.images.packOriginal(image);
+        require(ctx.blender.images.packedSha256(image) == sha256);
+        image.interpretation = ImageInterpretation.DISPLAY_SRGB;
+        image.packedLogicalPath = PackedImagePath("//packed/" + resource.fileName);
+        if (sourceLabel != null)
+            image.properties.string("source_relative_path", sourceLabel);
+        image.properties.string("source_sha256", sha256)
+    }
+    return SourcePixels(image, pixels, source)
+}
+
+// [IMG-02] Construct the original eight homography equations in UV-corner order;
+// append H[2,2]=1 after the selected Binary64 pivoted linear solve.
+class H3(val values: DoubleArray) {
+    operator fun get(row: Int, col: Int) = values[row * 3 + col]
+}
+fun homography(ctx: BlenderBuildContext, quad: List<Vec2>): H3 {
+    require(quad.size == 4)
+    val uv = listOf(Vec2(0.0, 0.0), Vec2(1.0, 0.0), Vec2(1.0, 1.0), Vec2(0.0, 1.0))
+    val a = Array(8) {
+        DoubleArray(8)
+    };
+    val b = DoubleArray(8)
+    for (i in 0..3) {
+        val u = uv[i].x;
+        val v = uv[i].y;
+        val x = quad[i].x;
+        val y = quad[i].y;
+        a[2 * i] = doubleArrayOf(u, v, 1.0, 0.0, 0.0, 0.0, -u * x, -v * x);
+        a[2 * i + 1] = doubleArrayOf(0.0, 0.0, 0.0, u, v, 1.0, -u * y, -v * y);
+        b[2 * i] = x;
+        b[2 * i + 1] = y
+    }
+    val solved = ctx.numeric.solveLinear(a, b, LinearSolveAlgorithm.NUMPY_LAPACK_DGESV_BINARY64_V1)
+    return H3(DoubleArray(9) {
+        if (it == 8)
+            1.0 else solved[it]
+    })
+}
+fun H3.project(u: Double, v: Double): Vec2 {
+    val denominator = this[2, 0] * u + this[2, 1] * v + this[2, 2];
+    return Vec2(
+        (this[0, 0] * u + this[0, 1] * v + this[0, 2]) / denominator,
+        (this[1, 0] * u + this[1, 1] * v + this[1, 2]) / denominator
+    )
+}
+
+// [IMG-03] Bilinear arithmetic retains the original four source samples and weight
+// evaluation order. Callers select their authored clamp, guard and half-pixel stages.
+enum class SourceSampleIndexing {
+    FLOOR, TRUNCATE_TOWARD_ZERO
+}
+enum class SourceSampleBounds {
+    NUMPY_INDEXING, NEXT_INDEX_UPPER_BOUND, CLAMP_BASE_AND_NEXT, REQUIRE_INTERIOR
+}
+private fun sourceIndex(index: Long, size: Long): Long {
+    require(index >= -size && index<size) {
+        "Source sample index outside the original NumPy image"
+    };
+    return if (index<0L) index + size else index
+}
+fun bilinear(
+    source: RGB32,
+    x: Double,
+    y: Double,
+    indexing: SourceSampleIndexing,
+    bounds: SourceSampleBounds
+): Vec3 {
+    val x0 = when (indexing) {
+        SourceSampleIndexing.FLOOR -> floor(x).toLong();
+        SourceSampleIndexing.TRUNCATE_TOWARD_ZERO -> x.toLong()
+    }
+    val y0 = when (indexing) {
+        SourceSampleIndexing.FLOOR -> floor(y).toLong();
+        SourceSampleIndexing.TRUNCATE_TOWARD_ZERO -> y.toLong()
+    }
+    if (bounds == SourceSampleBounds.REQUIRE_INTERIOR)
+        require(x0 >= 0L && y0 >= 0L && x0 + 1L<source.width && y0 + 1L<source.height)
+    fun base(index: Long, size: Long): Long = if (bounds == SourceSampleBounds.CLAMP_BASE_AND_NEXT) index.coerceIn(0L, size -
+        1L) else sourceIndex(index, size)
+    fun next(index: Long, size: Long): Long = when (bounds) {
+        SourceSampleBounds.CLAMP_BASE_AND_NEXT -> (index + 1L).coerceIn(0L, size - 1L)
+        SourceSampleBounds.NEXT_INDEX_UPPER_BOUND -> sourceIndex(min(index + 1L, size - 1L), size)
+        else -> sourceIndex(index + 1L, size)
+    }
+    val ax = base(x0, source.width);
+    val ay = base(y0, source.height);
+    val bx = next(x0, source.width);
+    val by = next(y0, source.height);
+    val wx = x - x0;
+    val wy = y - y0
+    val a = source[ax, ay].binary64();
+    val b = source[bx, ay].binary64();
+    val c = source[ax, by].binary64();
+    val d = source[bx, by].binary64()
+    return (a * (1.0 - wx) + b * wx) * (1.0 - wy) + (c * (1.0 - wx) + d * wx) * wy
+}
+fun bilinear(source: RGB64, x: Double, y: Double): Vec3 {
+    val x0 = floor(x).toLong();
+    val y0 = floor(y).toLong();
+    val wx = x - x0;
+    val wy = y - y0
+    val ax = x0.coerceIn(0L, source.width - 1L);
+    val bx = (x0 + 1L).coerceIn(0L, source.width - 1L);
+    val ay = y0.coerceIn(0L, source.height - 1L);
+    val by = (y0 + 1L).coerceIn(0L, source.height - 1L)
+    return (source[ax, ay] * (1.0 - wx) + source[bx, ay] * wx) * (1.0 - wy) + (source[ax, by] * (1.0 - wx) + source[bx, by] *
+        wx) * wy
+}
+fun sampleArray(source: RGBA64, u: Double, originalV: Double, repeatV: Boolean = false): Vec4 {
+    val v = if (repeatV) originalV - floor(originalV) else originalV
+    val x = u * source.width - 0.5;
+    val y = (1.0 - v) * source.height - 0.5;
+    val x0 = floor(x).toLong();
+    val y0 = floor(y).toLong();
+    val dx = x - x0;
+    val dy = y - y0
+    val ax = x0.coerceIn(0L, source.width - 1L);
+    val bx = (x0 + 1L).coerceIn(0L, source.width - 1L);
+    val ay = y0.coerceIn(0L, source.height - 1L);
+    val by = (y0 + 1L).coerceIn(0L, source.height - 1L)
+    // The source mods V before coordinates, then clamps neighbors. It does not
+    // interpolate a wrapped last/first row at the seam.
+    return source[ax, ay] * (1.0 - dx) * (1.0 - dy) + source[bx, ay] * dx * (1.0 - dy) + source[ax, by] * (1.0 -
+        dx) * dy + source[bx, by] * dx * dy
+}
+fun sourceClip(value: Double, low: Double, high: Double): Double = min(max(value, low), high)
+fun srgbLinear(value: Double): Double = if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
+fun srgbLinear(rgb: Vec3) = Vec3(srgbLinear(rgb.x), srgbLinear(rgb.y), srgbLinear(rgb.z))
+
+// [IMG-04] Periodic-plus-smooth decomposition and Gaussian high-pass reproduce the
+// authored edge correction, DC handling, FFT stages and linear percentile normalization.
+fun periodic(
+    ctx: BlenderBuildContext,
+    signal: P64,
+    sigma: Double,
+    lowPercentile: Double,
+    highPercentile: Double,
+    sourcePrecision: NumericDType,
+    assertPositiveRange: Boolean = false,
+    roundResultToFloat32: Boolean = false
+): P64 {
+    val w = signal.width;
+    val h = signal.height;
+    val edge = ctx.buffers.float64Plane(w, h);
+    edge.fill(0.0)
+    fun difference(a: Double, b: Double) = if (sourcePrecision == NumericDType.FLOAT32)(a.toFloat() - b.toFloat())
+        .toDouble() else a - b
+    for (col in 0L until w) {
+        edge[col, 0L] = difference(signal[col, h - 1L], signal[col, 0L]);
+        edge[col, h - 1L] = -edge[col, 0L]
+    }
+    for (row in 0L until h) {
+        val delta = difference(signal[w - 1L, row], signal[0L, row]);
+        edge[0L, row] += delta;
+        edge[w - 1L, row] -= delta
+    }
+    val fx = ctx.numeric.fftFrequencies(w, 1.0);
+    val fy = ctx.numeric.fftFrequencies(h, 1.0)
+    val correction = ctx.numeric.fft2(edge, FftAlgorithm.NUMPY_POCKETFFT_BINARY64_V1)
+    for (row in 0L until h)
+        for (col in 0L until w) {
+        val denominator = if (row == 0L && col == 0L) 1.0 else 2.0 * cos(2.0 * PI * fx[col]) + 2.0 * cos(2.0 *
+            PI * fy[row]) - 4.0;
+        correction[col, row] /= denominator
+        }
+    correction[0L, 0L] = Complex64(0.0, 0.0)
+    val smooth = ctx.numeric.ifft2(correction, FftAlgorithm.NUMPY_POCKETFFT_BINARY64_V1);
+    val periodic = ctx.buffers.float64Plane(w, h)
+    for (row in 0L until h)
+        for (col in 0L until w)
+            periodic[col, row] = signal[col, row] - smooth[col, row].real
+    val spectrum = ctx.numeric.fft2(periodic, FftAlgorithm.NUMPY_POCKETFFT_BINARY64_V1)
+    for (row in 0L until h)
+        for (col in 0L until w)
+            spectrum[col, row] *= exp(-2.0 * PI * PI * sigma * sigma * (fx[col] * fx[col] + fy[row] * fy[row]))
+    val blurred = ctx.numeric.ifft2(spectrum, FftAlgorithm.NUMPY_POCKETFFT_BINARY64_V1);
+    val detail = ctx.buffers.float64Plane(w, h)
+    for (row in 0L until h)
+        for (col in 0L until w)
+            detail[col, row] = periodic[col, row] - blurred[col, row].real
+    val low = ctx.numeric.percentile(detail, lowPercentile, PercentileAlgorithm.NUMPY_LINEAR_V1);
+    val high = ctx.numeric.percentile(detail, highPercentile, PercentileAlgorithm.NUMPY_LINEAR_V1)
+    if (assertPositiveRange)
+        require(high>low)
+    for (row in 0L until h)
+        for (col in 0L until w) {
+        val normalized = ((detail[col, row] - low) / (high - low)).coerceIn(0.0, 1.0);
+        detail[col, row] = if (roundResultToFloat32) normalized.toFloat().toDouble() else normalized
+        }
+    return detail
+}
+
+// [IMG-05] Physical-frequency Gaussian filtering and central differences preserve
+// explicit Binary64 intermediates, periodic axis wraps and original normal encoding.
+fun gaussian(
+    ctx: BlenderBuildContext,
+    signal: P64,
+    sigmaX: Double,
+    sigmaY: Double,
+    spacingX: Double = 1.0,
+    spacingY: Double = 1.0
+): P64 {
+    val fx = ctx.numeric.fftFrequencies(signal.width, spacingX);
+    val fy = ctx.numeric.fftFrequencies(signal.height, spacingY);
+    val spectrum = ctx.numeric.fft2(signal, FftAlgorithm.NUMPY_POCKETFFT_BINARY64_V1)
+    for (row in 0L until signal.height)
+        for (col in 0L until signal.width)
+            spectrum[col, row] *= exp(
+                -2.0 * PI.pow(2.0) * (sigmaX * sigmaX * fx[col] * fx[col] + sigmaY * sigmaY * fy[row] * fy[row])
+            )
+    val inverse = ctx.numeric.ifft2(spectrum, FftAlgorithm.NUMPY_POCKETFFT_BINARY64_V1);
+    val out = ctx.buffers.float64Plane(signal.width, signal.height)
+    for (row in 0L until out.height)
+        for (col in 0L until out.width)
+            out[col, row] = inverse[col, row].real
+    return out
+}
+fun normals(ctx: BlenderBuildContext, height: P64, sx: Double, sy: Double, strength: Double): RGB64 {
+    val w = height.width;
+    val h = height.height;
+    val normal = ctx.buffers.float64RgbPlane(w, h)
+    for (row in 0L until h)
+        for (col in 0L until w) {
+        val gx = (height[(col + 1L) % w, row] - height[Math.floorMod(col - 1L, w), row]) / (2.0 * sx / w);
+        val gy = (height[col, (row + 1L) % h] - height[col, Math.floorMod(row - 1L, h)]) / (2.0 * sy / h);
+        val value = Vec3(-gx * strength, -gy * strength, 1.0);
+        val length = sqrt(value.x * value.x + value.y * value.y + value.z * value.z);
+        normal[col, row] = value / length * 0.5 + Vec3(0.5, 0.5, 0.5)
+        }
+    return normal
+}
+
+// [IMG-06] Pack a caller-authored owned Float32 RGBA plane without hidden colour,
+// crop, scale or row-order changes; provenance JSON properties remain strings.
+fun packFloat(
+    ctx: BlenderBuildContext,
+    name: String,
+    entity: String,
+    pixels: Float32RgbaPlane,
+    logicalPath: String?,
+    alpha: AlphaMode?,
+    updateBeforePack: Boolean = true,
+    retainUnused: Boolean = true
+): NativeImage {
+    val image = ctx.blender.images.createFloatImage(name, pixels.width, pixels.height, ImageInterpretation.NON_COLOR)
+    if (alpha != null)
+        image.alphaMode = alpha
+    ctx.blender.images.setPixelsFloat32(image, pixels);
+    if (updateBeforePack)
+        ctx.blender.images.update(image);
+    ctx.blender.images.packNativeFloatBuffer(image);
+    image.retainUnused = retainUnused
+    if (logicalPath != null)
+        image.packedLogicalPath = PackedImagePath(logicalPath)
+    image.properties.string("aurora_entity_id", entity)
+    return image
+}
+
+// [IMG-07] The original explicit PNG helper rounds/clamps to RGBA8, writes filter0
+// scanlines and IHDR/IDAT/IEND in order, using zlib level6 and per-chunk CRC32.
+// Framework encoding uses this fully specified recipe and an owned streaming buffer.
+fun png8(
+    ctx: BlenderBuildContext,
+    rgb: RGB64,
+    sourcePrecision: NumericDType = NumericDType.FLOAT64
+): OwnedByteBlob {
+    val rgba = ctx.buffers.uint8RgbaPlane(rgb.width, rgb.height)
+    for (row in 0L until rgb.height)
+        for (col in 0L until rgb.width) {
+        val v = rgb[col, row];
+        fun encode(x: Double): UByte = if (sourcePrecision == NumericDType.FLOAT32)(x.toFloat() * 255.0f + 0.5f)
+            .coerceIn(0.0f, 255.0f).toInt().toUByte() else (x * 255.0 + 0.5).coerceIn(0.0, 255.0).toInt().toUByte();
+        rgba[col, row] = UByteRgba(encode(v.x), encode(v.y), encode(v.z), 255u)
+        }
+    val scanlines = ctx.buffers.byteSink()
+    for (row in 0L until rgba.height) {
+        scanlines.writeU8(0u);
+        for (col in 0L until rgba.width) {
+            val value = rgba[col, row];
+            scanlines.writeU8(value.r);
+            scanlines.writeU8(value.g);
+            scanlines.writeU8(value.b);
+            scanlines.writeU8(value.a)
+        }
+    }
+    val compressed = ctx.numeric.deflate(
+        scanlines.freeze(),
+        DeflateOptions(
+            level = 6,
+            windowBits = 15,
+            memoryLevel = 8,
+            strategy = DeflateStrategy.DEFAULT,
+            wrapper = DeflateWrapper.ZLIB
+        )
+    )
+    val output = ctx.buffers.byteSink();
+    output.writeU8Array(ubyteArrayOf(0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au))
+    fun chunk(tag: Ascii4, data: OwnedByteBlob) {
+        require(data.size <= 0xffffffffL)
+        output.writeU32BigEndian(data.size);
+        output.writeAscii4(tag);
+        output.writeBlob(data)
+        val crc = ctx.numeric.crc32(CrcAlgorithm.IEEE_CRC32);
+        crc.update(tag.bytes);
+        crc.update(data);
+        output.writeU32BigEndian(crc.unsignedValue)
+    }
+    val header = ctx.buffers.byteSink();
+    header.writeU32BigEndian(rgb.width);
+    header.writeU32BigEndian(rgb.height);
+    header.writeU8Array(ubyteArrayOf(8u, 6u, 0u, 0u, 0u))
+    chunk(Ascii4("IHDR"), header.freeze());
+    chunk(Ascii4("IDAT"), compressed);
+    chunk(Ascii4("IEND"), ctx.buffers.emptyBytes())
+    return output.freeze()
+}
+
+// [IMG-08] Python positive-step ROI slices normalize signed endpoints against the
+// source dimensions; raw endpoints remain separate for the original UV formulas.
+class SourceRoi(val x0: Long, val y0: Long, val x1: Long, val y1: Long, val pixels: RGB32)
+fun sourceRoi(ctx: BlenderBuildContext, source: RGB32, roi: LargeSequence<Long>): SourceRoi {
+    require(roi.count == 4L)
+    val x0 = roi[0L];
+    val y0 = roi[1L];
+    val x1 = roi[2L];
+    val y1 = roi[3L]
+    fun endpoint(value: Long, size: Long): Long = if (value<0L) max(0L, size + value) else min(value, size)
+    val left = endpoint(x0, source.width);
+    val right = endpoint(x1, source.width);
+    val top = endpoint(y0, source.height);
+    val bottom = endpoint(y1, source.height)
+    val pixels = ctx.buffers.float32RgbPlane(max(0L, right - left), max(0L, bottom - top))
+    for (row in 0L until pixels.height)
+        for (col in 0L until pixels.width)
+            pixels[col, row] = source[left + col, top + row]
+    return SourceRoi(x0, y0, x1, y1, pixels)
+}
+fun scalarRgba(
+    ctx: BlenderBuildContext,
+    field: P64,
+    width: Long = field.width,
+    height: Long = field.height,
+    flipRows: Boolean = true
+): Float32RgbaPlane {
+    val rgba = ctx.buffers.float32RgbaPlane(width, height)
+    require(
+        (field.width == width || field.width == 1L) && (field.height == height || field.height == 1L)
+    )
+    for (row in 0L until height)
+        for (col in 0L until width) {
+        val sourceX = if (field.width == 1L) 0L else col;
+        val sourceRow = if (field.height == 1L) 0L else row;
+        val sourceY = if (flipRows) field.height - 1L - sourceRow else sourceRow;
+        val value = field[sourceX, sourceY].toFloat();
+        rgba[col, row] = FloatRgba(value, value, value, 1.0f)
+        }
+    return rgba
+}

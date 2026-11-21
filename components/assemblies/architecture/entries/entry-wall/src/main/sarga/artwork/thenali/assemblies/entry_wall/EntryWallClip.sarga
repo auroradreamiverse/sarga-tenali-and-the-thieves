@@ -1,0 +1,97 @@
+package artwork.thenali.assemblies.entry_wall
+
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import artwork.thenali.architecture.*
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import aurora.dreamiverse.sarga.creative.components.component.operation.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+
+// [TEN012-07] Transform all eight world clipping corners into the exact clone's
+// local frame, then retain the full nondestructive owned Geometry Nodes graph.
+internal fun entryPortalClip(
+    ctx: BlenderBuildContext,
+    bounds: LargeSequence<Double>,
+    depths: LargeSequence<Double>,
+    transform: NativeMatrix4,
+    eid: String
+): NativeNodeTree {
+    require(bounds.size == 4L);
+    val points = ctx.buffers.vector3Builder();
+    val inverse = transform.inverted()
+    for (x in listOf(bounds[0L], bounds[1L]))
+        for (index in 0L until depths.size)
+            for (z in listOf(bounds[2L], bounds[3L]))
+                points.append(inverse * entryNative(x, depths[index], z));
+    val local = points.freeze();
+    val lo = Vector3d(local.minOf {
+        it.x
+    }, local.minOf {
+        it.y
+    }, local.minOf {
+        it.z
+    });
+    val hi = Vector3d(local.maxOf {
+        it.x
+    }, local.maxOf {
+        it.y
+    }, local.maxOf {
+        it.z
+    })
+    val tree = ctx.blender.nodeGroups.create(eid + ".portal_clip", NodeTreeKind.GEOMETRY);
+    ctx.blender.properties.string(tree, "aurora_entity_id", eid + ".portal_clip");
+    ctx.blender.properties.string(tree, "aurora_component_id", ctx.componentId);
+    ctx.blender.properties.numbersAsJson(tree, "clip_world_bounds_u_z_m", bounds);
+    ctx.blender.properties.boolean(tree, "source_mesh_UV_attributes_materials_preserved", true)
+    ctx.blender.graphs.addInterfaceSocket(
+        tree,
+        GraphSocketName("Geometry"),
+        GraphSocketDirection.INPUT,
+        GraphSocketType.GEOMETRY
+    );
+    ctx.blender.graphs.addInterfaceSocket(
+        tree,
+        GraphSocketName("Geometry"),
+        GraphSocketDirection.OUTPUT,
+        GraphSocketType.GEOMETRY
+    )
+    val input = ctx.blender.graphs.addNode(tree, GeometryNodeKind.GROUP_INPUT);
+    val output = ctx.blender.graphs.addNode(tree, GeometryNodeKind.GROUP_OUTPUT);
+    val cube = ctx.blender.graphs.addNode(tree, GeometryNodeKind.MESH_CUBE);
+    val move = ctx.blender.graphs.addNode(tree, GeometryNodeKind.TRANSFORM_GEOMETRY);
+    val cut = ctx.blender.graphs.addNode(tree, GeometryNodeKind.MESH_BOOLEAN)
+    ctx.blender.graphs.setInput(
+        cube,
+        GeometryCubeInput.SIZE,
+        entryNative(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z)
+    );
+    ctx.blender.graphs.setInput(
+        move,
+        GeometryTransformInput.TRANSLATION,
+        entryNative((hi.x + lo.x) / 2.0, (hi.y + lo.y) / 2.0, (hi.z + lo.z) / 2.0)
+    );
+    ctx.blender.graphs.setProperty(cut, GeometryBooleanProperty.SOLVER, GeometryBooleanSolver.EXACT);
+    ctx.blender.graphs.setProperty(cut, GeometryBooleanProperty.OPERATION, GeometryBooleanOperation.DIFFERENCE)
+    if (ctx.blender.graphs.hasInput(cut, GeometryBooleanInput.SELF_INTERSECTION))
+        ctx.blender.graphs.setInput(cut, GeometryBooleanInput.SELF_INTERSECTION, false)
+    if (ctx.blender.graphs.hasInput(cut, GeometryBooleanInput.HOLE_TOLERANT))
+        ctx.blender.graphs.setInput(cut, GeometryBooleanInput.HOLE_TOLERANT, true)
+    ctx.blender.graphs.link(tree, cube, GeometryCubeOutput.MESH, move, GeometryTransformInput.GEOMETRY);
+    ctx.blender.graphs.link(tree, move, GeometryTransformOutput.GEOMETRY, cut, GeometryBooleanInput.MESH_2);
+    ctx.blender.graphs.link(tree, input, GroupGeometryOutput.GEOMETRY, cut, GeometryBooleanInput.MESH_1);
+    ctx.blender.graphs.link(tree, cut, GeometryBooleanOutput.MESH, output, GroupGeometryInput.GEOMETRY)
+    return tree
+}

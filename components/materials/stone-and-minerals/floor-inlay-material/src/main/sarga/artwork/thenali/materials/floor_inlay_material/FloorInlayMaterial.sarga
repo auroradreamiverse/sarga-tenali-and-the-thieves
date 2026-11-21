@@ -1,0 +1,156 @@
+package artwork.thenali.materials.floor_inlay_material
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+
+// [TEN021-01] Complete original configuration and exact saved material/texture ports.
+class FloorInlayMaterial : ArtistBlenderComponent<FloorInlayMaterialSchema>(FloorInlayMaterialSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-floor-inlay-material", "1.0.0")
+    private val patternInput = inputPort("inlay_pattern", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-floor-inlay-pattern-texture", "1.0.0", "inlay_pattern"), cardinality = Cardinality.exactly(1L))
+    private val microInput = inputPort("stone_microfinish", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-floor-stone-microfinish-texture", "1.0.0", "stone_microfinish"), cardinality = Cardinality.exactly(1L))
+    private val stoneInput = inputPort("stone_material", ArtworkMaterial.contract, source = ComponentOutputRef("tenali-court-floor-stone-material", "1.0.0", "stone_material"), cardinality = Cardinality.exactly(1L))
+    private val result = output("inlay_material", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.floor.material.inlay_material")), cardinality = Cardinality.exactly(1L))
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    private val groupRole = role("inlay_material.bsdf", nativeName = text("inlay_material.BSDF"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, text("tenali.floor.material.inlay_material.bsdf")),
+        property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-floor-inlay-material")), snapshot,
+        resultProperty("source_gold_mean_linear", ColourMeanObservationV1.mean, NativeMetadataType.ObservationJSON(NumpyFloat32ToPythonListV1)),
+        resultProperty("source_gold_colour_ratio", ColourRatioObservationV1.ratio, NativeMetadataType.ObservationJSON(Binary64ToPythonListV1))))
+    private val materialRole = role("inlay_material", nativeName = text("inlay_material"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, text("tenali.floor.material.inlay_material")),
+        property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-floor-inlay-material")),
+        property("aurora_component_type", NativeMetadataType.Text, text("material")), snapshot))
+    private val artwork = TextureInputSpec(SocketId("artwork"), SocketName("Artwork coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
+    private val rest = TextureInputSpec(SocketId("rest"), SocketName("Rest coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
+    private val region = TextureInputSpec(SocketId("override"), SocketName("Region override"), ScalarType.binary64(), null, CoordinateSpace.Object)
+    private val secondaryArtwork = TextureInputSpec(SocketId("secondary"), SocketName("Secondary artwork coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
+    private val seam = TextureInputSpec(SocketId("seam"), SocketName("Artwork seam blend"), ScalarType.binary64(), null, CoordinateSpace.Object)
+    private val stoneCoordinates = TypedSocketKey(SocketName("Coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), Input)
+    private val stoneEdge = TypedSocketKey(SocketName("Exposed edge"), ScalarType.binary64(), Input)
+    private val stoneBedding = TypedSocketKey(SocketName("Bedding"), ScalarType.binary64(), Input)
+    private val stoneBSDF = TypedSocketKey(SocketName("BSDF"), SurfaceClosureType, Output)
+    private val stoneColour = TypedSocketKey(SocketName("Base color"), ColorType(), Output)
+    private val roughKey = TypedChannelKey("micro.roughness", ScalarType.binary64())
+    private val heightKey = TypedChannelKey("micro.height", LengthType(LengthUnit.METRE))
+    override fun buildChoice() = artistBuild {
+        // [TEN021-02] Original stable Material-first admission; append all selected material/group resources before sharing.
+        requireSources(measurements.settings(schema.sourceRequirements))
+        // [TEN021-03] Distinct numeric/parsed profile: owner+entity, full F32 numeric equality, no colour-space/graph comparison.
+        val identity = IdentitySelectionSpec(keys = SpecList.of(NativePropertyKey("aurora_component_id"), NativePropertyKey("aurora_entity_id")), missing = SkipFalsyEntityV1)
+        resources.share(ResourceSharingSpec(scope = NativeResourceScope.ManagedCandidate,
+            images = ImageSharingSpec(identity, NumericFloat32PixelsV1),
+            groups = GroupSharingSpec(identity, ParsedParametersV1, NativePropertyKey("aurora_parameters_json")), materials = null,
+            order = KeepFirstNativeCollectionOrder, method = VerifyThenRemapV1))
+        val sourceStoneHeight = measurements.value(fromSource(SourceValueRef(stoneInput, MetadataKey.configurationField<Length>("aurora_parameters_json", "bump_height_limit_m"))))
+        val sourceStoneNormal = measurements.value(fromSource(SourceValueRef(stoneInput, MetadataKey.configurationField<Scalar>("aurora_parameters_json", "normal_strength"))))
+        require(sourceStoneHeight * sourceStoneNormal <= measurements.value(schema.normal_height_limit_m))
+        require(measurements.value(schema.geometry_displacement_m) == Length.ZERO)
+        // [TEN021-04] Actual current RGB and red-mask F32 pixels; strict threshold and row-major compressed axis-zero mean.
+        val observedColour = images.observe(input(patternInput), SavedImageSelection.NodeName(text("base_color")),
+            ImageObservationSpec(method = NativeFloat32RGBAReadbackV1, channels = SpecList.of(Red, Green, Blue), colourTransfer = None))
+        val sourceMask = images.observe(input(patternInput), SavedImageSelection.NodeName(text("blue_stone_mask")),
+            ImageObservationSpec(method = NativeFloat32RGBAReadbackV1, channels = SpecList.of(Red), colourTransfer = None))
+        val goldMean = images.maskedMean(observedColour, sourceMask, MaskedMeanSpec(sourceChannels = RGB, maskChannel = Red,
+            predicate = RasterMaskPredicate.LessThan(scalar(0.001)), selectionOrder = RowMajorCompressed,
+            mean = NumpyFloat32AxisZeroV1, nonFinite = SourceMeanSemantics))
+        val palette = measurements.value(schema.metal_base_colour_linear)
+        val ratio = images.colourRatio(ColourRatioSpec(target = palette, mean = goldMean, promotion = TargetBinary64DivideSourceMeanV1))
+        val artworkDomain = CoordinateSpec.Input(ShaderFieldSpec.Input(artwork))
+        val secondaryDomain = CoordinateSpec.Input(ShaderFieldSpec.Input(secondaryArtwork))
+        val restDomain = CoordinateSpec.Input(ShaderFieldSpec.Input(rest))
+        val primary = fields.savedGroup(TextureGroupCallSpec(input = patternInput, selection = measurements.settings(schema.patternSelection),
+            coordinates = artworkDomain, bindings = TextureGroupBindings.Empty, outputs = schema.patternSockets,
+            name = text("Saved floral pattern"), occurrence = OccurrenceId("primary-artwork")))
+        val secondary = fields.savedGroup(TextureGroupCallSpec(input = patternInput, selection = measurements.settings(schema.patternSelection),
+            coordinates = secondaryDomain, bindings = TextureGroupBindings.Empty, outputs = schema.patternSockets,
+            name = text("Saved floral pattern at seam"), occurrence = OccurrenceId("secondary-artwork")))
+        // [TEN021-05] Three shared rest-coordinate calls retain original direct-sum normal weights and both physical fields.
+        val normal = appearance.normalField(NormalFieldSpec.Transform(NormalFieldSpec.Geometry(CoordinateSpace.World), CoordinateSpace.World, CoordinateSpace.Object, Normal, PreserveNative))
+        val fine = fields.triplanar(TriplanarSpec(coordinates = restDomain, normal = normal, sharpness = measurements.value(schema.projection_blend_power),
+            absoluteUnusedInput = null, denominator = WeightDenominator.DirectSum, planes = SpecList.of(YZ, XZ, XY), sources = SpecList.of(
+                TriplanarSourceSpec(FieldSourceId("micro"), input(microInput), rest.key, SpecList.of(
+                    ProjectionOccurrenceSpec(YZ, OccurrenceId("micro.YZ"), text("Saved metric microfinish.YZ"), null),
+                    ProjectionOccurrenceSpec(XZ, OccurrenceId("micro.XZ"), text("Saved metric microfinish.XZ"), null),
+                    ProjectionOccurrenceSpec(XY, OccurrenceId("micro.XY"), text("Saved metric microfinish.XY"), null)))), channels = SpecList.of(
+                TriplanarChannelSpec(roughKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("micro"), schema.microRoughness)),
+                TriplanarChannelSpec(heightKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("micro"), schema.patternHeight))), method = NativeWeightedTriplanarV1))
+        // First saved group in original material native order, independently checked against the expected .bsdf entity.
+        // The owned call shares its actual BSDF and ordinary colour outputs; Bedding remains explicitly unassigned.
+        val blue = appearance.callSurfaceGroup(SurfaceGroupCallSpec(source = input(stoneInput),
+            selection = MaterialGroupSelection.FirstInNativeOrder(expectedEntity = measurements.value(schema.stoneSurfaceEntity)),
+            bindings = SurfaceGroupBindings(SpecList.of(groupBinding(stoneCoordinates, restDomain),
+                groupBinding(stoneEdge, ShaderValue.Literal(scalar(0.0))), groupBinding(stoneBedding, ShaderValue.Omitted))),
+            outputs = SpecList.of(stoneBSDF, stoneColour), name = text("Exact saved stone BSDF")))
+        var primaryGold = primary.output(schema.patternGold)
+        var primaryHeight = primary.output(schema.patternHeight)
+        var primaryColour = primary.output(schema.patternColour)
+        var secondaryGold = secondary.output(schema.patternGold)
+        var secondaryHeight = secondary.output(schema.patternHeight)
+        var secondaryColour = secondary.output(schema.patternColour)
+        // [TEN021-06] [SURF-01] Finite source-band equations remain separate for each actual artwork occurrence; optional repetition skips them.
+        if (!measurements.value(schema.repeatEnabled)) {
+            val primaryY = fields.named(fields.component(fields.coordinates(artworkDomain), Axis.Y), text("Primary source.physical_band_y"))
+            val primaryOutside = fields.maximum(fields.lessThan(primaryY, measurements.value(schema.bandMinimum)), fields.greaterThan(primaryY, measurements.value(schema.bandMaximum)))
+            val primaryInside = fields.subtract(scalar(1.0), primaryOutside)
+            primaryGold = fields.add(fields.multiply(primaryGold, primaryInside), primaryOutside)
+            primaryHeight = fields.multiply(primaryHeight, primaryInside)
+            primaryColour = fields.named(fields.mixColour(primaryOutside, primaryColour, goldMean.mean.asLinearRGB()), text("Primary source.finite_physical_band"))
+            val secondaryY = fields.named(fields.component(fields.coordinates(secondaryDomain), Axis.Y), text("Secondary source.physical_band_y"))
+            val secondaryOutside = fields.maximum(fields.lessThan(secondaryY, measurements.value(schema.bandMinimum)), fields.greaterThan(secondaryY, measurements.value(schema.bandMaximum)))
+            val secondaryInside = fields.subtract(scalar(1.0), secondaryOutside)
+            secondaryGold = fields.add(fields.multiply(secondaryGold, secondaryInside), secondaryOutside)
+            secondaryHeight = fields.multiply(secondaryHeight, secondaryInside)
+            secondaryColour = fields.named(fields.mixColour(secondaryOutside, secondaryColour, goldMean.mean.asLinearRGB()), text("Secondary source.finite_physical_band"))
+        }
+        // [TEN021-07] Original separate MAX/MIN clamp and repeated inverse-weight occurrences; no interpolation fusion.
+        val seamWeight = fields.minimum(fields.maximum(fields.input(seam), scalar(0.0)), scalar(1.0))
+        val artworkGold = fields.add(fields.multiply(primaryGold, fields.subtract(scalar(1.0), seamWeight)), fields.multiply(secondaryGold, seamWeight))
+        val artworkHeight = fields.add(fields.multiply(primaryHeight, fields.subtract(scalar(1.0), seamWeight)), fields.multiply(secondaryHeight, seamWeight))
+        val artworkColour = fields.named(fields.mixColour(seamWeight, primaryColour, secondaryColour), text("Bounded junction artwork seam"))
+        val useOverride = fields.greaterThan(fields.input(region), scalar(0.5))
+        val forceGold = fields.lessThan(fields.input(region), scalar(1.5))
+        val factor = fields.add(fields.multiply(artworkGold, fields.subtract(scalar(1.0), useOverride)), fields.multiply(forceGold, useOverride))
+        val sourceColour = fields.multiplyColourChannels(artworkColour, ratio.asLinearRGB())
+        val goldColour = fields.mixColour(useOverride, sourceColour, palette)
+        // [TEN021-08] Source-relative alloy roughness, clipped physical height, original strength and exact blue→gold closure order.
+        val sourceRoughness = measurements.value(fromSource(SourceValueRef(microInput, MetadataKey.configurationField<Scalar>("aurora_parameters_json", "roughness_modulation"))))
+        val sourceNormal = measurements.value(fromSource(SourceValueRef(microInput, MetadataKey.configurationField<Scalar>("aurora_parameters_json", "normal_strength"))))
+        val roughness = fields.minimum(fields.maximum(fields.add(measurements.value(schema.roughness_gold), fields.multiply(fine.channel(roughKey), measurements.value(schema.roughness_variation) / sourceRoughness)), scalar(0.0)), scalar(1.0))
+        val limit = measurements.value(schema.normal_height_limit_m)
+        val height = fields.minimum(fields.maximum(fields.add(fine.channel(heightKey), artworkHeight), -limit), limit)
+        val bump = appearance.bumpNormal(BumpSpec(height, sourceNormal, literal(Length.metres(1.0)), name = text("Metric gold microfinish")))
+        val gold = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured warm alloy"), baseColour = fields.input(goldColour),
+            metallic = measurements.value(schema.metallic_gold), roughness = fields.input(roughness), ior = measurements.value(schema.ior),
+            coat = CoatSpec.patch(weight = measurements.value(schema.coat_weight), roughness = measurements.value(schema.coat_roughness)), normal = bump), SurfaceDefaultsRef.NativeFresh)
+        val finish = appearance.mix(factor, blue.surface(stoneBSDF), gold, NativeMixShaderV1)
+        val colour = fields.mixColour(factor, blue.output(stoneColour), goldColour)
+        val group = realizeSurfaceGroup(appearance.surfaceGroup(SurfaceGroupSpec(fakeUser = literal(true), name = text("inlay_material.BSDF"), inputs = SpecList.of(artwork, rest, region, secondaryArtwork, seam), outputs = SpecList.of(
+            SurfaceGroupOutputSpec.BSDF(SocketId("BSDF"), SocketName("BSDF"), finish), SurfaceGroupOutputSpec.Colour(SocketId("colour"), SocketName("Base color"), colour),
+            SurfaceGroupOutputSpec.Scalar(SocketId("gold"), SocketName("Gold mask"), factor), SurfaceGroupOutputSpec.Scalar(SocketId("roughness"), SocketName("Gold roughness"), roughness),
+            SurfaceGroupOutputSpec.Quantity(SocketId("height"), SocketName("Gold height (metres)"), LengthType(LengthUnit.METRE), height)), method = OrderedNativeSurfaceGroupV1)), groupRole)
+        // [TEN021-09] All five original top-level geometry attributes/Object coordinates bind to the owned surface without geometry creation.
+        val primaryAttribute = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_artwork_attribute), PhysicalVector3Type(LengthUnit.METRE), Geometry, Vector, QualifiedNativeDefault))
+        val regionAttribute = fields.attribute(AttributeFieldSpec(measurements.value(schema.region_override_attribute), ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault))
+        val secondaryAttribute = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_secondary_artwork_attribute), PhysicalVector3Type(LengthUnit.METRE), Geometry, Vector, QualifiedNativeDefault))
+        val seamAttribute = fields.attribute(AttributeFieldSpec(measurements.value(schema.artwork_seam_blend_attribute), ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault))
+        val material = materialize(appearance.useSurfaceGroup(group, SurfaceGroupBindings(SpecList.of(
+            groupBinding(artwork, CoordinateSpec.Input(primaryAttribute)), groupBinding(rest, CoordinateSpec.ObjectShadedCurrent), groupBinding(region, regionAttribute),
+            groupBinding(secondaryArtwork, CoordinateSpec.Input(secondaryAttribute)), groupBinding(seam, seamAttribute))), SocketId("BSDF")), materialRole, MaterialDisplaySpec(diffuseColour = palette))
+        output(result, material)
+    }
+    // [TEN021-10] Stored provenance does not imply an inverse from edited native shader values.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

@@ -1,0 +1,128 @@
+package artwork.thenali.textures.floor_inlay_pattern_texture
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+// [TEN023-01] Full original schema and exact immutable artwork identity.
+class FloorInlayPatternTexture : ArtistBlenderComponent<FloorInlayPatternTextureSchema>(FloorInlayPatternTextureSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-floor-inlay-pattern-texture", "1.0.0")
+    // [TEN023-02] Only storyboard lookup becomes an admitted ordinary PNG input; source owner/media fields stay unchanged metadata.
+    private val sourceImage = inputPort("source-image-0", ArtworkImage.contract, cardinality = Cardinality.exactly(1L),
+        defaultBinding = ExistingResource(ResourceRef("component-inputs/tenali-court-floor-inlay-pattern-texture/floor_09_inlay_pattern.png")),
+        expectedContent = ContentPin("a937a7b5b45218aa5c6bb72753d6dbb0645ee47c4547b7249aa47c093c659dbb"))
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    private val textureRole = role("inlay_pattern", nativeName = text("inlay_pattern"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, text("tenali.floor.texture.inlay_pattern")),
+        property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-floor-inlay-pattern-texture")),
+        property("aurora_component_type", NativeMetadataType.Text, text("texture")), snapshot,
+        snapshotProperty("aurora_sockets_json", SchemaSelection("values.channels"), ConfigurationFormat.JSON),
+        reportProperty("source_crop_homography_json", RasterReportV1, reportBindings(RasterReportV1) {
+            field(RasterReportV1.homographyMatrix, Matrix3x3RowMajorBinary64V1) }, ConfigurationFormat.JSON),
+        property("metres_per_logical_source_pixel", NativeMetadataType.LengthPerPixel(LengthUnit.METRE), schema.metresPerLogicalPixel),
+        resultProperty("blue_stone_coverage_fraction", RasterMeanReportV1.mean, NativeMetadataType.Binary64)))
+    private val colourImageRole = role("base_color-image", nativeName = text("inlay_pattern.base_color"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, text("tenali.floor.texture.inlay_pattern.base_color")),
+        property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-floor-inlay-pattern-texture")),
+        property("source_png_sha256", NativeMetadataType.Text, from(schema.sourceDigest)),
+        snapshotProperty("physical_artwork_length_width_m", SchemaSelection("values.physical_artwork_length_width_m"), ConfigurationFormat.JSON)))
+    private val maskImageRole = role("blue_stone_mask-image", nativeName = text("inlay_pattern.blue_stone_mask"), properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, text("tenali.floor.texture.inlay_pattern.blue_stone_mask")),
+        property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-floor-inlay-pattern-texture")),
+        property("source_png_sha256", NativeMetadataType.Text, from(schema.sourceDigest)),
+        snapshotProperty("physical_artwork_length_width_m", SchemaSelection("values.physical_artwork_length_width_m"), ConfigurationFormat.JSON)))
+    private val coordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
+    private val textureInterface = TextureGroupInterface(inputs = SpecList.of(coordinates), outputs = SpecList.of(
+        TypedSocketKey(SocketName("base_color"), ColorType(), Output), TypedSocketKey(SocketName("gold_mask"), ScalarType.binary64(), Output),
+        TypedSocketKey(SocketName("blue_stone_mask"), ScalarType.binary64(), Output), TypedSocketKey(SocketName("normal"), ColorType(), Output),
+        TypedSocketKey(SocketName("height"), LengthType(LengthUnit.METRE), Output)), interfaceOrder = schema.channelOrder)
+    // [TEN023-06] Independent final source revision check is managed by the declared output contract.
+    private val result = textureOutput("inlay_pattern", textureRole, textureInterface,
+        entities = listOf(NativeEntityId("tenali.floor.texture.inlay_pattern")), cardinality = Cardinality.exactly(1L),
+        requirements = specRows(ImageReadRequirements.ContentPinAtAdmissionAndBeforeAcceptance.bind(source = sourceImage, expected = from(schema.sourceDigest))))
+    override fun buildChoice() = artistBuild {
+        // [IMG-01] Exact admitted source bytes and the declared native source-read profile remain independently checked.
+        requireSource(input(sourceImage), SourceExpectations(SpecList.of(SourceCheck.MetadataEquals(ArtifactSourceKey.ContentSha256, measurements.value(schema.sourceDigest)))))
+        // [TEN023-03] Logical-pixel isotropy is independent from mapped PNG corners and from the eight-equation projective solve.
+        val logical = measurements.value(schema.logicalCorners)
+        val quad = measurements.value(schema.mappedCorners)
+        val size = measurements.value(schema.domain)
+        require(abs(size.x / (logical.at(1L).x - logical.at(0L).x) - size.y / (logical.at(3L).y - logical.at(0L).y)) < physicalPerPixel(1e-9))
+        val grid = measurements.settings(schema.rasterGrid)
+        val extent = measurements.value(schema.pixelExtent)
+        val xIndex = images.lattice(grid, Axis.X)
+        val yIndex = images.lattice(grid, Axis.Y)
+        val u = images.divide(images.add(xIndex, images.broadcast(scalar(0.5), xIndex)), images.broadcast(scalar(extent.width), xIndex))
+        val y = images.divide(images.add(yIndex, images.broadcast(scalar(0.5), yIndex)), images.broadcast(scalar(extent.height), yIndex))
+        val uv = images.meshgrid(u, y)
+        val zero = images.constant(grid, scalar(0.0))
+        val one = images.constant(grid, scalar(1.0))
+        val v = images.subtract(one, uv.y)
+        // Native source uses affine[0,0] for BOTH guard axes, then clamps coordinates AFTER the half-pixel subtraction.
+        val guard = measurements.value(schema.pngGuard)
+        val halfPixel = pixelDistance(0.5)
+        val face = images.homography(input(sourceImage), HomographySpec(source = SpecList.of(uvPoint(0.0, 0.0), uvPoint(1.0, 0.0), uvPoint(1.0, 1.0), uvPoint(0.0, 1.0)),
+            target = quad, solve = EightEquationDGESVV1,
+            sampling = ImageSamplingSpec(method = Linear, centres = HalfPixel, coordinateRule = TruncateTowardZero,
+                boundary = ClampPixelBounds(PixelBoundsSpec(quad.at(0L).x + guard - halfPixel, quad.at(1L).x - guard - halfPixel,
+                    quad.at(0L).y + guard - halfPixel, quad.at(3L).y - guard - halfPixel), stage = AfterHalfPixelOffset), neighbours = NumpyIndexing),
+            grid = grid, coordinates = RasterCoordinatePair(uv.x, v), coordinatePrecision = Binary64, association = OriginalBilinearAssociationV1,
+            sourceRead = ImageSourceReadSpec(nativeColourSpace = NonColor, readback = NativeFloat32RGBAReadbackV1, rows = ReverseNativeRows, channels = RGB, colourTransfer = None)))
+        // [TEN023-04] Threshold encoded blue-red first, remove physical margins using ORIGINAL y, then exact periodic Gaussian+clip.
+        val threshold = images.compare(images.subtract(images.channel(face, Blue), images.channel(face, Red)), images.constant(grid, measurements.value(schema.mask_contrast_threshold)), GreaterThan)
+        val initial = images.booleanScalar(threshold, Binary64)
+        val margin = images.compare(images.multiply(images.minimum(uv.y, images.subtract(one, uv.y)), images.constant(grid, size.y)),
+            images.constant(grid, measurements.value(schema.gold_margin_m)), LessThan)
+        val bordered = images.choose(margin, zero, initial)
+        val sigma = pixelSize2(measurements.value(schema.mask_softening_source_px) * scalar(extent.width) / (logical.at(1L).x - logical.at(0L).x),
+            measurements.value(schema.mask_softening_source_px) * scalar(extent.height) / (logical.at(3L).y - logical.at(0L).y))
+        val filtered = images.clip(images.gaussian(bordered, RasterGaussianSpec(sigma = sigma, boundary = Periodic,
+            transform = NumpyFFT2Complex128V1, frequencies = NumpyFFTFreqDefaultV1, method = FrequencyGaussianV1)), zero, one, NumpyClipV1)
+        val decoded = images.decodeColour(face, PiecewiseSRGBToLinearV1)
+        // Both mirror terms read the pristine decoded RGB or pristine filtered mask; never blend encoded RGB or resample the PNG here.
+        val linear = images.mirrorBlend(RasterMirrorBlendSpec(decoded, uv.x, size.x, measurements.value(schema.edge_seam_blend_length_m), Axis.X, PristineXMirrorV1))
+        val blue = images.mirrorBlend(RasterMirrorBlendSpec(filtered, uv.x, size.x, measurements.value(schema.edge_seam_blend_length_m), Axis.X, PristineXMirrorV1))
+        val range = images.range(blue, RasterRangeSpec(WholeGrid, NumpyMinMaxV1, SourceReductionV1))
+        require(range.maximum <= scalar(1.0) && range.minimum >= scalar(0.0))
+        val coverage = images.mean(blue, NumpyFloat64MeanV1)
+        // [TEN023-05] Two actual independently owned native F32 images; coverage/H stay original Binary64 observation metadata.
+        val colourImage = realizeImage(images.nativeFloatRGBA(NativeFloatRGBASpec(channels = ChannelPackingSpec(
+            red = images.channel(linear, Red), green = images.channel(linear, Green), blue = images.channel(linear, Blue), alpha = scalar(1.0), encoding = LinearRGB),
+            grid = measurements.settings(schema.storageGrid), colour = PixelMeaning.LinearColour, nativeColourSpace = NonColor, update = BeforePack,
+            packing = NativePackedImage, rowOrder = PreserveRasterRowsInNativeBuffer, fakeUser = literal(true), readback = NativeFloat32V1)), colourImageRole)
+        val maskImage = realizeImage(images.nativeFloatRGBA(NativeFloatRGBASpec(channels = ChannelPackingSpec(red = blue, green = blue, blue = blue, alpha = scalar(1.0), encoding = RawScalar),
+            grid = measurements.settings(schema.storageGrid), colour = PixelMeaning.MaskData, nativeColourSpace = NonColor, update = BeforePack,
+            packing = NativePackedImage, rowOrder = PreserveRasterRowsInNativeBuffer, fakeUser = literal(true), readback = NativeFloat32V1)), maskImageRole)
+        // One owned native mapping result is referenced by BOTH samples; Input adds no second mapping occurrence.
+        val mappedCoordinates = fields.coordinates(CoordinateSpec.MetricToImage(CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)), size, XY, NativeInverseSpanMultiplyV1))
+        val imageCoordinates = CoordinateSpec.Input(mappedCoordinates)
+        val colour = fields.named(ShaderFieldSpec.Image(ShaderImageSampleSpec(colourImage, imageCoordinates, Flat, Linear, Repeat, TypedImageChannel.Colour,
+            ChannelDecodeSpec.Identity(NoColourTransfer), NativeImageSampleV1)), text("base_color"))
+        val mask = fields.named(ShaderFieldSpec.Image(ShaderImageSampleSpec(maskImage, imageCoordinates, Flat, Linear, Repeat,
+            TypedImageChannel.Scalar(NativeColourToScalarSocketV1), ChannelDecodeSpec.Identity(NoColourTransfer), NativeImageSampleV1)), text("blue_stone_mask"))
+        // [SURF-01] One original SUBTRACT computes gold; scalar height and RGBA normal are unlinked native terminal defaults, with no Value/RGB nodes.
+        val gold = fields.subtract(scalar(1.0), mask)
+        val texture = realizeTexture(textures.group(TextureGroupSpec(fakeUser = literal(true), name = text("inlay_pattern"), inputs = SpecList.of(coordinates), outputs = SpecList.of(
+            TextureOutputSpec.Colour(SocketId("colour"), SocketName("base_color"), colour), TextureOutputSpec.Scalar(SocketId("gold"), SocketName("gold_mask"), gold),
+            TextureOutputSpec.Scalar(SocketId("blue"), SocketName("blue_stone_mask"), mask),
+            TextureOutputSpec.Colour(SocketId("normal"), SocketName("normal"), value = ShaderValue.Literal(linearRGBA(0.5, 0.5, 1.0, 1.0))),
+            TextureOutputSpec.Quantity(SocketId("height"), SocketName("height"), LengthType(LengthUnit.METRE), value = ShaderValue.Literal(measurements.value(schema.motif_height_m)))),
+            method = TextureGroupMethod.OrderedNativeFieldsV1, interfaceOrder = measurements.settings(schema.channelOrder))), textureRole)
+        output(result, texture)
+    }
+    // [TEN023-07] Stored provenance is the original capture; native shader/image inversion remains unsupported.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.NodeGroup, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
+            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

@@ -1,0 +1,79 @@
+package artwork.thenali.architecture
+
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.evaluation.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// [MESH-TEN013-01] Original ordered from_pydata construction for this caller.
+// [MESH-TEN063-01] Original ordered from_pydata construction for this caller.
+// [MESH-TEN071-01] Original ordered from_pydata construction for this caller.
+// [MESH-TEN074-01] Original ordered from_pydata construction for this caller.
+// [MESH-TEN091-01] Original ordered from_pydata construction for this caller.
+// [MESH-TEN092-01] Original ordered from_pydata construction for this caller.
+// [MESH-TEN008-01] Original ordered from_pydata construction for this caller.
+// [MESH-TEN009-01] Original ordered from_pydata construction for this caller.
+// Ordinary short authoring wrapper over the approved OwnedMeshAuthor -> MeshData
+// representation. It introduces no native-mesh wire type, project parser or runtime.
+// Calls open candidate-owned buffers with the invocation's capacity/cancellation/space.
+public class SourceMeshAuthor(
+    private val ctx: BlenderBuildContext,
+    policy: NativeCoordinatePolicy = NativeCoordinatePolicy.METRE_BINARY32
+) {
+    private val arithmetic = ctx.nativeArithmetic.requirePolicy(policy)
+    private val author: OwnedMeshAuthor = ctx.resources.own(
+        ctx.buffers.ownedMeshAuthor(
+        space = ctx.modelSpace, capacity = ctx.capacity, cancellation = ctx.cancellation)
+    )
+    fun vertexMetres(x: Double, y: Double, z: Double): Long =
+    author.vertex(Point3.metres(ctx.modelSpace, x, y, z))
+    fun vertex(native: NativeVector3): Long = author.vertex(arithmetic.toCanonicalPoint(native, ctx.modelSpace))
+    fun face(vararg indices: Long) {
+        val writer = ctx.buffers.indexWriter()
+        for (index in indices)
+            writer.append(index)
+        author.face(Face(vertexIndices = writer.finish(), materialSlot = 0L, shade = FaceShade.Flat))
+    }
+    fun face(indices: List<Long>) {
+        val writer = ctx.buffers.indexWriter()
+        for (index in indices)
+            writer.append(index)
+        author.face(Face(vertexIndices = writer.finish(), materialSlot = 0L, shade = FaceShade.Flat))
+    }
+    fun face(indices: LongProgression) {
+        val writer = ctx.buffers.indexWriter()
+        for (index in indices)
+            writer.append(index)
+        author.face(Face(vertexIndices = writer.finish(), materialSlot = 0L, shade = FaceShade.Flat))
+    }
+    fun build(): MeshData = author.finish()
+}
+
+// from_pydata(vertices, [], faces) derives edges from faces. Explicit check-only
+// validation and flat initial shading never repair, weld or smooth the source mesh.
+public fun createSourceMesh(
+    ctx: BlenderBuildContext,
+    name: String,
+    data: MeshData,
+    root: CollectionRef,
+    dataName: String = name
+): MeshObjectRef =
+ctx.blender.meshes.create(
+    name,
+    data,
+    root,
+    objectId = ctx.identities.localObject(name),
+    dataId = ctx.identities.localData(dataName),
+    dataName = dataName,
+    edgeCalculation = MeshEdgeCalculation.FROM_FACES,
+    validation = MeshValidation.CHECK_ONLY,
+    initialShading = FaceShade.Flat
+)

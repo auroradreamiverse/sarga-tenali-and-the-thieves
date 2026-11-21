@@ -1,0 +1,45 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.creative.components.utility.authoring.*
+import aurora.dreamiverse.sarga.creative.components.utility.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.*
+
+// Each ordinary utility export owns its input/output keys and passes
+// them to the shared rendering algorithm; PreviewSchema declares fields only.
+class PreviewUtilities : UtilityLibraryProvider {
+    override fun declare(context: UtilityLibraryContext) {
+        val identity = UtilityId("preview-tenali-component-util", "1.0.0")
+        // [PREVIEW-23] Prop export: fixed camera and rotating artifact, with declared preview effects.
+        fun export(name: String, environment: Boolean): UtilityExport {
+            val declaration = context.utilities.export(identity, name, configurationSchema = PreviewSchema::class)
+            val source = declaration.input("artifact", SavedComponentArtifact.contract, cardinality = Cardinality
+                .atMost(1L))
+            val result = declaration.output(
+                "artifact",
+                ComponentPreviewArtifact.contract,
+                cardinality = Cardinality.exactly(1L)
+            )
+            val ports = PreviewPorts(
+                artifacts = {
+                    invocation -> invocation.inputs.componentArtifacts(source)
+                },
+                claim = {
+                    invocation, receipt -> invocation.outputs.claim(result, ComponentPreviewArtifact(receipt.manifest, supportFiles = receipt.supportFiles))
+                }
+            )
+            declaration.onInvoke {
+                invocation -> if (environment) renderEnvironment(invocation, ports) else renderTurntable(invocation, ports)
+            }
+            return declaration.freeze()
+        }
+        // Environment and prop exports have independent owned port
+        // bindings while sharing the same separately bound configuration schema class.
+        // [PREVIEW-24] Environment export: static architecture and explicit interior camera cuts.
+        context.utilities.register(
+            identity,
+            exports = listOf(export("render_turntable", false), export("render_environment", true))
+        )
+    }
+}

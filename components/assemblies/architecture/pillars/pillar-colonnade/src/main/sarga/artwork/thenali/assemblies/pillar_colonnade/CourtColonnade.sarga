@@ -1,0 +1,119 @@
+package artwork.thenali.assemblies.pillar_colonnade
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.authoring.abs
+
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+
+// [TEN046-01] Exact original component, ports, entities and captured ordinary resources.
+class CourtColonnade : ArtistBlenderComponent<CourtColonnadeSchema>(CourtColonnadeSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-pillar-colonnade", "1.0.0")
+    private val in_pillar = input( "pillar", BlenderCollectionAsset.contract, source = ComponentOutputSource("tenali-court-pillar", "1.0.0", "complete_pillar"), cardinality = Cardinality.exactly(1L) )
+    private val out_colonnade = output( "colonnade", BlenderCollectionAsset.contract, entities = listOf(NativeEntityId("tenali.court.assembly.colonnade")), cardinality = Cardinality.exactly(1L) )
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    private val collectionOutputs = mapOf("colonnade" to out_colonnade)
+    override fun buildChoice() = artistBuild {
+        // [TEN046-02] FIRST binding only, exact opened receipt, parentless unique Mesh source and reviewed parameter digest.
+        val sources = assets.savedCollections(SavedSourcesSpec(
+            inputs = SavedCollectionInputs.of(input(in_pillar)),
+            bindings = measurements.settings(schema.savedSources), policy = measurements.settings(schema.sourceLoading)))
+        val sourceKey = measurements.value(schema.firstSourceInput)
+        val source = sources[sourceKey]
+        val eps = measurements.value(schema.interfaceToleranceM)
+        val heights = mutableListOf<HeightEnvelopeSpec>()
+        if (measurements.has(schema.publicStripContract)) heights += HeightEnvelopeSpec(key = schema.stripHeight,
+            maximumZ = measurements.value(schema.publicGalleryStripContractOccupiedHeightM), comparison = LessOrEqualV1)
+        if (measurements.has(schema.galleryContract)) heights += HeightEnvelopeSpec(key = schema.galleryHeight,
+            maximumZ = measurements.value(schema.galleryClearanceContractOccupiedHeightReservationM), comparison = LessOrEqualV1)
+        // [TEN046-03] Actual evaluated object matrix@evaluated vertices; strict floor/cap contact bands.
+        val geometry = assets.measureSource(source, SourceGeometryObservationSpec(method = EvaluatedMeshWorldVerticesV1,
+            contacts = SpecList.of(ContactBandSpec(schema.floorBand, measurements.value(schema.sourceFloorPlaneZM), eps, StrictLessV1),
+                ContactBandSpec(schema.capBand, measurements.value(schema.sourceCapPlaneZM), eps, StrictLessV1)), heights = SpecList.from(heights)))
+        val floor = geometry.contact(schema.floorBand); val cap = geometry.contact(schema.capBand)
+        val fs = measurements.value(schema.actualSourceFloorContactSizeXyM); val cs = measurements.value(schema.actualSourceCapContactSizeXyM)
+        require(!(abs(floor.sizeX.value - fs[0L]) > eps || abs(floor.sizeY.value - fs[1L]) > eps))
+        require(!(abs(cap.sizeX.value - cs[0L]) > eps || abs(cap.sizeY.value - cs[1L]) > eps))
+        require(!(abs(geometry.bounds.axis(Axis.X).maximum - geometry.bounds.axis(Axis.X).minimum - measurements.value(schema.sourcePillarBoundsMWidth)) > eps))
+        require(!(abs(geometry.bounds.axis(Axis.Y).maximum - geometry.bounds.axis(Axis.Y).minimum - measurements.value(schema.sourcePillarBoundsMDepth)) > eps))
+        require(!(abs(geometry.bounds.axis(Axis.Z).maximum - geometry.bounds.axis(Axis.Z).minimum - measurements.value(schema.sourcePillarBoundsMHeight)) > eps))
+        // [TEN046-04] [TEN046-05] Source-height masks, strip gaps and gallery/aisle evidence are independent SDK analyses.
+        val strip = if (measurements.has(schema.publicStripContract)) layout.verifyPairedRows(geometry, measurements.settings(schema.stripCheck)) else null
+        val gallery = if (measurements.has(schema.galleryContract)) layout.verifyReservedSections(geometry, measurements.settings(schema.galleryCheck)) else null
+        assemblies.unlinkSceneContent(SceneUnlinkSpec.RootCollectionsAndObjects)
+        var evidence = roleProperties()
+        if (strip != null) evidence += roleProperties(reportProperty("public_gallery_strip_evidence_json", schema.stripEvidence,
+            schema.stripEvidenceBindings(strip), ConfigurationFormat.JSONSortedKeys))
+        if (gallery != null) evidence += roleProperties(reportProperty("gallery_clearance_evidence_json", schema.galleryEvidence,
+            schema.galleryEvidenceBindings(gallery), ConfigurationFormat.JSONSortedKeys))
+        val rootRole = role(constant("tenali.court.assembly.colonnade"), nativeName = constant("colonnade"), properties = roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.colonnade")),
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-colonnade")),
+            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
+            property("aurora_component_type", NativeMetadataType.Text, constant("assembly")),
+            snapshot,
+            resultProperty("aurora_source_artifacts_json", AssemblyValues.SourceRecords, NativeMetadataType.JsonText(SavedSourceRecords.schema, ConfigurationFormat.JSONSortedKeys)),
+            resultProperty("actual_bounds_xyz_m", AssemblyValues.CurrentBounds, NativeMetadataType.JsonText(ListType(ListType(LengthType(LengthUnit.METRE))), ConfigurationFormat.JSON)),
+            resultProperty("actual_source_bounds_xyz_m", AssemblyValues.SourceBounds, NativeMetadataType.JsonText(ListType(ListType(LengthType(LengthUnit.METRE))), ConfigurationFormat.JSON)),
+            resultProperty("saved_child_count", AssemblyValues.DirectChildCount, NativeMetadataType.Integer),
+            resultProperty("evaluated_mesh_instance_count", AssemblyValues.EvaluatedMeshCount, NativeMetadataType.Integer),
+            resultProperty("source_mesh_instances_per_placement_json", AssemblyValues.PerPlacementMeshCounts, NativeMetadataType.JsonText(PerPlacementMeshCounts.schema, ConfigurationFormat.JSONSortedKeys)),
+            property("saved_child_content_preserved", NativeMetadataType.Boolean, constant(true)),
+            property("representation", NativeMetadataType.Text, constant("genuine_saved_complete_pillar_collection_instances")),
+            property("logical_mesh_identity_rule", NativeMetadataType.Text, constant("Placed instance identity followed by the unchanged saved source mesh entity identity."))) + evidence)
+        val root = assemblies.collection(rootRole)
+        val rows = measurements.rows(schema.instances)
+        require(rows.size == measurements.value(schema.expectedPillarCount))
+        require(rows.map { it.values[schema.instancesItemId] }.toSet().size == rows.size)
+        val placed = mutableListOf<ArtworkObject>()
+        // [TEN046-06] Upright source-key/unit poses, actual instance pointers and independent floor/cap placement contacts.
+        for (row in rows) {
+            val p = row.values[schema.instancesItemTranslationXyzM]; val r = row.values[schema.instancesItemRotationXyzDeg]
+            require(row.values[schema.instancesItemInputId] == sourceKey)
+            require(!(kotlin.math.abs(r[0L]) > measurements.value(schema.determinantTolerance) || kotlin.math.abs(r[1L]) > measurements.value(schema.determinantTolerance)))
+            require(!(abs(p[2L] + measurements.value(schema.sourceFloorPlaneZM) - measurements.value(schema.floorZM)) > eps || abs(p[2L] + measurements.value(schema.sourceCapPlaneZM) - measurements.value(schema.capContactZM)) > eps))
+            val entity = constant("tenali.court.assembly.colonnade.") + row.binding(schema.instancesItemId)
+            val native = constant("colonnade.") + row.binding(schema.instancesItemId)
+            val holder = assemblies.collection(role(entity, nativeName = native, properties = roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, entity),
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-colonnade")),
+            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
+            property("aurora_source_entity_id", NativeMetadataType.Text, sources.records[sourceKey].entityId),
+            property("aurora_child_instance_json", NativeMetadataType.JsonText(schema.instancesItemType, ConfigurationFormat.JSONSortedKeys), row.snapshot(ConfigurationFormat.JSONSortedKeys)))), parent = root)
+            val empty = role(entity + constant(".instance"), nativeName = native + constant(".saved_pillar"), properties = roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, entity + constant(".instance")),
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-colonnade")),
+            property("aurora_source_entity_id", NativeMetadataType.Text, sources.records[sourceKey].entityId),
+            property("aurora_child_instance_json", NativeMetadataType.JsonText(schema.instancesItemType, ConfigurationFormat.JSONSortedKeys), row.snapshot(ConfigurationFormat.JSONSortedKeys))))
+            placed += assets.instanceSavedCollection(source, holder, empty, placement.savedRigid(SavedRigidPlacementSpec(translation = NativeTranslationSpec.Single(measurements.value(point3Binding(row.binding(element(schema.instancesItemTranslationXyzM, 0L)), row.binding(element(schema.instancesItemTranslationXyzM, 1L)), row.binding(element(schema.instancesItemTranslationXyzM, 2L))))), eulerXYZ = measurements.value(angleVector3Binding(row.binding(schema.instancesItemRotationXyzDeg), AngleUnit.DEGREE)),
+                    scale = measurements.value(scalarVector3Binding(row.binding(schema.instancesItemScaleXyz))), determinantTolerance = measurements.value(schema.determinantTolerance), method = NativeTranslationEulerXYZV1)))
+        }
+        // [TEN046-07] [TEN046-08] Actual per-parent Mesh instances/vertices, logical identities, vertical contacts and canonical rehash.
+        val observed = assemblies.observeInstances(SpecList.from(placed), PlacedSourceObservationSpec(method = MeshByOriginalInstanceParentV1,
+            instanceEntity = MetadataKey.nativeProperty<String>("aurora_entity_id"), sourceEntity = MetadataKey.nativeProperty<String>("aurora_entity_id"),
+            expectedPerPlacement = measurements.settings(schema.expectedSourceCount), bounds = boolean(true)))
+        require(!(abs(observed.bounds.axis(Axis.Z).minimum - measurements.value(schema.floorZM)) > eps || abs(observed.bounds.axis(Axis.Z).maximum - measurements.value(schema.capContactZM)) > eps))
+        assets.verifySavedSources(sources)
+        output(out_colonnade, assemblies.finishCollection(root, observed, sourceRecords = sources.records,
+            sourceGeometry = geometry, ownedCounts = assemblies.objectCounts(root)))
+    }
+    // [TEN046-99] First native source-truthy stored record; original selector and same JSON/YAML file.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.Role(role("colonnade", properties = roleProperties(property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.colonnade"))))), snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

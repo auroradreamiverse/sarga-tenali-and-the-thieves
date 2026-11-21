@@ -1,0 +1,251 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.operation.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// [TEN083-26] Every authored flowing lock has an actual cranial root, local
+// ray/nearest fallback, source depth transition and full real grooved cross section.
+internal suspend fun ThroneAnatomy.flowingMane(
+    role: String,
+    head: NativeObject,
+    registration: ConfigurationRecord,
+    spec: ConfigurationRecord
+) {
+    ctx.blender.evaluate.updateViewLayer();
+    val inverse = head.worldMatrix.inverted();
+    val fit = spec.record("mane_surface_fit");
+    val locks = spec.records("mane_locks")
+    for (i in 0L until locks.size) {
+        val lock = locks[i];
+        val guides = lock.metreVectors64("path");
+        val path = ctx.buffers.vector3Builder();
+        var hits = 0L;
+        val grooves = if (lock.has("groove_count_override")) lock.scalar("groove_count_override") else fit.scalar("groove_count");
+        var lastDepth = 0.0;
+        var rootContact: NativeVec3? = null
+        for (k in 0L until guides.size) {
+            val p = guides[k];
+            val follow = lock.flagOr("follow_mouth_registration", false);
+            val guideZ = p.z + (if (follow) registration.metres("mouth_z_offset_m") else 0.0);
+            val guideX = p.x + (if (follow) registration.metres("mouth_x_offset_m") else 0.0);
+            val origin = n(guideX, fit.metres("ray_origin_y_m"), guideZ);
+            val hit = ctx.blender.queries.rayLocal(head, inverse * origin, inverse.linear * n(0.0, -1.0, 0.0), 4.0);
+            var x = guideX;
+            var z = guideZ;
+            val depth: Double;
+            var contact: NativeVec3? = null
+            if (hit is SurfaceHit.Found) {
+                contact = head.worldMatrix * hit.point;
+                depth = contact.y;
+                hits++
+            } else if (k == 0L) {
+                val nearest = ctx.blender.queries.nearestLocal(head, inverse * n(x, fit.metres("fallback_depth_m"), z));
+                require(nearest is SurfaceHit.Found);
+                contact = head.worldMatrix * nearest.point;
+                require(hypot(contact.x - x, contact.z - z) <= fit.metres("root_nearest_maximum_m")) {
+                    "Actual flowing-mane root requires real cranial contact: $role $i source [$x,$z] nearest $contact"
+                };
+                x = contact.x;
+                z = contact.z;
+                depth = contact.y
+            } else depth = lastDepth
+            if (k == 0L)
+                rootContact = contact;
+            lastDepth = depth;
+            val t = k.toDouble() / (guides.size - 1L);
+            var ease = min(1.0, t / fit.scalar("front_guide_depth_transition_fraction"));
+            ease = ease * ease * (3.0 - 2.0 * ease);
+            val guideDepth = rootContact!!.y + (p.y - rootContact!!.y) * ease;
+            val actualDepth = max(depth, guideDepth);
+            path.append(
+                n(
+                    x,
+                    actualDepth - fit.metres("embed_m") + fit.metres("free_tip_lift_m") * sin(PI * t),
+                    z
+                )
+            )
+        }
+        require(rootContact != null && (0..2).all {
+            rootContact!![it].isFinite()
+        }) {
+            "Source curl requires a real anatomical root: $role $i"
+        };
+        val points = path.freeze();
+        val widths = lock.metreScalars("widths");
+        val normal = lock.vector("normal");
+        val hair = g.sweptLock(
+            "$role.flowing_mane_$i",
+            points,
+            widths,
+            normal,
+            lock.metres("depth"),
+            "gilt",
+            max(r.count("leaf_width_samples"), fit.count("cross_section_samples"))
+        );
+        val m = hair.mesh.vertices.size / 2L;
+        val across = m / points.size - 1L
+        for (vertex in hair.mesh.vertices) {
+            val idx = vertex.index;
+            val index = idx % m;
+            val station = index / (across + 1L);
+            val t = station.toDouble() / (points.size - 1L);
+            val u = -1.0 + 2.0 * (index % (across + 1L)) / across;
+            val tangent = (points[min(station + 1L, points.size - 1L)] - points[max(station - 1L, 0L)]).normalized();
+            val side = tangent.cross(normal).normalized();
+            val out = side.cross(tangent).normalized();
+            val depth = lock.metres("depth") * (
+                fit.scalar("tip_depth_minimum_fraction") + (1.0 - fit.scalar("tip_depth_minimum_fraction")) *
+                sin(PI * t).pow(0.55)
+            ) * (0.15 + 0.85 * sqrt(max(0.0, 1.0 - u * u)));
+            var offset = depth * (if (idx<m) 1 else -1);
+            if (idx<m)
+                offset += fit.metres("groove_depth_m") * cos(PI * grooves * u) * (1.0 - u * u) * sin(PI * t);
+            ctx.blender.meshes.setVertex(hair.mesh, idx, points[station] + side * widths[station] * u / 2.0 +
+                out * offset)
+        }
+        val patina = ctx.buffers.floatBuilder();
+        for (idx in 0L until hair.mesh.vertices.size) {
+            val index = idx % m;
+            val station = index / (across + 1L);
+            val t = station.toDouble() / (points.size - 1L);
+            val u = -1.0 + 2.0 * (index % (across + 1L)) / across;
+            patina.append(
+                (
+                    if (idx<m)
+                        fit.scalar("groove_recess_patina_gain") * max(0.0, -cos(PI * grooves * u)).pow(4) * (1.0 -
+                            u * u) * sin(PI * t).pow(0.35) else 0.0
+                    ).toFloat()
+                )
+        };
+        ctx.blender.attributes.writeFloat32(
+            hair.mesh,
+            binding.text("attribute"),
+            AttributeDomain.fromSource(binding.text("domain")),
+            patina.freeze(),
+            type = NativeAttributeType.fromSource(binding.text("type"))
+        );
+        ctx.blender.meshes.update(hair.mesh)
+        ctx.blender.properties.vector(hair, "prototype_mane_root_surface_contact_xyz_m", rootContact!!);
+        ctx.blender.properties.number(hair, "prototype_mane_root_embed_m", fit.metres("embed_m"));
+        ctx.blender.properties.integer(hair, "actual_mane_cross_section_samples", across + 1L);
+        ctx.blender.properties.integer(hair, "actual_mane_surface_hit_count", hits);
+        ctx.blender.properties.integer(hair, "source_guide_index", lock.count("source_guide_index"));
+        ctx.blender.properties.integer(hair, "source_guide_mirror_side", lock.count("mirror_side"))
+    }
+}
+// [TEN083-27] Complete layered rear mane samples real cranium rays, retries via
+// nearest local support, checks hit fraction, then shapes each closed grooved lock.
+internal suspend fun ThroneAnatomy.rearMane(role: String, head: NativeObject, spec: ConfigurationRecord) {
+    val cfg = v.record("rear_mane_geometry");
+    val cranium = spec.records("head_back_volumes")[0L];
+    val centre = cranium.metreVector("centre");
+    val radii = cranium.metreVector("radii");
+    ctx.blender.evaluate.updateViewLayer();
+    val starts = cfg.angles("polar_starts_deg");
+    val azimuth = cfg.angles("azimuth_range_deg");
+    val rowLift = cfg.metreScalars("row_lift_m")
+    for (row in 0L until starts.size)
+        for (column in 0L until cfg.count("locks_per_row")) {
+        val az0 = Math.toRadians(
+            azimuth[0L].inUnit(AngleUnit.DEGREE) + (column + 0.5 + (row % 2L) * cfg.scalar("alternate_row_phase_fraction")) *
+            (
+                azimuth[1L].inUnit(AngleUnit.DEGREE) - azimuth[0L].inUnit(AngleUnit.DEGREE)
+            ) / cfg.count("locks_per_row")
+        );
+        val path = ctx.buffers.vector3Builder();
+        val widths = ctx.buffers.doubleBuilder();
+        var hits = 0L;
+        var rootContact: NativeVec3? = null
+        for (k in 0L until cfg.count("path_samples")) {
+            val t = k.toDouble() / (cfg.count("path_samples") - 1L);
+            val polar = Math.toRadians(
+                starts[row].inUnit(AngleUnit.DEGREE) + cfg.angleDegrees("polar_length_deg") * t
+            );
+            val az = az0 + cfg.angleRadians("wave_deg") * sin(t * 2.0 * PI);
+            val direction = n(sin(polar) * cos(az), sin(polar) * sin(az), cos(polar));
+            var surface = centre + n(radii.x * direction.x, radii.y * direction.y, radii.z * direction.z);
+            var normal = n(direction.x / radii.x, direction.y / radii.y, direction.z / radii.z).normalized();
+            var origin = surface + normal * cfg.metres("surface_projection_distance_m");
+            var hit = ctx.blender.queries.rayLocal(head, origin, -normal, 2.0 * cfg.metres("surface_projection_distance_m"))
+            if (hit !is SurfaceHit.Found) {
+                val nearest = ctx.blender.queries.nearestLocal(head, surface);
+                require(
+                    nearest is SurfaceHit.Found && (nearest.point - surface).length <= cfg.metres("surface_projection_distance_m")
+                ) {
+                    "Rear mane must remain local to actual cranium/neck: $role $row $column $k"
+                };
+                normal = nearest.normal.normalized();
+                origin = nearest.point + normal * cfg.metres("surface_projection_distance_m");
+                hit = ctx.blender.queries.rayLocal(head, origin, -normal, 2.0 * cfg.metres("surface_projection_distance_m"))
+            }
+            if (hit is SurfaceHit.Found) {
+                surface = hit.point;
+                normal = hit.normal.normalized();
+                hits++
+            };
+            if (k == 0L)
+                rootContact = surface.copy();
+            path.append(
+                surface + normal * (
+                    cfg.metres("surface_lift_m") - cfg.metres("surface_embed_m") + (rowLift[row] + cfg.metres("free_tip_lift_m")) *
+                    sin(PI * t)
+                )
+            );
+            widths.append(cfg.metres("maximum_width_m") * max(0.008, sin(PI * t).pow(0.65)))
+        }
+        val points = path.freeze();
+        val size = widths.freeze();
+        require(hits >= points.size * cfg.scalar("minimum_ray_hit_fraction")) {
+            "Complete rear mane requires real cranial support: $role $row $column $hits"
+        };
+        val normal = n(cos(az0), sin(az0), 0.1).normalized();
+        val hair = g.sweptLock(
+            "$role.rear_mane.$row." + column.toString().padStart(2, '0'),
+            points,
+            size,
+            normal,
+            cfg.metres("depth_m"),
+            "gilt",
+            max(12L, cfg.count("cross_section_samples"))
+        );
+        val m = hair.mesh.vertices.size / 2L;
+        val across = m / points.size - 1L
+        for (vertex in hair.mesh.vertices) {
+            val index = vertex.index;
+            val item = index % m;
+            val station = item / (across + 1L);
+            val t = station.toDouble() / (points.size - 1L);
+            val u = -1.0 + 2.0 * (item % (across + 1L)) / across;
+            val tangent = (points[min(station + 1L, points.size - 1L)] - points[max(station - 1L, 0L)]).normalized();
+            val side = tangent.cross(normal).normalized();
+            val out = side.cross(tangent).normalized();
+            val thickness = cfg.metres("depth_m") * (
+                cfg.scalar("tip_depth_minimum_fraction") + (1.0 - cfg.scalar("tip_depth_minimum_fraction")) *
+                sin(PI * t).pow(0.55)
+            ) * (0.15 + 0.85 * sqrt(max(0.0, 1.0 - u * u)));
+            var offset = thickness * (if (index<m) 1 else -1);
+            if (index<m)
+                offset += cfg.metres("groove_depth_m") * cos(PI * cfg.scalar("groove_count") * u) * (1.0 - u *
+                    u) * sin(PI * t);
+            ctx.blender.meshes.setVertex(hair.mesh, index, points[station] + side * size[station] * u / 2.0 +
+                out * offset)
+        };
+        ctx.blender.meshes.update(hair.mesh)
+        ctx.blender.properties.integer(hair, "actual_rear_cranium_ray_hits", hits);
+        ctx.blender.properties.boolean(hair, "actual_closed_layered_mane", true);
+        ctx.blender.properties.vector(hair, "prototype_rear_mane_root_surface_contact_xyz_m", rootContact!!);
+        ctx.blender.properties.integer(hair, "actual_rear_mane_cross_section_samples", across + 1L)
+        }
+}

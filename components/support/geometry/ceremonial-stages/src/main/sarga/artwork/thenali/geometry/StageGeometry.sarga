@@ -1,0 +1,566 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import aurora.dreamiverse.sarga.creative.blender.curves.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+data class MaskRun(val row: Long, val start: Long, val end: Long)
+data class MaskCacheKey(
+    val pixels: Pair<Long,
+    Long>,
+    val runs: List<MaskRun>,
+    val physical: Pair<Double,
+    Double>,
+    val depth: Double,
+    val material: String,
+    val inset: Double
+)
+data class CurvePoint(val position: NativeVec3, val radius: Double = 1.0)
+
+// All native positions are metre coordinates under the admitted explicit policy.
+// Scalars preserve Python Binary64 arithmetic; NativeVec3 retains mathutils Binary32.
+// Context/draft/property factories are planned owner-supplied public APIs.
+// [STAGE-01] Exact owner, collection, material references and shared immutable mesh cache.
+class StageGeometry(
+    val context: BlenderBuildContext,
+    val collection: NativeCollection,
+    val componentId: String,
+    val version: String,
+    val namespace: String,
+    val materials: Map<String,
+    NativeMaterial>
+) {
+    internal val geometryCache = mutableMapOf<MaskCacheKey, MeshData>()
+
+    // [STAGE-02] Unlink prior owners; bind exact source role/entity/material identities.
+    // [TEN043-04] Preserve source minister namespace/role/material ownership.
+    // [TEN075-05] Preserve each royal variant namespace/role/material ownership.
+    suspend fun own(obj: NativeObject, role: String, material: String): NativeObject {
+        for (owner in obj.ownerCollections.toList())
+            context.blender.collections.unlink(owner, obj)
+        context.blender.collections.link(collection, obj);
+        context.blender.objects.rename(obj, role)
+        context.blender.properties.string(obj, "aurora_entity_id", "$namespace.$role")
+        context.blender.properties.string(obj, "aurora_component_id", componentId)
+        context.blender.properties.string(obj, "aurora_component_version", version)
+        context.blender.properties.string(obj, "aurora_component_type", "model")
+        context.blender.properties.string(obj, "aurora_material_region", material)
+        if (obj.supportsMaterialSlots) {
+            context.blender.materials.clearSlots(obj);
+            context.blender.materials.appendSlot(obj, materials.getValue(material))
+        }
+        return obj
+    }
+
+    // [STAGE-03] Preserve topology order, normal recalculation and per-corner metric UV.
+    suspend fun mesh(role: String, draft: StageMeshAuthor, material: String, smooth: Boolean = false): NativeObject {
+        val data = context.blender.meshes.create(
+            role + ".mesh",
+            draft.freeze(),
+            edgeCalculation = MeshEdgeCalculation.FROM_FACES,
+            validation = MeshValidation.CHECK_ONLY
+        )
+        context.blender.topology.recalculateNormals(data, ElementSelection.allFaces(data), AttributePolicy.PRESERVE_OR_FAIL)
+        val obj = context.blender.objects.createMesh(role, data);
+        own(obj, role, material)
+        context.blender.meshes.setSmooth(data, ElementSelection.allFaces(data), smooth)
+        val uv = context.blender.meshes.createUvLayer(data, "metric UV metres")
+        for (polygon in data.polygons) {
+            var dominant = 0
+            for (axis in 1..2)
+                if (abs(polygon.normal[axis]) > abs(polygon.normal[dominant]))
+                    dominant = axis
+            val axes = (0..2).filter {
+                it != dominant
+            }
+            for (corner in polygon.corners) {
+                val coordinate = data.vertices[corner.vertexIndex].position
+                val supplied = draft.vertexUvOrNull(corner.vertexIndex)
+                context.blender.meshes.setCornerUv(
+                    uv,
+                    corner.index,
+                    if (supplied == null)
+                        NativeVec2.binary32(coordinate[axes[0]], coordinate[axes[1]]) else NativeVec2.binary32(supplied
+                            .x, supplied.y)
+                    )
+            }
+        }
+        return obj
+    }
+
+    // [STAGE-04] Unapplied authored bevel followed by weighted normal; no hidden substitute.
+    suspend fun bevel(obj: NativeObject, radiusM: Double, segments: Long): NativeObject {
+        if (radiusM != 0.0) {
+            context.blender.modifiers.add(
+                obj,
+                BevelModifier(
+                    "Owned measured edge profile",
+                    Length.metres(radiusM),
+                    segments,
+                    limit = BevelLimit.ANGLE,
+                    hardenNormals = true
+                )
+            )
+            context.blender.modifiers.add(obj, WeightedNormalModifier("Preserve planar normal field", keepSharp =
+                true))
+        }
+        return obj
+    }
+
+    // [STAGE-05] Exact semantic region FACE eligibility and POINT box/enable attributes.
+    suspend fun bindSurfaceBoxes(
+        obj: NativeObject,
+        protocol: ConfigurationRecord,
+        boxes: LargeSequence<ConfigurationRecord>,
+        normal: NativeVec3,
+        normalCosine: Double
+    ): NativeObject {
+        require(obj.kind == NativeObjectKind.MESH && boxes.size <= protocol.count("slot_count"))
+        val prefix = protocol.text("attribute_prefix");
+        val data = obj.mesh;
+        val n = normal.normalized()
+        val eligible = context.blender.attributes.requireFloat(data, prefix + ".eligible", AttributeDomain.FACE)
+        for (face in data.polygons)
+            context.blender.attributes.set(
+                eligible,
+                face.index,
+                if (face.normal.dot(n) >= normalCosine)
+                    protocol.scalar("riser_value") else protocol.scalar("default_value")
+                )
+        for (slot in 0L until protocol.count("slot_count")) {
+            val box = if (slot < boxes.size) boxes[slot] else null;
+            val slotPrefix = prefix + "." + slot.toString().padStart(2, '0') + "."
+            if (!protocol.flagOr("empty_slots_disable", false)) {
+                val enabled = context.blender.attributes.requireFloat(data, slotPrefix + "enabled", AttributeDomain
+                    .POINT)
+                context.blender.attributes.fill(enabled, if (box == null) 0.0 else 1.0)
+            }
+            for ((suffix, key) in listOf("min" to "minimum_xyz_m", "max" to "maximum_xyz_m")) {
+                val attribute = context.blender.attributes.requireVector(data, slotPrefix + suffix, AttributeDomain
+                    .POINT)
+                context.blender.attributes.fill(attribute, box?.metreVector(key) ?: NativeVec3.binary32(0.0, 0.0, 0.0))
+            }
+        }
+        context.blender.properties.string(obj, "surface_region_attribute_prefix", prefix)
+        context.blender.properties.integer(obj, "actual_semantic_surface_box_count", boxes.size);
+        return obj
+    }
+
+    // [STAGE-06] Original eight-corner order and six face windings.
+    suspend fun box(
+        role: String,
+        centre: Vector3d,
+        sizeM: Vector3d,
+        material: String,
+        radiusM: Double,
+        segments: Long
+    ): NativeObject {
+        val draft = StageMeshAuthor(context);
+        val half = sizeM / 2.0
+        for (sz in listOf(-1, 1))
+            for (sy in listOf(-1, 1))
+                for (sx in listOf(-1, 1))
+                    draft.vertex(
+                        NativeVec3.binary32(centre.x + sx * half.x, centre.y + sy * half.y, centre.z + sz * half
+                            .z)
+                    )
+        for (
+            face in listOf(
+                longArrayOf(0, 2, 3, 1),
+                longArrayOf(4, 5, 7, 6),
+                longArrayOf(0, 1, 5, 4),
+                longArrayOf(2, 6, 7, 3),
+                longArrayOf(0, 4, 6, 2),
+                longArrayOf(1, 3, 7, 5)
+            )
+        )
+            draft.face(face)
+        return bevel(mesh(role, draft, material), radiusM, segments)
+    }
+
+    // [STAGE-07] Profile extrusion about the caller's explicit basis, including both caps.
+    suspend fun prism(
+        role: String,
+        outline: LargeSequence<Vector2d>,
+        depthM: Double,
+        origin: NativeVec3,
+        u: NativeVec3,
+        v: NativeVec3,
+        material: String,
+        radiusM: Double,
+        segments: Long
+    ): NativeObject {
+        val normal = u.cross(v).normalized();
+        val draft = StageMeshAuthor(context);
+        val n = outline.size
+        for (z in listOf(-depthM / 2.0, depthM / 2.0))
+            for (i in 0L until n)
+                draft.vertex(origin + u * outline[i].x + v * outline[i].y + normal * z)
+        draft.face((0L until n).reversed().toLongArray());
+        draft.face((n until 2L * n).toLongArray())
+        for (i in 0L until n)
+            draft.face(i, (i + 1L) % n, (i + 1L) % n + n, i + n)
+        return bevel(mesh(role, draft, material), radiusM, segments)
+    }
+
+    // [STAGE-08] Keep angular seam duplication, metric U arc distance and cap winding.
+    suspend fun lathe(
+        role: String,
+        centre: NativeVec3,
+        profile: LargeSequence<Vector2d>,
+        material: String,
+        segments: Long,
+        ratio: Double = 1.0,
+        phase: Double = 0.0,
+        uvOriginM: Double = 0.0
+    ): NativeObject {
+        val draft = StageMeshAuthor(context);
+        val n = segments
+        for (j in 0L until profile.size)
+            for (i in 0L..n) {
+            val r = profile[j].x;
+            val z = profile[j].y;
+            val fraction = i.toDouble() / n - 0.5;
+            val theta = fraction * 2.0 * PI + phase
+            draft.vertex(
+                centre + NativeVec3.binary32(r * cos(theta), ratio * r * sin(theta), z),
+                Vector2d(fraction * 2.0 * PI * r + uvOriginM, z)
+            )
+            }
+        for (j in 0L until profile.size - 1L)
+            for (i in 0L until n) {
+            val a = j * (n + 1L) + i;
+            val b = a + n + 1L;
+            draft.face(a, a + 1L, b + 1L, b)
+            }
+        draft.face((0L until n).reversed().toLongArray());
+        draft.face((0L until n).map {
+            (profile.size - 1L) * (n + 1L) + it
+        }.toLongArray())
+        return mesh(role, draft, material, true)
+    }
+
+    // [STAGE-09] Bands change motif phase only; every band retains dV/dZ=1.
+    suspend fun metricCylinder(
+        role: String,
+        centre: NativeVec3,
+        radiusM: Double,
+        bands: LargeSequence<ConfigurationRecord>,
+        uvOriginM: Double,
+        phase: Double,
+        material: String,
+        segments: Long,
+        angularRepeats: Long = 1L
+    ): NativeObject {
+        require(segments % angularRepeats == 0L);
+        val count = segments / angularRepeats;
+        val span = 2.0 * PI / angularRepeats
+        val draft = StageMeshAuthor(context)
+        for (bandIndex in 0L until bands.size) {
+            val band = bands[bandIndex]
+            for (sector in 0L until angularRepeats) {
+                val base = draft.vertexCount
+                for (
+                    (z, v) in listOf(
+                        band.metres("z0") to band.metres("v0"),
+                        band.metres("z1") to band.metres("v1")
+                    )
+                )
+                    for (i in 0L..count) {
+                    val local = (i.toDouble() / count - 0.5) * span;
+                    val theta = local + sector * span + phase
+                    draft.vertex(
+                        centre + NativeVec3.binary32(radiusM * cos(theta), radiusM * sin(theta), z),
+                        Vector2d(local * radiusM + uvOriginM, v)
+                    )
+                    }
+                for (i in 0L until count)
+                    draft.face(base + i, base + i + 1L, base + count + 2L + i, base + count + 1L + i)
+            }
+        }
+        return mesh(role, draft, material, true)
+    }
+
+    // [STAGE-13] One vertex at each pole, wrapped rings and no degenerate UV seam.
+    suspend fun ellipsoid(
+        role: String,
+        centre: NativeVec3,
+        radiiM: Vector3d,
+        material: String,
+        segments: Long,
+        rings: Long
+    ): NativeObject {
+        val draft = StageMeshAuthor(context);
+        draft.vertex(centre + NativeVec3.binary32(0.0, 0.0, radiiM.z))
+        for (j in 1L until rings)
+            for (i in 0L until segments) {
+            val phi = PI * j / rings;
+            val theta = 2.0 * PI * i / segments
+            draft.vertex(
+                centre + NativeVec3.binary32(
+                    radiiM.x * sin(phi) * cos(theta),
+                    radiiM.y * sin(phi) * sin(theta),
+                    radiiM.z * cos(phi)
+                )
+            )
+            }
+        val south = draft.vertexCount;
+        draft.vertex(centre + NativeVec3.binary32(0.0, 0.0, -radiiM.z))
+        for (i in 0L until segments)
+            draft.face(0L, 1L + i, 1L + (i + 1L) % segments)
+        for (j in 0L until rings - 2L)
+            for (i in 0L until segments) {
+            val a = 1L + j * segments + i;
+            val b = 1L + j * segments + (i + 1L) % segments;
+            draft.face(a, a + segments, b + segments, b)
+            }
+        for (i in 0L until segments)
+            draft.face(
+                1L + (rings - 2L) * segments + i,
+                south,
+                1L + (rings - 2L) * segments + (i + 1L) % segments
+            )
+        return mesh(role, draft, material, true)
+    }
+
+    // [STAGE-14] POLY versus automatic-handle BEZIER, explicit point radii, bevel and caps.
+    suspend fun tube(
+        role: String,
+        points: LargeSequence<CurvePoint>,
+        radiusM: Double,
+        material: String,
+        cyclic: Boolean,
+        resolution: Long,
+        smooth: Boolean = false
+    ): NativeObject {
+        val curve = context.blender.curves.create(
+            role + ".curve",
+            dimensions = CurveDimensions.THREE_D,
+            resolution = resolution,
+            bevelDepth = Length.metres(radiusM),
+            bevelResolution = resolution,
+            fillCaps = true
+        )
+        val spline = context.blender.curves.addSpline(curve, if (smooth) SplineKind.BEZIER else SplineKind.POLY, points
+            .size)
+        for (i in 0L until points.size) {
+            context.blender.curves.setPoint(
+                spline,
+                i,
+                points[i].position,
+                homogeneousWeight = 1.0,
+                radius = points[i].radius
+            )
+            if (smooth)
+                context.blender.curves.setHandles(spline, i, BezierHandleType.AUTO, BezierHandleType.AUTO)
+        }
+        context.blender.curves.setCyclic(spline, cyclic)
+        return own(context.blender.objects.createCurve(role, curve), role, material)
+    }
+
+    // [STAGE-15] Batched closed beads retain rigid face-index and per-bead entity identities.
+    suspend fun beads(
+        role: String,
+        centres: LargeSequence<NativeVec3>,
+        radiiM: LargeSequence<Double>,
+        material: String,
+        segments: Long,
+        rings: Long
+    ): NativeObject {
+        val draft = StageMeshAuthor(context);
+        val indices = context.buffers.longBuilder()
+        for (q in 0L until min(centres.size, radiiM.size)) {
+            val c = centres[q];
+            val radius = radiiM[q];
+            val base = draft.vertexCount;
+            val faceStart = draft.faceCount
+            draft.vertex(c + NativeVec3.binary32(0.0, 0.0, radius))
+            for (j in 1L until rings)
+                for (i in 0L until segments) {
+                val phi = PI * j / rings;
+                val theta = 2.0 * PI * i / segments;
+                draft.vertex(
+                    c + NativeVec3.binary32(
+                        radius * sin(phi) * cos(theta),
+                        radius * sin(phi) * sin(theta),
+                        radius * cos(phi)
+                    )
+                )
+                }
+            val south = draft.vertexCount;
+            draft.vertex(c + NativeVec3.binary32(0.0, 0.0, -radius))
+            for (i in 0L until segments)
+                draft.face(base, base + 1L + i, base + 1L + (i + 1L) % segments)
+            for (j in 0L until rings - 2L)
+                for (i in 0L until segments) {
+                val a = base + 1L + j * segments + i;
+                val b = base + 1L + j * segments + (i + 1L) % segments;
+                draft.face(a, a + segments, b + segments, b)
+                }
+            for (i in 0L until segments)
+                draft.face(
+                    base + 1L + (rings - 2L) * segments + i,
+                    south,
+                    base + 1L + (rings - 2L) * segments + (i + 1L) % segments
+                )
+            repeatLong(draft.faceCount - faceStart) {
+                indices.append(q)
+            }
+        }
+        val obj = mesh(role, draft, material, true)
+        context.blender.attributes.writeIntegers(obj.mesh, "stable_bead_index", AttributeDomain.FACE, indices
+            .freeze())
+        context.blender.properties.stringsAsJson(
+            obj,
+            "aurora_child_entity_ids_json",
+            (0L until centres.size).map {
+                "$namespace.$role.${it.toString().padStart(3, '0')}"
+            }
+        )
+        return obj
+    }
+
+    // [STAGE-16] Original closed sculptural leaf, raised midrib and curled pointed tip.
+    suspend fun leaf(
+        role: String,
+        centre: NativeVec3,
+        axis: NativeVec3,
+        lengthM: Double,
+        widthM: Double,
+        depthM: Double,
+        curlM: Double,
+        material: String,
+        samples: Long,
+        across: Long
+    ): NativeObject {
+        val u = axis.normalized();
+        var normal = NativeVec3.binary32(0.0, -1.0, 0.0)
+        if (abs(u.dot(normal)) > 0.9)
+            normal = NativeVec3.binary32(0.0, 0.0, 1.0)
+        val v = u.cross(normal).normalized();
+        normal = v.cross(u).normalized();
+        val draft = StageMeshAuthor(context)
+        for (side in listOf(1, -1))
+            for (j in 0L..samples)
+                for (i in 0L..across) {
+            val t = j.toDouble() / samples;
+            val w = widthM * sin(PI * t).pow(0.85);
+            val s = -1.0 + 2.0 * i / across
+            draft.vertex(
+                centre + u * (lengthM * t) + v * (w * s / 2.0) + normal * (curlM * t * t + side * depthM * sin(PI *
+                    t) * (1.0 - 0.7 * abs(s)))
+            )
+                }
+        val m = (samples + 1L) * (across + 1L)
+        for (side in 0L..1L)
+            for (j in 0L until samples)
+                for (i in 0L until across) {
+            val a = side * m + j * (across + 1L) + i;
+            val f = longArrayOf(a, a + 1L, a + across + 2L, a + across + 1L)
+            draft.face(if (side == 0L) f else f.reversedArray())
+                }
+        for (j in 0L until samples)
+            for (i in listOf(0L, across)) {
+            val a = j * (across + 1L) + i;
+            val b = a + across + 1L;
+            draft.face(a, b, b + m, a + m)
+            }
+        return mesh(role, draft, material, true)
+    }
+
+    // [STAGE-17] Metric UV cloth grid with optional centred solidification.
+    suspend fun grid(
+        role: String,
+        vertices: LargeSequence<NativeVec3>,
+        uv: LargeSequence<Vector2d>,
+        nu: Long,
+        nv: Long,
+        material: String,
+        thicknessM: Double
+    ): NativeObject {
+        val draft = StageMeshAuthor(context);
+        for (i in 0L until vertices.size)
+            draft.vertex(vertices[i], uv[i])
+        for (j in 0L until nv)
+            for (i in 0L until nu) {
+            val a = j * (nu + 1L) + i;
+            draft.face(a, a + 1L, a + nu + 2L, a + nu + 1L)
+            }
+        val obj = mesh(role, draft, material, true)
+        if (thicknessM != 0.0)
+            context.blender.modifiers.add(
+                obj,
+                SolidifyModifier("Measured textile thickness", Length.metres(thicknessM), offset = 0.0)
+            )
+        return obj
+    }
+
+    // [STAGE-18] Actual horizontal/vertical arc accumulation, measured folds and radii.
+    suspend fun ovalProfileCloth(
+        role: String,
+        centre: NativeVec3,
+        profile: LargeSequence<Vector3d>,
+        foldCount: Long,
+        foldAmplitudeM: Double,
+        material: String,
+        segments: Long,
+        thicknessM: Double
+    ): NativeObject {
+        val vertices = context.buffers.vector3Builder();
+        val uv = context.buffers.vector2dBuilder();
+        val vertical = context.buffers.mutableDoubles(segments + 1L, 0.0)
+        var previous: LargeSequence<NativeVec3>? = null
+        for (row in 0L until profile.size) {
+            val p = profile[row];
+            val t = row.toDouble() / (profile.size - 1L);
+            val ring = context.buffers.vector3Builder()
+            for (k in 0L..segments) {
+                val theta = k * 2.0 * PI / segments;
+                val normal = NativeVec3.binary32(cos(theta) / p.x, sin(theta) / p.y, 0.0).normalized();
+                ring.append(
+                    centre + NativeVec3.binary32(p.x * cos(theta), p.y * sin(theta), p.z) + normal * (foldAmplitudeM *
+                        sin(theta * foldCount) * sin(PI * t))
+                )
+            }
+            val points = ring.freeze();
+            var arc = 0.0
+            for (k in 0L..segments) {
+                if (k > 0L)
+                    arc += (points[k] - points[k - 1L]).length;
+                previous?.let {
+                    vertical[k] += (points[k] - it[k]).length
+                };
+                vertices.append(points[k]);
+                uv.append(Vector2d(arc, vertical[k]))
+            }
+            previous = points
+        }
+        return grid(
+            role,
+            vertices.freeze(),
+            uv.freeze(),
+            segments,
+            profile.size - 1L,
+            material,
+            thicknessM
+        )
+    }
+}
+
+public inline fun repeatLong(count: Long, action: (Long) -> Unit) {
+    var index = 0L;
+    while (index < count) {
+        action(index);
+        index++
+    }
+}

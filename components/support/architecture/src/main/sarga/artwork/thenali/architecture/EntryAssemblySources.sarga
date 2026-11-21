@@ -1,0 +1,152 @@
+package artwork.thenali.architecture
+
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import artwork.thenali.architecture.*
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import aurora.dreamiverse.sarga.creative.components.component.operation.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+
+public data class EntrySourceEvidence(
+    val component: String,
+    val version: String,
+    val output: String,
+    val entity: String,
+    val digest: String,
+    val path: String,
+    var contentDigest: String? = null
+)
+public class EntrySources(
+    val sources: Map<String,
+    NativeCollection>,
+    val artifacts: Map<String,
+    SavedComponentArtifact>,
+    val records: Map<String,
+    EntrySourceEvidence>
+) {
+    fun report(): StructuredReport = structuredReport {
+        for ((input, evidence) in records)
+            record(input) {
+            string("component_id", evidence.component);
+            string("version", evidence.version);
+            string("output", evidence.output);
+            string("entity_id", evidence.entity);
+            string("sha256", evidence.digest);
+            string("path", evidence.path);
+            evidence.contentDigest?.let {
+                string("content_sha256", it)
+            }
+            }
+    }
+}
+// [TEN010-03] Exact saved child identity/version/output/entity and actual file hash;
+// static unit-scale mesh/parent checks precede all source-resource deduplication.
+// [TEN012-03] Single entry wall uses the same complete saved-source admission loop.
+public suspend fun entrySources(ctx: BlenderBuildContext, v: ConfigurationRecord): EntrySources {
+    ctx.blender.files.setBackupVersions(0L);
+    val sources = linkedMapOf<String, NativeCollection>();
+    val records = linkedMapOf<String, EntrySourceEvidence>();
+    val artifacts = linkedMapOf<String, SavedComponentArtifact>();
+    val bindings = v.records("input_bindings")
+    for (index in 0L until bindings.size) {
+        val binding = bindings[index];
+        val input = binding.text("input_id");
+        val refs = ctx.inputs.artifacts(input);
+        require(refs.size == 1L) {
+            "Expected one exact saved child artifact"
+        };
+        val ref = refs[0L]
+        require(
+            ref.componentId == binding.text("component_id") && ref.componentVersion == binding.text("version") &&
+            ref.outputName == binding.text("source_output")
+        ) {
+            "Saved child identity/version/output mismatch"
+        };
+        val path = ctx.artifacts.savedPath(ref);
+        val digest = ctx.files.sha256(path);
+        require(digest == ref.sha256) {
+            "Actual SDK input artifact changed after its producing stage"
+        }
+        val library = ctx.blender.libraries.openAppend(ref);
+        require(binding.text("source_output") in library.availableCollections) {
+            "Actual saved child collection missing"
+        };
+        val source = ctx.blender.libraries.appendCollections(library, listOf(binding.text("source_output")))[0]
+        require(
+            ctx.blender.properties.stringOr(source, "aurora_entity_id", "") == binding.text("entity_id")
+        ) {
+            "Saved child entity mismatch"
+        };
+        require(
+            source.allObjects.none {
+                it.kind != NativeObjectKind.MESH || it.parent != null || (0..2).any {
+                    axis -> abs(it.scale[axis] - 1.0)>1e-6
+                }
+            }
+        ) {
+            "Expected static unit-scale genuine Model children"
+        }
+        sources[input] = source;
+        artifacts[input] = ref;
+        records[input] = EntrySourceEvidence(
+            binding.text("component_id"),
+            binding.text("version"),
+            binding.text("source_output"),
+            binding.text("entity_id"),
+            digest,
+            ctx.files.absoluteNativePathString(path)
+        )
+    }
+    return EntrySources(sources, artifacts, records)
+}
+public fun entryNative(x: Double, y: Double, z: Double) = NativeVec3.binary32(x, y, z)
+// [TEN010-06] Original native Vector/Euler XYZ rigid matrix construction.
+// [TEN012-06] Wall placement uses the same exact native rigid arithmetic stages.
+public fun entryRigid(translation: NativeVec3, rotationDegrees: LargeSequence<Angle>): NativeMatrix4 {
+    require(rotationDegrees.size == 3L);
+    val angles = NativeVec3.binary32(
+        rotationDegrees[0L].inUnit(AngleUnit.RADIAN),
+        rotationDegrees[1L].inUnit(AngleUnit.RADIAN),
+        rotationDegrees[2L].inUnit(AngleUnit.RADIAN)
+    );
+    return NativeMatrix4.translation(translation) * NativeMatrix4.eulerXYZ(angles)
+}
+// [TEN010-07] Hinge Euler Z construction retains original native matrix order.
+public fun entryRigidZ(translation: NativeVec3, angleRadians: Double) = NativeMatrix4.translation(translation) *
+    NativeMatrix4.eulerXYZ(NativeVec3.binary32(0.0, 0.0, angleRadians))
+// [TEN010-11] Full independent portal root ownership and measurement snapshot.
+// [TEN012-14] Every declared wall variant binds this exact root ownership block.
+public fun entryRoot(ctx: BlenderBuildContext, name: String, eid: String): NativeCollection {
+    val root = ctx.blender.collections.create(name);
+    ctx.blender.collections.linkChild(ctx.blender.scene.rootCollection, root);
+    ctx.blender.properties.string(root, "aurora_entity_id", eid);
+    ctx.blender.properties.string(root, "aurora_component_id", ctx.componentId);
+    ctx.blender.properties.string(root, "aurora_component_version", ctx.componentVersion);
+    ctx.blender.properties.string(root, "aurora_component_type", "assembly");
+    ctx.blender.properties.writeConfigurationSnapshot(
+        root,
+        "aurora_parameters_json",
+        ctx.configuration,
+        FieldPath.parse("values"),
+        StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+    );
+    return root
+}
+
+public fun entryLengthsEqual(left: LargeSequence<Length>, right: LargeSequence<Length>): Boolean = left.size ==
+    right.size && (0L until left.size).all {
+    left[it].inUnit(LengthUnit.METRE) == right[it].inUnit(LengthUnit.METRE)
+}

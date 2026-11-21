@@ -1,0 +1,370 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.component.operation.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+
+// [TEN083-36] Replace genuine stone geometry with closed faceted ellipse/diamond
+// cuts, copying original saved Materials and assigning actual gemstone metre UVs.
+internal suspend fun ThroneGeometry.facetStones() {
+    val cut = v.record("gem_cut_geometry");
+    val rings = cut.scalarPairs("radius_y_fraction_rings");
+    val radialSegments = cut.count("radial_segments")
+    for (obj in root.allObjects.toList()) {
+        if (
+            obj.kind != NativeObjectKind.MESH || !role(obj).endsWith(".stone") || ctx.blender.properties.string(obj, "aurora_material_region") !in
+            listOf("emerald", "ruby")
+        )
+            continue;
+        val old = obj.mesh;
+        val positions = old.vertices.map {
+            it.position
+        };
+        val centre = n(
+            (positions.minOf {
+                it.x
+            } + positions.maxOf {
+                it.x
+            }) / 2.0,
+            (positions.minOf {
+                it.y
+            } + positions.maxOf {
+                it.y
+            }) / 2.0,
+            (positions.minOf {
+                it.z
+            } + positions.maxOf {
+                it.z
+            }) / 2.0
+        );
+        val radii = Vector3d(
+            (positions.maxOf {
+                it.x
+            } - positions.minOf {
+                it.x
+            }) / 2.0,
+            (positions.maxOf {
+                it.y
+            } - positions.minOf {
+                it.y
+            }) / 2.0,
+            (positions.maxOf {
+                it.z
+            } - positions.minOf {
+                it.z
+            }) / 2.0
+        );
+        val draft = StageMeshAuthor(ctx)
+        for (ring in 0L until rings.size)
+            for (k in 0L until radialSegments) {
+            val theta = (k + (if (ring % 2L != 0L) cut.scalar("alternate_phase_fraction") else 0.0)) * 2.0 * PI /
+            radialSegments;
+            var cx = cos(theta);
+            var sz = sin(theta);
+            if (ctx.blender.properties.stringOr(obj, "actual_stone_outline", "") == "diamond") {
+                cx = Math.copySign(cx * cx, cx);
+                sz = Math.copySign(sz * sz, sz)
+            };
+            draft.vertex(
+                centre + n(
+                    radii.x * rings[ring].y * cx,
+                    radii.y * rings[ring].x,
+                    radii.z * rings[ring].y * sz
+                )
+            )
+            }
+        draft.face((0L until radialSegments).reversed().toList().toLongArray());
+        for (ring in 0L until rings.size - 1L)
+            for (k in 0L until radialSegments) {
+            val a = ring * radialSegments + k;
+            val b = ring * radialSegments + (k + 1L) % radialSegments;
+            val c = (ring + 1L) * radialSegments + (k + 1L) % radialSegments;
+            val d = (ring + 1L) * radialSegments + k;
+            draft.face(a, b, c);
+            draft.face(a, c, d)
+            };
+        draft.face(
+            (0L until radialSegments).map {
+                (rings.size - 1L) * radialSegments + it
+            }.toLongArray()
+        )
+        val mesh = ctx.blender.meshes.create(obj.name + ".faceted_mesh", draft.freeze());
+        ctx.blender.meshes.update(mesh);
+        for (material in old.materials)
+            ctx.blender.meshes.appendMaterial(mesh, material);
+        val uv = ctx.blender.meshes.createUvLayer(mesh, "metric gemstone UV");
+        for (loop in mesh.loops) {
+            val p = mesh.vertices[loop.vertexIndex].position;
+            ctx.blender.meshes.setLoopUv(uv, loop.index, NativeVec2.binary32(p.x, p.z))
+        };
+        ctx.blender.objects.setMesh(obj, mesh);
+        ctx.blender.properties.boolean(obj, "actual_closed_faceted_gemstone", true);
+        ctx.blender.properties.integer(obj, "actual_gem_radial_segments", radialSegments)
+    }
+}
+// [TEN083-37] Fit both actual front-mane root-cap skins to final head triangles
+// with signed inside tests, local displacement limits and real opposing separation.
+internal suspend fun ThroneGeometry.fitRootCaps() {
+    ctx.blender.evaluate.updateViewLayer();
+    val spec = v.record("front_mane_root_cap_fit")
+    for (
+        label in listOf("crest.left", "crest.right", "crest.centre", "arm_head.-1", "arm_head.1")
+    ) {
+        val head = root.allObjects.first {
+            role(it).startsWith("sculpture.$label.") && ctx.blender.properties.booleanOr(it, "actual_feline_head_surface", false)
+        };
+        val tree = polygonTree(head)
+        for (hair in root.allObjects) {
+            if (
+                !role(hair).startsWith("sculpture.$label.") || !ctx.blender.properties.has(hair, "actual_mane_cross_section_samples")
+            )
+                continue;
+            val cross = ctx.blender.properties.integer(hair, "actual_mane_cross_section_samples");
+            val half = hair.mesh.vertices.size / 2L;
+            val indices = (0L until cross).toList() + (half until half + cross).toList();
+            val inverse = hair.worldMatrix.inverted();
+            var maximum = 0.0;
+            var changed = 0L;
+            val originals = indices.associateWith {
+                hair.worldMatrix * hair.mesh.vertices[it].position
+            }
+            for (index in indices) {
+                val original = originals.getValue(index);
+                var point = original.copy();
+                val pair = if (index<half) index else index - half;
+                val outward = (originals.getValue(pair) - originals.getValue(half + pair)).normalized()
+                for (attempt in 0L until spec.count("iterations")) {
+                    val hit = tree.nearest(point);
+                    require(hit is SurfaceHit.Found);
+                    val normal = hit.normal.normalized();
+                    val signed = (point - hit.point).dot(normal);
+                    val embed = spec.metres("inside_surface_embed_m") * (if ((index<half) == (normal.dot(outward) >=
+                        0.0)) 1 else 2);
+                    if (signed <= -embed)
+                        break;
+                    point -= normal * (signed + embed)
+                }
+                val hit = tree.nearest(point);
+                require(
+                    hit is SurfaceHit.Found && (point - hit.point).dot(hit.normal) <= spec.metres("maximum_signed_outside_m")
+                ) {
+                    "Actual root cap must fit inside the local head wall: " + hair.name + " $index"
+                };
+                val displacement = (point - original).length;
+                require(displacement <= spec.metres("maximum_vertex_projection_m")) {
+                    "Root-cap correction must remain local: " + hair.name + " $index $displacement"
+                };
+                maximum = max(maximum, displacement);
+                if (displacement>1e-8)
+                    changed++;
+                ctx.blender.meshes.setVertex(hair.mesh, index, inverse * point)
+            }
+            ctx.blender.meshes.update(hair.mesh);
+            require(
+                (0L until cross).all {
+                    (hair.mesh.vertices[it].position - hair.mesh.vertices[half + it].position).length >= spec
+                        .metres("minimum_opposing_skin_separation_m")
+                }
+            ) {
+                "Actual cap skins must remain physically separate: " + hair.name
+            };
+            ctx.blender.properties.integer(hair, "actual_root_cap_vertices_fitted", changed);
+            ctx.blender.properties.number(hair, "actual_root_cap_maximum_projection_m", maximum)
+        }
+    }
+}
+internal data class HeadEvidence(
+    val entity: String,
+    val vertices: Long,
+    val edges: Long,
+    val faces: Long,
+    val digest: String,
+    val badLinkCounts: Map<String,
+    Long>,
+    val volume: Double
+) {
+    fun sameGeometry(other: HeadEvidence) = entity == other.entity && vertices == other.vertices && edges == other
+        .edges && faces == other.faces && digest == other.digest && badLinkCounts == other.badLinkCounts
+}
+// [TEN083-38] Final closed/positive head evidence hashes exact native Float32
+// coordinates plus signed32 loops/sizes/starts in native byte order, then verifies
+// byte-identical owning-context candidate save/reopen before framework publication.
+internal suspend fun ThroneGeometry.headEvidence(stage: String): List<HeadEvidence> {
+    val records = mutableListOf<HeadEvidence>()
+    for (head in ctx.blender.objects.all()) {
+        if (
+            ctx.blender.properties.stringOr(head, "aurora_component_id", "") != ctx.componentId || !ctx.blender
+                .properties.booleanOr(head, "actual_feline_head_surface", false)
+        )
+            continue;
+        val inspection = ctx.blender.topology.inspect(head.mesh);
+        val bad = inspection.edges.filter {
+            !it.isManifold
+        };
+        val counts = linkedMapOf<String, Long>();
+        for (edge in bad) {
+            val key = edge.linkedFaceCount.toString();
+            counts[key] = (counts[key] ?: 0L) + 1L
+        };
+        val volume = ctx.blender.topology.signedVolume(head.mesh)
+        val coordinates = ctx.blender.meshes.readCoordinatesFloat32(head.mesh).contiguousBytes(ByteOrder.NATIVE);
+        val loops = ctx.blender.meshes.readLoopVertexIndicesSigned32(head.mesh).contiguousBytes(ByteOrder.NATIVE);
+        val sizes = ctx.blender.meshes.readPolygonLoopCountsSigned32(head.mesh).contiguousBytes(ByteOrder.NATIVE);
+        val starts = ctx.blender.meshes.readPolygonLoopStartsSigned32(head.mesh).contiguousBytes(ByteOrder.NATIVE);
+        val digest = ctx.files.sha256(ctx.binary.concat(coordinates, loops, sizes, starts));
+        val record = HeadEvidence(
+            ctx.blender.properties.string(head, "aurora_entity_id"),
+            head.mesh.vertices.size,
+            head.mesh.edges.size,
+            head.mesh.polygons.size,
+            digest,
+            counts,
+            volume
+        );
+        require(bad.isEmpty() && volume>0.0) {
+            "Final actual head must be closed and outward: $stage $record"
+        };
+        records.add(record)
+    }
+    require(records.size == 5) {
+        "Five actual head sculptures required: $stage " + records.size
+    };
+    return records.sortedBy {
+        it.entity
+    }
+}
+internal suspend fun ThroneGeometry.finish() {
+    facetStones();
+    fitRootCaps();
+    val anatomy = ThroneAnatomy(this)
+    for (obj in root.allObjects) {
+        require(obj.kind in listOf(NativeObjectKind.MESH, NativeObjectKind.CURVE)) {
+            "No camera/light/empty placeholders in the Model"
+        };
+        require((0..2).all {
+            abs(obj.scale[it] - 1.0)<1e-6
+        }) {
+            "Unit scale required: " + obj.name
+        };
+        ctx.blender.properties.string(
+            obj,
+            "aurora_whole_asset_owner",
+            ctx.definition.outputs[0L].entities[0L].entityId
+        )
+    }
+    ctx.blender.properties.integer(root, "actual_complete_seated_crest_lion_count", 3L);
+    ctx.blender.properties.integer(root, "actual_lion_head_arm_count", 2L);
+    ctx.blender.properties.integer(root, "actual_feet_count", 4L);
+    ctx.blender.properties.boolean(root, "no_preview_additions", true);
+    ctx.blender.properties.string(
+        root,
+        "approved_source_profile_policy",
+        v.record("source_measurement_evidence").text("policy")
+    )
+    for (mesh in ctx.blender.meshes.all().toList())
+        if (mesh.users == 0L)
+            ctx.blender.meshes.remove(mesh);
+    for (curve in ctx.blender.curves.all().toList())
+        if (curve.users == 0L)
+            ctx.blender.curves.remove(curve)
+    val ids = root.allObjects.map {
+        ctx.blender.properties.string(it, "aurora_entity_id")
+    };
+    require(ids.toSet().size == ids.size) {
+        "Every real part needs a unique stable entity"
+    };
+    require(
+        root.allObjects.none {
+            "_seed" in role(it) || role(it).startsWith("construction.")
+        }
+    ) {
+        "No construction geometry retained"
+    }
+    for (obj in root.allObjects) {
+        if (obj.kind != NativeObjectKind.MESH)
+            continue;
+        if (
+            ctx.blender.properties.booleanOr(obj, "actual_feline_head_surface", false) || ctx.blender.properties
+                .has(obj, "actual_mane_cross_section_samples") || ctx.blender.properties.has(obj, "actual_closed_cutter_count")
+        ) {
+            anatomy.outward(obj);
+            continue
+        }
+        ctx.blender.topology.mergeByDistance(
+            obj.mesh,
+            ElementSelection.allVertices(obj.mesh),
+            Length.metres(1e-7),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        ctx.blender.topology.dissolveDegenerate(
+            obj.mesh,
+            ElementSelection.allEdges(obj.mesh),
+            Length.metres(1e-7),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        ctx.blender.topology.recalculateNormals(
+            obj.mesh,
+            ElementSelection.allFaces(obj.mesh),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        val closed = ctx.blender.topology.inspect(obj.mesh).edges.all {
+            it.isManifold
+        };
+        if (closed && ctx.blender.topology.signedVolume(obj.mesh)<0.0)
+            ctx.blender.topology.reverseFaces(
+                obj.mesh,
+                ElementSelection.allFaces(obj.mesh),
+                AttributePolicy.PRESERVE_OR_FAIL
+            );
+        ctx.blender.meshes.update(obj.mesh)
+    }
+    val before = headEvidence("end_of_build_before_native_save");
+    ctx.blender.properties.structuredReportAsJson(
+        root,
+        "actual_end_of_build_head_evidence_json",
+        structuredReport {
+            records("$", before) {
+                row -> string("entity_id", row.entity);
+                integer("vertices", row.vertices);
+                integer("edges", row.edges);
+                integer("faces", row.faces);
+                string("actual_geometry_sha256", row.digest);
+                record("nonmanifold_link_face_counts") {
+                    for ((key, value) in row.badLinkCounts)
+                        integer(key, value)
+                };
+                number("signed_volume_m3", row.volume)
+            }
+        },
+        rootArray = true,
+        encoding = StructuredEncoding.PYTHON_JSON_SORTED_UTF8
+    )
+    val rootId = ctx.definition.outputs[0L].entities[0L].entityId;
+    ctx.outputs.checkpointBlendCandidates();
+    ctx.outputs.reopenCheckpointBlendCandidate(loadUi = false);
+    val after = headEvidence("owning_context_native_save_reopened");
+    require(
+        before.size == after.size && before.indices.all {
+            before[it].sameGeometry(after[it])
+        }
+    ) {
+        "Actual head geometry must survive native round trip exactly: $before $after"
+    };
+    root = ctx.blender.collections.all().first {
+        ctx.blender.properties.stringOr(it, "aurora_entity_id", "") == rootId
+    };
+    ctx.blender.properties.boolean(root, "actual_head_native_roundtrip_verified", true)
+}

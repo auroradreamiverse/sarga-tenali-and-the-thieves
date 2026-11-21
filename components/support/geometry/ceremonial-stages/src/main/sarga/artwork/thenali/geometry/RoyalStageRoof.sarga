@@ -1,0 +1,321 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+data class StageFace(val name: String, val start: Vector2d, val end: Vector2d, val yaw: Double)
+public fun RoyalStageGeometry.faces() = listOf(
+    StageFace(
+        "front",
+        Vector2d(-cw / 2.0, c - cd / 2.0),
+        Vector2d(cw / 2.0, c - cd / 2.0),
+        0.0
+    ),
+    StageFace(
+        "rear",
+        Vector2d(cw / 2.0, c + cd / 2.0),
+        Vector2d(-cw / 2.0, c + cd / 2.0),
+        180.0
+    ),
+    StageFace(
+        "right",
+        Vector2d(cw / 2.0, c - cd / 2.0),
+        Vector2d(cw / 2.0, c + cd / 2.0),
+        90.0
+    ),
+    StageFace(
+        "left",
+        Vector2d(-cw / 2.0, c + cd / 2.0),
+        Vector2d(-cw / 2.0, c - cd / 2.0),
+        -90.0
+    )
+)
+
+// [TEN039-10] All four shallow cornice rails and gilt edge mouldings retain source frames.
+// [TEN060-10] All four shallow cornice rails and gilt edge mouldings retain source frames.
+// [TEN059-10] All four shallow cornice rails and gilt edge mouldings retain source frames.
+public suspend fun RoyalStageGeometry.buildRoof() {
+    val corniceZ = roof.metreScalars("cornice_z_range_m")
+    for (face in faces()) {
+        val a = native(face.start.x, face.start.y, 0.0);
+        val b = native(face.end.x, face.end.y, 0.0);
+        val length = (b - a).length;
+        val centre = (a + b) / 2.0
+        val size = if (face.name in listOf("front", "rear")) Vector3d(length, roof.metres("cornice_panel_depth_m"), corniceZ[1L] -
+            e) else Vector3d(roof.metres("cornice_panel_depth_m"), length, corniceZ[1L] - e)
+        g.box(
+            "cornice." + face.name,
+            Vector3d(centre.x, centre.y, (e + corniceZ[1L]) / 2.0),
+            size,
+            "gilt",
+            detail.metres("cornice_bevel_m"),
+            r.count("bevel_segments")
+        )
+        for (index in 0L until corniceZ.size)
+            g.tube(
+                "cornice." + face.name + ".edge_$index",
+                points(
+                    native(face.start.x, face.start.y, corniceZ[index]),
+                    native(face.end.x, face.end.y, corniceZ[index])
+                ),
+                roof.metres("cornice_band_radius_m"),
+                "gilt",
+                false,
+                r.count("curve_resolution")
+            )
+    }
+    // [TEN039-11] Raised red hip, actual fitted upper scallops/pendants, true profiled
+    // [TEN060-11] Raised red hip, actual fitted upper scallops/pendants, true profiled
+    // [TEN059-11] Raised red hip, actual fitted upper scallops/pendants, true profiled
+    // dome, carved ribs and literal measured motifs preserve every physical surface fit.
+    val soffitClearance = if (kind == RoyalStageKind.KING) 0.0 else roof.metres("soffit_cap_clearance_m")
+    if (kind != RoyalStageKind.KING)
+        require(soffitClearance>0.0 && soffitClearance<roof.metres("soffit_thickness_m"))
+    g.box(
+        "roof.coffered_soffit",
+        Vector3d(0.0, c, e - roof.metres("soffit_thickness_m") / 2.0 + soffitClearance),
+        Vector3d(
+            cw - 2.0 * roof.metres("soffit_edge_inset_m"),
+            cd - 2.0 * roof.metres("soffit_edge_inset_m"),
+            roof.metres("soffit_thickness_m")
+        ),
+        "gilt",
+        detail.metres("cornice_bevel_m"),
+        r.count("bevel_segments")
+    )
+    val hipProfile = roof.metreVectors64("cloth_hip_radii_xy_z_m");
+    val lower = roof.metreScalars("hip_lower_width_depth_m");
+    val upper = roof.metreScalars("hip_upper_width_depth_m");
+    val hipZ = roof.metreScalars("hip_z_range_m")
+    require(
+        abs(2.0 * hipProfile[0L].x - lower[0L])<1e-8 && abs(2.0 * hipProfile[0L].y - lower[1L])<1e-8
+    )
+    val last = hipProfile[hipProfile.size - 1L];
+    require(
+        abs(2.0 * last.x - upper[0L])<1e-8 && abs(2.0 * last.y - upper[1L])<1e-8
+    );
+    require(hipProfile[0L].z == hipZ[0L] && last.z == hipZ[1L])
+    val hip = g.ovalProfileCloth(
+        "roof.raised_red_hip",
+        native(0.0, c, 0.0),
+        hipProfile,
+        roof.count("red_hip_fold_count"),
+        roof.metres("hip_fold_amplitude_m"),
+        "crimson_silk",
+        max(r.count("round_segments"), roof.count("red_hip_fold_count") * 8L),
+        v.metres("cloth_thickness_m")
+    )
+    val skirt = v.record("under_dome_valance");
+    val angles = skirt.angles("station_angles_rad");
+    val radii = last.x to last.y;
+    val top = last.z - skirt.metres("top_below_dome_contact_m")
+    for (index in 0L until angles.size) {
+        val theta0 = angles[index].inUnit(AngleUnit.RADIAN);
+        val theta1 = if (index + 1L<angles.size) angles[index + 1L].inUnit(AngleUnit.RADIAN) else angles[0L].inUnit(AngleUnit
+            .RADIAN) + 2.0 * PI;
+        val suffix = index.toString().padStart(2, '0')
+        val(cloth, hem) = g.curvedSurfaceScallop(
+            "roof.under_dome_valance_$suffix",
+            hip,
+            native(0.0, c, 0.0),
+            radii,
+            theta0,
+            theta1,
+            top,
+            skirt,
+            "crimson_silk",
+            v.metres("cloth_thickness_m")
+        )
+        g.tube(
+            "roof.under_dome_valance_$suffix.gold_hem",
+            hem.mapOwned {
+                CurvePoint(it)
+            },
+            skirt.metres("gold_hem_radius_m"),
+            "gilt",
+            false,
+            r.count("curve_resolution")
+        )
+        if (kind != RoyalStageKind.PRIEST || skirt.flag("include_pendants"))
+            g.curvedSurfaceMask(
+                "roof.under_dome_pendant_$suffix",
+                hip,
+                native(0.0, c, 0.0),
+                radii,
+                theta0,
+                last.z - skirt.metres("pendant_centre_below_dome_contact_m"),
+                pixels(skirt, "source_pendant_mask_width_height_px"),
+                runs(skirt, "source_pendant_mask_row_runs"),
+                pair(skirt, "pendant_width_height_m"),
+                skirt.metres("pendant_depth_m"),
+                skirt.metres("pendant_surface_embed_m"),
+                skirt.metres("projection_distance_m"),
+                skirt.metres("surface_distance_tolerance_m"),
+                skirt.count("surface_distance_iterations"),
+                "gilt"
+            )
+    }
+    val profile = v.metrePairs("dome_radial_profile_rz_m");
+    val ratio = v.scalar("dome_depth_to_width_ratio")
+    val dome = g.lathe(
+        "dome.lotus_shell",
+        native(0.0, c, 0.0),
+        profile,
+        "gilt",
+        r.count("round_segments"),
+        ratio
+    )
+    for (nr in 0L until o.count("dome_rib_count")) {
+        val theta = nr * 2.0 * PI / o.count("dome_rib_count");
+        val path = profile.mapOwned {
+            CurvePoint(
+                native(
+                    it.x * cos(theta),
+                    c + it.x * ratio * sin(theta),
+                    it.y + detail.metres("dome_rib_raise_m")
+                )
+            )
+        }
+        g.tube(
+            "dome.carved_rib_" + nr.toString().padStart(2, '0'),
+            path,
+            o.metres("dome_rib_radius_m"),
+            "gilt",
+            false,
+            r.count("curve_resolution")
+        )
+        val motif = v.record("dome_carving_glyph");
+        val indices = motif.counts("profile_indices");
+        val widths = motif.metreScalars("physical_widths_m");
+        val px = pixels(motif)
+        for (row in 0L until min(indices.size, widths.size)) {
+            val station = profile[indices[row]];
+            val width = widths[row]
+            g.curvedSurfaceMask(
+                "dome.lotus_" + nr.toString().padStart(2, '0') + "_" + row.toString().padStart(2, '0'),
+                dome,
+                native(0.0, c, 0.0),
+                station.x to station.x * ratio,
+                theta,
+                station.y,
+                px,
+                runs(motif),
+                width to width * px.second / px.first,
+                motif.metres("thickness_m"),
+                motif.metres("surface_embed_m"),
+                motif.metres("projection_distance_m"),
+                motif.metres("surface_distance_tolerance_m"),
+                motif.count("surface_distance_iterations"),
+                "gilt",
+                motif.text("projection_mode")
+            )
+        }
+    }
+    // [TEN039-12] Each vine point/leaf wraps the actual dome using the original
+    // [TEN060-12] Each vine point/leaf wraps the actual dome using the original
+    // [TEN059-12] Each vine point/leaf wraps the actual dome using the original
+    // piecewise linear section/tangent construction and directed native surface query.
+    val vine = v.record("dome_vine_geometry")
+    data class DomeSection(val radius: Double, val z: Double, val dr: Double, val dz: Double)
+    fun section(t: Double): DomeSection {
+        val pos = t * (profile.size - 1L);
+        val i = min(profile.size - 2L, pos.toLong());
+        val f = pos - i;
+        val a = profile[i];
+        val b = profile[i + 1L]
+        return DomeSection(
+            a.x * (1.0 - f) + b.x * f,
+            a.y * (1.0 - f) + b.y * f,
+            b.x - a.x,
+            b.y - a.y
+        )
+    }
+    suspend fun at(t: Double, theta: Double): NativeVec3 {
+        val s = section(t);
+        val u = native(-sin(theta), ratio * cos(theta), 0.0).normalized();
+        var up = native(s.dr * cos(theta), ratio * s.dr * sin(theta), s.dz);
+        up = (up - u * u.dot(up)).normalized();
+        val normal = u.cross(up).normalized()
+        val guide = native(s.radius * cos(theta), c + ratio * s.radius * sin(theta), s.z);
+        val(point, n) = g.surfaceProject(g.actualSurfaceTree(dome), guide, normal, vine.metres("projection_distance_m"));
+        return point + n * vine.metres("surface_standoff_m")
+    }
+    val range = vine.scalars("stem_t_range");
+    val branchStations = vine.scalars("branch_stations_t")
+    for (branch in 0L until vine.count("branch_count")) {
+        val theta = (branch + vine.scalar("theta_phase_fraction")) * 2.0 * PI / vine.count("branch_count");
+        val stem = ctx.buffers.curvePointBuilder()
+        for (k in 0L until vine.count("stem_samples"))
+            stem.append(
+                CurvePoint(
+                    at(
+                        range[0L] + (range[1L] - range[0L]) * k / (vine.count("stem_samples") - 1L),
+                        theta
+                    )
+                )
+            )
+        g.tube(
+            "dome.vine_" + branch.toString().padStart(2, '0') + ".stem",
+            stem.freeze(),
+            vine.metres("stem_radius_m"),
+            "gilt",
+            false,
+            r.count("curve_resolution")
+        )
+        for (row in 0L until branchStations.size)
+            for (sign in listOf(-1, 1)) {
+            val station = branchStations[row];
+            val twig = ctx.buffers.curvePointBuilder()
+            for (k in 0L until vine.count("branch_curve_samples")) {
+                val t = station + vine.scalar("branch_tip_t_offset") * k / (vine.count("branch_curve_samples") -
+                    1L)
+                val angle = theta + sign * vine.angleRadians("branch_angular_span_rad") * sin(PI / 2.0 * k / (vine
+                    .count("branch_curve_samples") - 1L));
+                twig.append(CurvePoint(at(t, angle)))
+            }
+            val role = "dome.vine_" + branch.toString().padStart(2, '0');
+            g.tube(
+                role + ".twig_" + row.toString().padStart(2, '0') + "_$sign",
+                twig.freeze(),
+                vine.metres("stem_radius_m"),
+                "gilt",
+                false,
+                r.count("curve_resolution")
+            )
+            val s = section(station + vine.scalar("branch_tip_t_offset"));
+            val angle = theta + sign * vine.angleRadians("branch_angular_span_rad")
+            g.curvedSurfaceLeaf(
+                role + ".leaf_" + row.toString().padStart(2, '0') + "_$sign",
+                dome,
+                native(0.0, c, 0.0),
+                s.radius to s.radius * ratio,
+                angle,
+                s.z,
+                native(sign * 0.7, 0.0, 1.0),
+                vine.metres("leaf_length_m"),
+                vine.metres("leaf_width_m"),
+                vine.metres("leaf_depth_m"),
+                vine.metres("leaf_curl_m"),
+                vine.metres("surface_embed_m"),
+                vine.metres("projection_distance_m"),
+                vine.metres("surface_distance_tolerance_m"),
+                vine.count("surface_distance_iterations"),
+                "gilt",
+                r.count("leaf_length_samples"),
+                r.count("leaf_width_samples"),
+                vine.text("projection_mode")
+            )
+            }
+    }
+    g.lathe(
+        "finial.apex",
+        native(roof.metres("finial_centre_x_m"), c, roof.metres("finial_base_z_m")),
+        v.metrePairs("finial_radius_height_profile_m"),
+        "gilt",
+        r.count("round_segments")
+    )
+}

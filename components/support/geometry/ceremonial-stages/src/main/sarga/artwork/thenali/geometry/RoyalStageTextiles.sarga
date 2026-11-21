@@ -1,0 +1,273 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+private fun RoyalStageGeometry.avoidance(index: Long, back: Boolean = false, front: Boolean = false): ConfigurationRecord =
+ctx.configuration.deriveRecord(schema.avoidance) {
+    set(
+        schema.avoidanceCentre,
+        LargeSequence.inline(
+            listOf(
+                Length.metres(columns[index].x),
+                Length.metres(columns[index].y),
+                Length.metres(h)
+            )
+        )
+    )
+    set(schema.avoidanceProfile, v.lengthRows("cloth_clearance_radius_height_profile_m"));
+    set(schema.avoidanceBack, back);
+    set(schema.avoidanceFront, front)
+}
+// [TEN039-14] Full rear/corner cloth surfaces, exact clearances, actual fitted braid,
+// [TEN060-14] Full rear/corner cloth surfaces, exact clearances, actual fitted braid,
+// [TEN059-14] Full rear/corner cloth surfaces, exact clearances, actual fitted braid,
+// closed hem/fringe, capsule ties and nearest-real-bezel lead attachment.
+public suspend fun RoyalStageGeometry.buildTextiles() {
+    val avoidances = LargeSequence.inline((0L until columns.size).map {
+        avoidance(it)
+    })
+    val rear = v.metreScalars("rear_curtain_width_drop_m");
+    val drop = rear[1L];
+    val y = t.metres("rear_curtain_y_m");
+    val bottom = t.metres("rear_bottom_hem_z_m")
+    val rearPath = LargeSequence.inline(
+        listOf(
+            ProfileStation(0.0, Vector3d(0.0, y, bottom + drop)),
+            ProfileStation(1.0, Vector3d(0.0, y, bottom))
+        )
+    )
+    val rearNu = max(r.count("cloth_u"), v.count("rear_curtain_pleat_count") * 8L)
+    val rearCloth = g.curtain(
+        "rear_curtain",
+        rearPath,
+        t.widthStations("rear_width_profile_t_m"),
+        drop,
+        v.scalar("rear_curtain_pleat_count"),
+        v.metres("rear_curtain_pleat_amplitude_m"),
+        native(1.0, 0.0, 0.0),
+        "crimson_silk",
+        rearNu,
+        r.count("cloth_v"),
+        v.metres("cloth_thickness_m"),
+        avoidances,
+        t.metres("rear_avoidance_padding_m"),
+        t.metres("minimum_cloth_bend_radius_m"),
+        t.text("rear_avoidance_mode"),
+        t.records("rear_fold_layers")
+    )
+    val rearHem = rearCloth.mesh.vertices.takeLastOwned(rearNu + 1L).mapOwned {
+        it.position.copy()
+    }
+    // Queen/Priest measured finishes differ from King's untrimmed rear field.
+    if (kind != RoyalStageKind.KING) {
+        val finish = v.record("rear_hem_finish")
+        if (finish.flag("gold_hem"))
+            g.tube(
+                "rear_curtain.bottom_hem",
+                rearHem.mapOwned {
+                CurvePoint(it)
+                },
+                t.metres("bottom_hem_rope_radius_m"),
+                "gilt",
+                false,
+                r.count("curve_resolution")
+            )
+        if (finish.flag("gold_fringe"))
+            g.hemFringe(
+                "rear_curtain.bottom_fringe",
+                rearHem,
+                t.metres("bottom_fringe_pitch_m"),
+                t.metres("bottom_fringe_radius_m"),
+                t.metres("bottom_fringe_drop_m"),
+                "gilt",
+                t.count("bottom_fringe_segments")
+            )
+    }
+    val drapes = v.records("corner_drape_profiles")
+    for (n in 0L until columns.size) {
+        val x = columns[n].x;
+        val yy = columns[n].y;
+        val drape = drapes[n];
+        val shift = Math.copySign(drape.metres("waist_outward_m"), x);
+        val suffix = n.toString().padStart(2, '0')
+        val path = LargeSequence.inline(
+            listOf(
+                ProfileStation(
+                    0.0,
+                    Vector3d(
+                        x + Math.copySign(drape.metres("top_outward_m"), x),
+                        yy + drape.metres("top_behind_post_m"),
+                        e
+                    )
+                ),
+                ProfileStation(
+                    detail.scalar("corner_curtain_waist_t"),
+                    Vector3d(x + shift, yy + drape.metres("waist_behind_post_m"), drape.metres("waist_z_m"))
+                ),
+                ProfileStation(
+                    1.0,
+                    Vector3d(
+                        x + Math.copySign(drape.metres("bottom_outward_m"), x),
+                        yy + drape.metres("bottom_behind_post_m"),
+                        h + detail.metres("corner_curtain_floor_raise_m")
+                    )
+                )
+            )
+        )
+        val cornerAvoid = LargeSequence.inline(
+            (0L until columns.size).map {
+                index -> avoidance(
+                    index,
+                    index == n && drape.flag("prefer_back_of_pole"),
+                    index == n && drape.flag("prefer_front_of_pole")
+                )
+            }
+        )
+        val nu = max(r.count("cloth_u") / 2L, t.count("corner_pleat_count") * 8L)
+        val cloth = g.curtain(
+            "corner_curtain_$suffix",
+            path,
+            drape.widthStations("width_profile_t_m"),
+            v.metres("corner_curtain_drop_m"),
+            t.scalar("corner_pleat_count"),
+            t.metres("corner_pleat_amplitude_m"),
+            drape.vector("horizontal_axis_xyz"),
+            "crimson_silk",
+            nu,
+            r.count("cloth_v"),
+            v.metres("cloth_thickness_m"),
+            cornerAvoid,
+            t.metres("corner_avoidance_padding_m"),
+            t.metres("minimum_cloth_bend_radius_m")
+        )
+        ctx.blender.evaluate.updateViewLayer();
+        val braid = t.record("longitudinal_braid");
+        val column = ctx.numerics.roundBinary64ToEven(nu * braid.scalar("u_fraction"))
+        val(guides, normals) = g.gridPathGuides(cloth, nu, r.count("cloth_v"), column, drape.scalar("braid_normal_sign"));
+        g.surfaceBraid("corner_curtain_$suffix.longitudinal_braid", cloth, guides, normals, braid, "gilt")
+        val hem = cloth.mesh.vertices.takeLastOwned(nu + 1L).mapOwned {
+            it.position.copy()
+        }
+        g.tube(
+            "corner_curtain_$suffix.bottom_hem",
+            hem.mapOwned {
+                CurvePoint(it)
+            },
+            t.metres("bottom_hem_rope_radius_m"),
+            "gilt",
+            false,
+            r.count("curve_resolution")
+        )
+        g.hemFringe(
+            "corner_curtain_$suffix.bottom_fringe",
+            hem,
+            t.metres("bottom_fringe_pitch_m"),
+            t.metres("bottom_fringe_radius_m"),
+            t.metres("bottom_fringe_drop_m"),
+            "gilt",
+            t.count("bottom_fringe_segments")
+        )
+        val binding = t.record("tie_binding");
+        val(tieObject, tiePoints, knot) = g.clothTie(
+            "corner_curtain_$suffix.tie",
+            cloth,
+            drape.metres("waist_z_m"),
+            drape.vector("horizontal_axis_xyz"),
+            t.metres("tie_rope_radius_m"),
+            binding,
+            drape.scalar("tie_knot_span_fraction"),
+            drape.scalar("tie_front_normal_sign"),
+            "gilt"
+        )
+        val tie = tiePoints.mapOwned {
+            it.position
+        }.appendOwned(tiePoints[0L].position)
+        val bezelId = v.text("entity_namespace") + ".column_$suffix.tie_rosette.bezel";
+        val bezel = root.allObjects.first {
+            ctx.blender.properties.stringOr(it, "aurora_entity_id", "") == bezelId
+        }
+        val bezelPoints = bezel.curve.splines[0L].points.map {
+            bezel.worldMatrix * it.position
+        };
+        val poleAnchor = bezelPoints.minBy {
+            (it - knot).length
+        }
+        val middle = knot.lerp(poleAnchor, binding.scalar("lead_mid_fraction")) - native(0.0, 0.0, binding.metres("lead_sag_m"))
+        val lead = g.tube(
+            "corner_curtain_$suffix.tie_lead",
+            points(knot, middle, poleAnchor),
+            binding.metres("lead_radius_m"),
+            "gilt",
+            false,
+            binding.count("curve_resolution"),
+            true
+        )
+        ctx.blender.properties.string(
+            lead,
+            "start_support_entity_id",
+            ctx.blender.properties.string(tieObject, "aurora_entity_id")
+        );
+        ctx.blender.properties.string(lead, "end_support_entity_id", bezelId)
+        // [TEN039-15] The real closed tie polyline determines each independently measured
+        // [TEN060-15] The real closed tie polyline determines each independently measured
+        // [TEN059-15] The real closed tie polyline determines each independently measured
+        // tassel's embedded attachment; no assumed centre-line or floating support.
+        val axis = drape.vector("horizontal_axis_xyz").normalized();
+        val frontNormal = axis.cross(native(0.0, 0.0, 1.0)).normalized() * drape.scalar("tie_front_normal_sign");
+        val variants = binding.records("tassel_variants")
+        for (index in 0L until variants.size) {
+            val variant = variants[index];
+            val side = Math.copySign(1.0, x * axis.x).toInt() * (if (variant.text("placement") == "outer") 1 else -1)
+            val role = "corner_curtain_$suffix.tie_tassel_$side";
+            val anchor = knot + axis * (side * binding.metres("tassel_half_span_m")) + frontNormal * binding.metres("tassel_front_offset_m") -
+            native(0.0, 0.0, variant.metres("hanging_drop_m"))
+            g.tassel(role, anchor, variant.record("geometry"), r);
+            val cfg = t.record("tie_hanging_cord");
+            var nearest: NativeVec3? = null;
+            var best = Double.POSITIVE_INFINITY
+            for (i in 0L until tie.size - 1L) {
+                val a = tie[i];
+                val b = tie[i + 1L];
+                val span = b - a;
+                val horizontal = NativeVec2.binary32(span.x, span.y);
+                val delta = NativeVec2.binary32(anchor.x - a.x, anchor.y - a.y)
+                var fraction = if (horizontal.lengthSquared != 0.0)(delta.dot(horizontal) / horizontal.lengthSquared)
+                    .coerceIn(0.0, 1.0) else 0.0
+                val margin = if (span.length != 0.0) min(0.49, cfg.metres("tie_endpoint_embed_m") / span.length) else 0.0;
+                fraction = fraction.coerceIn(margin, 1.0 - margin)
+                val point = a + span * fraction;
+                val distance = (
+                    NativeVec2.binary32(point.x, point.y) - NativeVec2.binary32(anchor.x, anchor.y)
+                ).length
+                if (distance<best) {
+                    best = distance;
+                    nearest = point
+                }
+            }
+            val attachment = requireNotNull(nearest);
+            val end = anchor - native(0.0, 0.0, cfg.metres("head_embed_m"));
+            val mid = attachment.lerp(end, cfg.scalar("middle_fraction")) + native(0.0, -cfg.metres("forward_bow_m"), 0.0)
+            val cord = g.tube(
+                "corner_curtain_$suffix.tie_hanging_cord_$side",
+                points(attachment, mid, end),
+                cfg.metres("radius_m"),
+                "gilt",
+                false,
+                cfg.count("curve_resolution"),
+                true
+            )
+            ctx.blender.properties.string(
+                cord,
+                "hanging_from_entity_id",
+                v.text("entity_namespace") + ".corner_curtain_$suffix.tie"
+            );
+            ctx.blender.properties.string(cord, "supporting_entity_id", v.text("entity_namespace") + ".$role.turned_head")
+        }
+    }
+}

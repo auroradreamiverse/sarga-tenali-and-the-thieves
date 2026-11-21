@@ -1,0 +1,284 @@
+package artwork.thenali.textures.ported_support
+
+import artwork.thenali.textures.support.H3
+import artwork.thenali.textures.support.P64
+import artwork.thenali.textures.support.RGB32
+import artwork.thenali.textures.support.RGB64
+import artwork.thenali.textures.support.srgbLinear
+import artwork.thenali.textures.support.sourceClip
+import aurora.dreamiverse.sarga.creative.blender.component.model.BlenderBuildContext
+import aurora.dreamiverse.sarga.creative.blender.component.model.BlenderBuildResult
+import aurora.dreamiverse.sarga.creative.blender.component.operation.NativeImage
+import aurora.dreamiverse.sarga.creative.blender.component.operation.NativeShaderGroup
+import aurora.dreamiverse.sarga.creative.blender.component.operation.PackedImagePath
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.ImageInterpretation
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.UByteRgba
+import aurora.dreamiverse.sarga.creative.blender.scene.model.BlenderNodeGroupAsset
+import aurora.dreamiverse.sarga.creative.components.port.model.OutputPortKey
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.Ascii4
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.OwnedByteBlob
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.ConvolutionAlgorithm
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.CrcAlgorithm
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.DeflateOptions
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.DeflateStrategy
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.DeflateWrapper
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.MedianAlgorithm
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.NumericAlgorithm
+import aurora.dreamiverse.sarga.creative.foundation.numeric.model.NumericPromotionPolicy
+import aurora.dreamiverse.sarga.creative.foundation.spatial.model.Vec3
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.truncate
+
+// [TEN061-03] Original inclusive Float32 meshgrid stations, including exact final endpoint.
+// [TEN062-04] Original inclusive Float32 rail/panel meshgrid stations.
+// [TEN070-03] Original inclusive Float32 panel meshgrid stations.
+fun paintLinspace(index: Long, count: Long, first: Double = 0.0, last: Double = 1.0): Float {
+    if (count == 1L)
+        return first.toFloat()
+    if (index == count - 1L)
+        return last.toFloat()
+    return (first + index.toDouble() * ((last - first) / (count - 1L))).toFloat()
+}
+// Preserve NumPy source-version promotion for scalar np.float64 H coefficients
+// multiplied/added to Float32 arrays. The typed numeric primitive retains dtype;
+// it cannot silently replace NumPy1 value-based or NumPy2 dtype-based promotion.
+// [TEN061-03] Keep every H multiplication/add/divide promotion before source integer-index sampling.
+// [TEN062-03] The same exact H sampling applies to blue panel and each independent rail quad.
+// [TEN070-03] Retain source H scalar/Float32 array arithmetic without choosing an arbitrary NumPy version.
+fun paintSample(ctx: BlenderBuildContext, source: RGB32, h: H3, u: Float, v: Float): Vec3 {
+    val policy = NumericPromotionPolicy.NUMPY_SOURCE_VERSION
+    fun numerator(a: Double, b: Double, c: Double) = ctx.numeric.numpyPromotedScalarAdd(
+        c,
+        ctx.numeric.numpyPromotedAdd(
+            ctx.numeric.numpyPromotedScalarMultiply(a, u, policy),
+            ctx.numeric.numpyPromotedScalarMultiply(b, v, policy),
+            policy
+        ),
+        policy
+    )
+    val denominator = ctx.numeric.numpyPromotedLiteralAdd(
+        1L,
+        ctx.numeric.numpyPromotedAdd(
+            ctx.numeric.numpyPromotedScalarMultiply(h[2, 0], u, policy),
+            ctx.numeric.numpyPromotedScalarMultiply(h[2, 1], v, policy),
+            policy
+        ),
+        policy
+    )
+    val x = ctx.numeric.numpyPromotedDivide(numerator(h[0, 0], h[0, 1], h[0, 2]), denominator, policy).binary64Value()
+        .coerceIn(0.0, (source.width - 1L).toDouble())
+    val y = ctx.numeric.numpyPromotedDivide(numerator(h[1, 0], h[1, 1], h[1, 2]), denominator, policy).binary64Value()
+        .coerceIn(0.0, (source.height - 1L).toDouble())
+    val x0 = ctx.numeric.numpyInt32Cast(x).toLong();
+    val y0 = ctx.numeric.numpyInt32Cast(y).toLong();
+    val x1 = min(x0 + 1L, source.width - 1L);
+    val y1 = min(y0 + 1L, source.height - 1L);
+    val wx = x - x0;
+    val wy = y - y0
+    return (source[x0, y0].binary64() * (1.0 - wx) + source[x1, y0].binary64() * wx) * (1.0 - wy) + (source[x0, y1]
+        .binary64() * (1.0 - wx) + source[x1, y1].binary64() * wx) * wy
+}
+// [TEN061-02] Exact source RGBA8 PNG recipe uses UP byte02 and unsigned row differences.
+// [TEN070-02] Red painting uses the same complete source UP-filter PNG algorithm.
+fun paintPngUp(ctx: BlenderBuildContext, rgb: RGB64): OwnedByteBlob {
+    val rgba = ctx.buffers.uint8RgbaPlane(rgb.width, rgb.height)
+    for (row in 0L until rgb.height)
+        for (col in 0L until rgb.width) {
+        val p = rgb[col, row];
+        fun channel(value: Double) = (value * 255.0 + 0.5).coerceIn(0.0, 255.0).toInt().toUByte();
+        rgba[col, row] = UByteRgba(channel(p.x), channel(p.y), channel(p.z), 255u)
+        }
+    val scan = ctx.buffers.byteSink()
+    for (row in 0L until rgb.height) {
+        scan.writeU8(2u);
+        for (col in 0L until rgb.width) {
+            val current = rgba[col, row];
+            val previous = if (row == 0L) UByteRgba(0u, 0u, 0u, 0u) else rgba[col, row - 1L];
+            for (
+                value in listOf(
+                    current.r.toInt() - previous.r.toInt(),
+                    current.g.toInt() - previous.g.toInt(),
+                    current.b.toInt() - previous.b.toInt(),
+                    current.a.toInt() - previous.a.toInt()
+                )
+            )
+                scan.writeU8((value and 255).toUByte())
+        }
+    }
+    val compressed = ctx.numeric.deflate(
+        scan.freeze(),
+        DeflateOptions(6, 15, 8, DeflateStrategy.DEFAULT, DeflateWrapper.ZLIB)
+    );
+    val output = ctx.buffers.byteSink();
+    output.writeU8Array(ubyteArrayOf(0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au))
+    fun chunk(tag: Ascii4, data: OwnedByteBlob) {
+        require(data.size <= 0xffffffffL);
+        output.writeU32BigEndian(data.size);
+        output.writeAscii4(tag);
+        output.writeBlob(data);
+        val crc = ctx.numeric.crc32(CrcAlgorithm.IEEE_CRC32);
+        crc.update(tag.bytes);
+        crc.update(data);
+        output.writeU32BigEndian(crc.unsignedValue)
+    }
+    val header = ctx.buffers.byteSink();
+    header.writeU32BigEndian(rgb.width);
+    header.writeU32BigEndian(rgb.height);
+    header.writeU8Array(ubyteArrayOf(8u, 6u, 0u, 0u, 0u));
+    chunk(Ascii4("IHDR"), header.freeze());
+    chunk(Ascii4("IDAT"), compressed);
+    chunk(Ascii4("IEND"), ctx.buffers.emptyBytes());
+    return output.freeze()
+}
+// Source image is a FILE image packed from caller-authored PNG bytes, never a float image.
+fun packedPaint(
+    ctx: BlenderBuildContext,
+    name: String,
+    entity: String,
+    path: String,
+    bytes: OwnedByteBlob,
+    width: Long,
+    height: Long,
+    colour: Boolean
+): NativeImage {
+    val image = ctx.blender.images.createFileImage(name, width, height);
+    image.packedLogicalPath = PackedImagePath(path);
+    ctx.blender.images.packEncodedBytes(image, bytes);
+    image.interpretation = if (colour) ImageInterpretation.DISPLAY_SRGB else ImageInterpretation.NON_COLOR;
+    image.retainUnused = true;
+    image.properties.string("aurora_entity_id", entity);
+    return image
+}
+fun paintScalarRgb(ctx: BlenderBuildContext, field: P64): RGB64 {
+    val rgb = ctx.buffers.float64RgbPlane(field.width, field.height);
+    for (row in 0L until field.height)
+        for (col in 0L until field.width)
+            rgb[col, row] = Vec3.splat(field[col, row]);
+    return rgb
+}
+
+fun paintCount(value: Double): Long {
+    val truncated = truncate(value);
+    require(
+        truncated.isFinite() && truncated >= -9223372036854775808.0 && truncated<9223372036854775808.0
+    );
+    return truncated.toLong()
+}
+fun paintCount(value: Long): Long = value
+
+// [TEN031-04] Bind each exact named metal field owner to its explicitly declared component output key.
+// [TEN036-04] Bind each exact named gallery stone group to its owning component output key.
+// [TEN041-04] Bind each exact named wick group to its explicitly declared component output key.
+fun completeDeclaredShaderGroups(
+    ctx: BlenderBuildContext,
+    ports: Map<String,
+    OutputPortKey<BlenderNodeGroupAsset>>,
+    groups: List<NativeShaderGroup>
+): BlenderBuildResult = ctx.resultNodeGroups(ports, groups)
+
+// [TEN061-04] Full measured blue-pigment illumination correction affects albedo only;
+// source mask/roughness fields remain those measured before correction.
+fun compensatePaintEdges(
+    ctx: BlenderBuildContext,
+    face: RGB64,
+    blueOverRed: Double,
+    verticalLow: Double,
+    verticalHigh: Double,
+    interiorLow: Double,
+    interiorHigh: Double,
+    radius: Long,
+    maximumGain: Double,
+    edgeBand: Double
+): RGB64 {
+    val w = face.width;
+    val h = face.height;
+    val linear = ctx.buffers.float64RgbPlane(w, h)
+    for (row in 0L until h)
+        for (col in 0L until w)
+            linear[col, row] = srgbLinear(face[col, row])
+    fun endpoint(value: Long, size: Long) = if (value<0L) max(0L, size + value) else min(value, size)
+    fun fractionEndpoint(fraction: Double, size: Long): Long {
+        val value = truncate(fraction * size);
+        require(value.isFinite());
+        return if (value < -size.toDouble()) 0L else if (value>size.toDouble())
+            size else endpoint(value.toLong(), size)
+    }
+    val y0 = fractionEndpoint(verticalLow, h);
+    val y1 = fractionEndpoint(verticalHigh, h);
+    val observed = ctx.buffers.mutableDoubles(w, Double.NaN)
+    for (col in 0L until w) {
+        val values = ctx.buffers.doubleBuilder();
+        for (row in y0 until y1) {
+            val rgb = face[col, row];
+            if (rgb.z>blueOverRed * max(rgb.x, 1e-8))
+                values.append(
+                    ctx.numeric.dot3(
+                        linear[col, row],
+                        Vec3(0.2126, 0.7152, 0.0722),
+                        NumericAlgorithm.NUMPY_MATMUL_BINARY64_V1
+                    )
+                )
+        };
+        val samples = values.freeze();
+        if (samples.count>0L)
+            observed[col] = ctx.numeric.median(samples, MedianAlgorithm.NUMPY_BINARY64_V1)
+    }
+    val valid = ctx.buffers.indexWriter();
+    for (col in 0L until w)
+        if (observed[col].isFinite())
+            valid.append(col);
+    val stations = valid.freeze();
+    require(stations.count>0L) {
+        "No blue-pigment illumination samples"
+    }
+    val interpolated = ctx.buffers.mutableDoubles(w, 0.0);
+    var interval = 0L
+    for (col in 0L until w) {
+        while (interval + 1L<stations.count && stations[interval + 1L]<col)
+            interval++;
+        interpolated[col] = when {
+            col <= stations[0L] -> observed[stations[0L]];
+            col >= stations[stations.count - 1L] -> observed[stations[stations.count - 1L]];
+            else -> {
+                val left = stations[interval];
+                val right = stations[interval + 1L];
+                val slope = (observed[right] - observed[left]) / (right - left).toDouble();
+                slope * (col - left) + observed[left]
+            }
+        }
+    }
+    val lo = fractionEndpoint(interiorLow, w);
+    val hi = fractionEndpoint(interiorHigh, w);
+    val middle = ctx.buffers.doubleBuilder();
+    for (col in lo until hi)
+        middle.append(interpolated[col]);
+    val interior = middle.freeze();
+    val target = if (interior.count == 0L) Double.NaN else ctx.numeric.median(interior, MedianAlgorithm.NUMPY_BINARY64_V1)
+    require(radius >= 0L);
+    val padded = ctx.buffers.doubleBuilder();
+    for (col in -radius until w + radius)
+        padded.append(interpolated[col.coerceIn(0L, w - 1L)]);
+    val kernel = ctx.buffers.doubleBuilder();
+    for (i in 0L until 2L * radius + 1L)
+        kernel.append(1.0 / (2L * radius + 1L));
+    val smooth = ctx.numeric.convolveValid(padded.freeze(), kernel.freeze(), ConvolutionAlgorithm.NUMPY_BINARY64_V1)
+    val result = ctx.buffers.float64RgbPlane(w, h)
+    for (col in 0L until w) {
+        var gain = sourceClip(target / max(smooth[col], 1e-8), 1.0, maximumGain);
+        val distance = min(col, w - 1L - col).toDouble() / max(1.0, w * edgeBand);
+        var weight = (1.0 - distance).coerceIn(0.0, 1.0);
+        weight = weight * weight * (3.0 - 2.0 * weight);
+        gain = 1.0 + (gain - 1.0) * weight
+        for (row in 0L until h) {
+            val value = linear[col, row];
+            fun channel(q: Double): Double {
+                val corrected = (q * gain).coerceIn(0.0, 1.0);
+                return if (corrected <= 0.0031308) corrected * 12.92 else 1.055 * corrected.pow(1.0 / 2.4) - 0.055
+            };
+            result[col, row] = Vec3(channel(value.x), channel(value.y), channel(value.z))
+        }
+    }
+    return result
+}

@@ -1,0 +1,237 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+
+// [TEN084-13] Authored cubic width/position knots feed the complete measured curtain
+// algorithm; rear surface recomputation uses actual stored native coordinates and
+// the source layered folds, clearance graph and original half-turn storage boundary.
+internal suspend fun TiedDrapesArtist.buildPanels() {
+    val widthKnots = zKnots(v.metrePairs("panel_width_z_profile_m"));
+    val frontKnots = zKnots(v.metrePairs("front_y_z_profile_m"));
+    val rearKnots = zKnots(v.metrePairs("rear_y_z_profile_m"));
+    val frontX = zKnots(v.metrePairs("front_centre_x_z_profile_m"));
+    val nu = r.count("cloth_across");
+    val nv = r.count("cloth_down");
+    val fit = v.record("shaft_fit");
+    val layers = v.records("fold_layers")
+    for (panel in 0L until v.count("cloth_panel_count")) {
+        val label = if (panel == 0L) "front" else "rear";
+        val before = root.allObjects.toSet();
+        val path = art.values.profileMetreVector3Builder();
+        val widths = art.values.profileDoubleBuilder()
+        for (j in 0L..nv) {
+            val t = j.toDouble() / nv;
+            val z = v.metres("cloth_top_z_m") - t * v.metres("cloth_drop_m");
+            path.append(
+                ProfileStation(
+                    t,
+                    MetreVector3(
+                        if (panel == 0L)
+                            profile(frontX, t) else 0.0,
+                            profile(if (panel == 0L) frontKnots else rearKnots, t),
+                            z
+                        )
+                    )
+                );
+            widths.append(ProfileStation(t, profile(widthKnots, t)))
+        }
+        val open: ArtworkObject
+        if (panel == 0L)
+            open = g.curtain(
+                "cloth.$label.carrier",
+                path.freeze(),
+                widths.freeze(),
+                v.metres("cloth_drop_m"),
+                v.scalar("fold_count_per_panel"),
+                v.metres("fold_amplitude_m"),
+                native(1.0, 0.0, 0.0),
+                "crimson_silk",
+                nu,
+                nv,
+                0.0,
+                minimumBendRadiusM = fit.metres("minimum_cloth_bend_radius_m"),
+                foldLayers = layers
+            )
+        else {
+            val avoidance = art.measurements.deriveBoundRecord(schema.avoidance) {
+                set(
+                    schema.avoidanceCentre,
+                    LargeSequence.inline(listOf(Length.metres(0.0), Length.metres(0.0), Length.metres(0.0)))
+                );
+                set(schema.avoidanceProfile, fit.lengthRows("actual_clearance_radius_z_profile_m"))
+            }
+            open = g.curtain(
+                "cloth.$label.carrier",
+                path.freeze(),
+                widths.freeze(),
+                v.metres("cloth_drop_m"),
+                v.scalar("fold_count_per_panel"),
+                v.metres("fold_amplitude_m"),
+                native(-1.0, 0.0, 0.0),
+                "crimson_silk",
+                nu,
+                nv,
+                0.0,
+                LargeSequence.inline(listOf(avoidance)),
+                fit.metres("rear_surface_padding_m"),
+                fit.metres("minimum_cloth_bend_radius_m"),
+                "positive_y_graph"
+            )
+            val radiusKnots = zKnots(fit.metrePairs("actual_clearance_radius_z_profile_m"))
+            art.topology.mapIndexedMetrePositions(open) { index,p ->
+                val j=index/(nu+1L);val i=index%(nu+1L);val t=j.toDouble()/nv
+                val width=profile(widthKnots,t);val radius=profile(radiusKnots,t)+fit.metres("rear_surface_padding_m")
+                val amplitude=min(v.metres("fold_amplitude_m"),(width/v.scalar("fold_count_per_panel")).pow(2)/(4*PI*PI*fit.metres("minimum_cloth_bend_radius_m")))
+                var weighted=0.0;var sum=0.0
+                for(k in 0L until layers.size) {
+                    val layer=layers[k];val weight=profile(layer.scalarPairs("weight_profile_t").mapOwned { ProfileStation(it.x,it.y) },t)
+                    weighted+=weight*cos(2*PI*i/nu*layer.scalar("cycles")+layer.angleRadians("phase_rad"));sum+=weight
+                }
+                p.withY(sqrt(max(0.0,radius*radius-p.x*p.x))+amplitude*(1+weighted/sum))
+            };
+            art.placements.bakeMetricFrame(open.mesh, rearRotation)
+        }
+        // [TEN084-14] Binary64 readback shaping and cumulative metric arc coordinates
+        // precede a separately closed front/lining shell and exact region attributes.
+        art.assemblies.remove(open,OwnedDataPolicy.RemoveOrphan)
+        art.observations.refresh();
+        val tree = g.actualSurfaceTree(cloth)
+        // [TEN084-15] Real continuous edge stitching, arc-spaced independent fringe,
+        // closed seam and independently projected physical flower petals.
+        for ((edge, column) in listOf("left" to 0L, "right" to nu)) {
+            val guide = art.values.vector3Builder();
+            for (j in 0L..nv)
+                guide.append(
+                    native(carrier[j, column]) + native(0.0, -hg.metres("edge_stitch_radius_m"), 0.0)
+                );
+            tube(
+                "cloth.$label.edge_stitch.$edge",
+                guide.freeze(),
+                hg.metres("edge_stitch_radius_m"),
+                "gold_thread"
+            )
+        }
+        val arc = art.values.doubleBuilder();
+        var total = 0.0;
+        arc.append(0.0);
+        for (i in 1L..nu) {
+            total += (carrier[nv, i] - carrier[nv, i - 1L]).length;
+            arc.append(total)
+        };
+        val hemArc = arc.freeze()
+        fun hemPoint(s: Double): MetreVector3 {
+            if (s <= hemArc[0L])
+                return carrier[nv, 0L];
+            if (s >= total)
+                return carrier[nv, nu];
+            var lo = 0L;
+            var hi = nu;
+            while (hi - lo>1L) {
+                val mid = (lo + hi) / 2L;
+                if (hemArc[mid] <= s)
+                    lo = mid else hi = mid
+            };
+            val a = carrier[nv, lo];
+            val b = carrier[nv, hi];
+            fun axis(k: Int) = ((b[k] - a[k]) / (hemArc[hi] - hemArc[lo])) * (s - hemArc[lo]) + a[k];
+            return MetreVector3(axis(0), axis(1), axis(2))
+        }
+        val fringeCount = max(1L, art.numerics.roundBinary64ToEven(total / v.metres("fringe_pitch_m")))
+        for (index in 0L until fringeCount) {
+            val point = hemPoint((index + 0.5) * total / fringeCount);
+            tube(
+                "cloth.$label.hem_fringe." + index.toString().padStart(3, '0'),
+                LargeSequence.inline(
+                    listOf(
+                        native(point + MetreVector3(0.0, 0.0, hg.metres("fringe_root_embed_m"))),
+                        native(point - MetreVector3(0.0, 0.0, v.metres("fringe_drop_m")))
+                    )
+                ),
+                hg.metres("fringe_radius_m"),
+                "gold_thread"
+            )
+        }
+        val seam = art.values.vector3Builder();
+        for (i in 0L..nu)
+            seam.append(
+                native(carrier[nv, i]) + native(0.0, -hg.metres("seam_front_offset_m"), 0.0)
+            );
+        tube(
+            "cloth.$label.hem_gold_seam",
+            seam.freeze(),
+            hg.metres("seam_radius_m"),
+            "gold_thread"
+        )
+        // [TEN084-16] Fine hem flowers project to the actual closed panel BVH.
+        val flowers = max(1L, (total / v.metres("hem_flower_pitch_m")).toLong())
+        for (index in 0L until flowers) {
+            var point = hemPoint((index + 0.5) * total / flowers);
+            point = point + MetreVector3(0.0, 0.0, hg.metres("flower_centre_above_hem_m"));
+            val hit = tree.nearest(
+                native(point) + native(0.0, -hg.metres("flower_surface_projection_front_m"), 0.0)
+            );
+            require(hit is SurfaceHit.Found);
+            val centre = hit.point + hit.normal * hg.metres("flower_surface_offset_m")
+            for (k in 0L until hg.count("flower_petal_count")) {
+                val angle = 2.0 * PI * k / hg.count("flower_petal_count");
+                val direction = native(cos(angle), 0.0, sin(angle));
+                solid(
+                    g.leaf(
+                        "cloth.$label.hem_flower." + index.toString().padStart(2, '0') + ".petal.$k",
+                        centre + direction * hg.metres("flower_petal_root_m"),
+                        direction,
+                        hg.metres("flower_petal_length_m"),
+                        hg.metres("flower_petal_width_m"),
+                        hg.metres("flower_petal_relief_m"),
+                        0.0,
+                        "gold_thread",
+                        hg.count("flower_samples_along"),
+                        hg.count("flower_samples_across")
+                    )
+                )
+            }
+        }
+        panelTabs(label, panel, tree)
+        // [TEN084-18] Parallel actual capsule loops support an independent emerald
+        // rosette and measured tassel pair; rear created group rotates as one whole.
+        val offsets = spec.metreScalars("parallel_loop_z_offsets_m");
+        var knot = native(0.0, 0.0, 0.0)
+        for (loop in 0L until offsets.size)
+            knot += ropeLoop("tieback.$label.loop.$loop", cloth, v.metres("tie_z_m") + offsets[loop]);
+        knot /= offsets.size
+        val base = knot + native(0.0, -rg.metres("baseplate_rope_front_offset_m"), 0.0);
+        val size = v.metreScalars("rosette_diameter_depth_m");
+        rose("tieback.$label.emerald_rosette", base, size[0L], size[1L], true)
+        val tasselCfg = v.record("tassel_geometry");
+        val attachment = tasselCfg.metreScalars("attachment_offset_yz_m")
+        for ((index, sign) in listOf(-1, 1).withIndex())
+            tassel(
+                "tieback.$label.tassel.$index",
+                knot + native(sign * tasselCfg.metres("pair_half_spacing_m"), attachment[0L], attachment[1L])
+            )
+        if (panel == 1L)
+            for (obj in root.allObjects.toSet() - before)
+                art.placements.setMetricFrame(obj, rearRotation * obj.worldMatrix)
+    }
+}

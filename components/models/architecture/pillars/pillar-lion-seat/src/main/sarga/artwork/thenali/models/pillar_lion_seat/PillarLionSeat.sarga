@@ -1,0 +1,111 @@
+package artwork.thenali.models.pillar_lion_seat
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+
+// [TEN048-01] Complete original schema, saved Material port, reference resource and single output.
+class PillarLionSeat : ArtistBlenderComponent<PillarLionSeatSchema>(PillarLionSeatSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-pillar-lion-seat", "1.0.0")
+    private val stoneInput = materialInput("stone", source = ComponentOutputRef("tenali-stone-material", "1.0.0", "material"), cardinality = Cardinality.exactly(1L))
+    val in_source_0 = input(
+        "approved-source-0",
+        SourceFileAsset.contract,
+        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/092d97dc29703385-board-10-1DE3B.png")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
+    // [TEN048-02] Root has component/entity/type and original parameters; no component-version property.
+    private val root = componentRoot(from(schema.name), roleProperties(
+        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-lion-seat")),
+        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)),
+        property("aurora_component_type", NativeMetadataType.Text, constant("model")), snapshot))
+    // [TEN048-04] [TEN048-05] Native mesh name equals role; cube data keeps its native primitive name.
+    private val castingRole = role("casting", nativeName = constant("continuous_stepped_lion_ledge"), dataName = constant("continuous_stepped_lion_ledge"),
+        properties = roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-lion-seat")),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId) + constant(".continuous_stepped_lion_ledge")),
+            property("aurora_role", NativeMetadataType.Text, constant("continuous_stepped_lion_ledge")),
+            property("aurora_material_region", NativeMetadataType.Text, constant("stone")), snapshot))
+    private val seatRoles = roleFamily("seats", schema.geometrySeats, rowBindings(schema.geometrySeatsItemType) {
+        val name = indexedName(constant("corner_seat_"), rowIndex())
+        roleRow(nativeName = name, properties = roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-lion-seat")),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId) + constant(".") + name),
+            property("aurora_role", NativeMetadataType.Text, name),
+            property("aurora_material_region", NativeMetadataType.Text, constant("stone"))))
+    })
+    private val supportRoles = roleFamily("supports", schema.geometrySupportsCornerSigns, rowBindings(schema.supportDirectionType) {
+        val name = indexedName(constant("integral_curved_corner_"), rowIndex())
+        roleRow(nativeName = name, dataName = name, properties = roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-lion-seat")),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId) + constant(".") + name),
+            property("aurora_role", NativeMetadataType.Text, name),
+            property("aurora_material_region", NativeMetadataType.Text, constant("stone"))))
+    })
+    private val footRoles = roleFamily("feet", schema.geometrySupportsCornerSigns, rowBindings(schema.supportDirectionType) {
+        val name = indexedName(constant("integral_corner_foot_"), rowIndex())
+        roleRow(nativeName = name, properties = roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-lion-seat")),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId) + constant(".") + name),
+            property("aurora_role", NativeMetadataType.Text, name),
+            property("aurora_material_region", NativeMetadataType.Text, constant("stone"))))
+    })
+    private val lionSeatOutput = output("lion_seat", ArtworkModel.contract,
+        entities = listOf(NativeEntityId("tenali.pillar.lion_seat")), cardinality = Cardinality.exactly(1L))
+
+    override fun buildChoice() = artistBuild {
+        // [TEN048-03] Admit/check EVERY source row before the last region-keyed selection.
+        requireSources(measurements.settings(schema.materialRequirements))
+        val stone = input(stoneInput)
+        val materialRule = MaterialAssignmentSpec.allChildrenOneSlot(SpecList.of(
+            MaterialRequirement.MetadataEquals(MetadataKey.nativeProperty<QualifiedEntityId>("aurora_entity_id"), measurements.value(schema.stoneEntity))))
+        // [TEN048-08] Inclusive 4*(N+1) rounded-corner stations; cyclic outer/inner-top/inner-bottom loft.
+        val ring = create(forms.steppedRing(measurements.settings(schema.ledge)), castingRole)
+        appearance.assign(ring, stone, materialRule)
+        val parts = mutableListOf<ArtworkModel>()
+        // [TEN048-07] [TEN048-09] Seat cubes precede supports; each support is followed immediately by its foot.
+        for (row in measurements.rows(schema.geometrySeats)) {
+            val seat = create(solids.box(measurements.settings(schema.seatBox, row)), seatRoles.at(row))
+            appearance.assign(seat, stone, materialRule)
+            parts += seat
+        }
+        for (row in measurements.rows(schema.geometrySupportsCornerSigns)) {
+            val support = create(forms.curvedSquareSupport(measurements.settings(schema.curvedSupport, row)), supportRoles.at(row))
+            appearance.assign(support, stone, materialRule)
+            parts += support
+            val foot = create(solids.box(measurements.settings(schema.footBox, row)), footRoles.at(row))
+            appearance.assign(foot, stone, materialRule)
+            parts += foot
+        }
+        // [TEN048-10] Recalculate ALL parts first, then exact sequential applied unions and object-only unlink.
+        solids.union(ring, SpecList.fromOrdered(parts), measurements.settings(schema.castingUnion))
+        topology.cleanup(ring, measurements.settings(schema.afterUnion))
+        // [TEN048-06] Always append both live modifiers, including a source-admitted zero-width bevel.
+        details.bevel(ring, measurements.settings(schema.castingEdge))
+        details.weightedNormals(ring, measurements.settings(schema.flatNormals))
+        output(lionSeatOutput, assemblies.group(root, ring))
+    }
+    // [TEN048-99] Native first owner-tagged stored JSON observation, with exact configuration-file mapping.
+    override fun captureChoice() = artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
+            MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)), snapshot, OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

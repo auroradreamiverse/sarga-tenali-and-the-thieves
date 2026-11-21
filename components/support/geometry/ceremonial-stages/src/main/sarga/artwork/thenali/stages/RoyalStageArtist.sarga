@@ -1,0 +1,420 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+
+import artwork.thenali.geometry.RoyalStageSchemaFragments
+// Source artistic branches and equations;Common owns generic measured geometry,cloth fitting and native lifecycle.
+enum class RoyalStageKind {
+    KING, QUEEN, PRIEST
+}
+// Ordinary geometry source helper. Every dimension/motif/profile/pose belongs to
+// the invoking component's exact typed measurements, not this helper.
+class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragments,val v:BoundSourceView,
+    val kind:RoyalStageKind,val root:ArtworkCollection,val materials:Map<String,MaterialInput>,val componentId:String) {
+    val r = v.record("resolution");
+    val p = v.record("platform_profiles");
+    val o = v.record("ornament_geometry");
+    val j = v.record("jewellery_geometry");
+    val t = v.record("textile_geometry");
+    val roof = v.record("roof_geometry");
+    val detail = v.record("detail_geometry")
+    val platform = v.metreScalars("platform_width_depth_m");
+    val w = platform[0L];
+    val d = platform[1L];
+    val h = v.metres("top_z_m");
+    val c = v.metres("canopy_centre_y_m")
+    val canopy = v.metreScalars("canopy_width_depth_m");
+    val cw = canopy[0L];
+    val cd = canopy[1L];
+    val e = v.metres("eave_z_m");
+    val supportTop = h + v.metres("column_clear_height_m")
+    val counts = v.record("full_face_counts");
+    val glyph = v.record("platform_inlay_glyph")
+    val g=art.forms.metric(MetricFormDefaults(root,componentId,"1.0.0",v.text("entity_namespace"),materials,
+        uv=NativeDominantPlaneMetres,normals=RecalculateExterior,edgeFinish=MeasuredLiveBevelThenWeightedNormals));
+    lateinit var body: ArtworkObject;
+    lateinit var foundation: ArtworkObject
+    val bodyWidth = w - 2.0 * p.metres("body_side_inset_m");
+    val bodyRear = d / 2.0 - p.metres("body_rear_inset_m");
+    val bodyFront = -d / 2.0 + p.metres("body_front_recess_m")
+    val fronts = v.metreScalars("stair_tread_fronts_y_m");
+    val tops = v.metreScalars("stair_tread_tops_z_m");
+    val stairWidths = p.metreScalars("stair_widths_m")
+    val columns = v.metrePairs("column_centres_xy_m")
+    fun zero() = MetreVector3.binary32(0.0, 0.0, 0.0)
+    fun native(x: Double, y: Double, z: Double) = MetreVector3.binary32(x, y, z)
+    fun points(vararg values: MetreVector3) = LargeSequence.inline(values.map {
+        CurvePoint(it)
+    })
+    fun pair(record: BoundSourceView, path: String): Pair<Double, Double> {
+        val a = record.metreScalars(path);
+        require(a.size == 2L);
+        return a[0L] to a[1L]
+    }
+    fun pixels(record: BoundSourceView, path: String = "mask_width_height_px"): Pair<Long, Long> {
+        val a = record.counts(path);
+        require(a.size == 2L);
+        return a[0L] to a[1L]
+    }
+    fun runs(record: BoundSourceView, path: String = "mask_row_runs"): List<MaskRun> {
+        val a = record.countRows(path);
+        return (0L until a.size).map {
+            MaskRun(a[it][0L], a[it][1L], a[it][2L])
+        }
+    }
+    suspend fun boolean(target:ArtworkObject,cutter:ArtworkObject,name:String,operation:BooleanOperation) {
+    art.details.boolean(target,BooleanSpec.ObjectOperand(cutter,operation,BooleanSolver.EXACT,label=name,removeOperand=true))
+}
+
+    // [TEN039-03] Exact named Material output and immutable independent parameter digest.
+    // [TEN060-03] Exact named Material output and immutable independent parameter digest.
+    // [TEN059-03] Exact named Material output and immutable independent parameter digest.
+    suspend fun prepare() {
+        require(
+            counts.count("front_green") == counts.count("rear_green") && counts.count("rear_green") == j.count("cornice_green_count")
+        )
+        require(
+            counts.count("front_red") == counts.count("rear_red") && counts.count("rear_red") == j.count("cornice_green_count") -
+            1L
+        )
+        require(
+            counts.count("side_internal_green") == j.count("side_swag_count") - 1L && counts.count("side_red") ==
+            counts.count("side_swag") && counts.count("side_swag") == j.count("side_swag_count")
+        );
+        require(counts.count("column_belt_sets") == columns.size)
+    }
+    // [TEN039-05] Actual continuous platform body, forward-tier unions, stair voids
+    // [TEN060-05] Actual continuous platform body, forward-tier unions, stair voids
+    // [TEN059-05] Actual continuous platform body, forward-tier unions, stair voids
+    // and measured guardian pedestals preserve source Boolean order.
+    suspend fun buildStone() {
+        val foundationZ = p.metres("foundation_height_m")
+        body = g.box(
+            "platform.body",
+            MetreVector3(0.0, (bodyFront + bodyRear) / 2.0, (h + foundationZ) / 2.0),
+            MetreVector3(bodyWidth, bodyRear - bodyFront, h - foundationZ),
+            "stone",
+            0.0,
+            r.count("bevel_segments")
+        )
+        for (index in 0L until min(fronts.size, min(tops.size, stairWidths.size))) {
+            val front = fronts[index];
+            val top = tops[index];
+            val width = stairWidths[index]
+            if (front >= bodyFront || top <= foundationZ + detail.metres("boolean_overlap_m"))
+                continue
+            val depth = min(v.metres("tread_m"), bodyFront - front) + detail.metres("boolean_overlap_m")
+            val step = g.box(
+                "construction.forward_step_" + index.toString().padStart(2, '0'),
+                MetreVector3(0.0, front + depth / 2.0, (top + foundationZ) / 2.0),
+                MetreVector3(width, depth, top - foundationZ),
+                "stone",
+                0.0,
+                r.count("bevel_segments")
+            )
+            boolean(body, step, "Union recessed-wing stair tier", BooleanOperation.UNION)
+        }
+        for (index in 0L until v.count("steps") - 1L) {
+            val width = stairWidths[index];
+            val front = fronts[index];
+            val back = front + v.metres("tread_m");
+            val top = tops[index]
+            val cutter = g.box(
+                "construction.stair_void_" + index.toString().padStart(2, '0'),
+                MetreVector3(0.0, (front + back) / 2.0, (top + h + 1.0) / 2.0),
+                MetreVector3(width, v.metres("tread_m") + detail.metres("boolean_overlap_m"), h + 1.0 - top),
+                "stone",
+                0.0,
+                r.count("bevel_segments")
+            )
+            boolean(
+                body,
+                cutter,
+                "Measured stair void " + index.toString().padStart(2, '0'),
+                BooleanOperation.DIFFERENCE
+            )
+        }
+        val guardians = v.metreVectors64("guardian_lion_local_centres_xyz_m")
+        for (index in 0L until guardians.size) {
+            val centre = guardians[index];
+            val support = v.record("guardian_supports");
+            val size = support.metreScalars("width_depth_m")
+            val pedestal = g.box(
+                "construction.guardian_pedestal_" + index.toString().padStart(2, '0'),
+                MetreVector3(centre.x, centre.y, (h + foundationZ) / 2.0),
+                MetreVector3(size[0L], size[1L], h - foundationZ),
+                "stone",
+                0.0,
+                r.count("bevel_segments")
+            );
+            boolean(
+                body,
+                pedestal,
+                "Union measured guardian pedestal " + index.toString().padStart(2, '0'),
+                BooleanOperation.UNION
+            )
+            g.maskRelief(
+                "platform.guardian_pedestal_" + index.toString().padStart(2, '0') + ".flower",
+                native(
+                    centre.x,
+                    centre.y - size[1L] / 2.0 - detail.metres("relief_face_offset_m"),
+                    h - v.metres("rise_m")
+                ),
+                pixels(glyph),
+                runs(glyph),
+                pair(glyph, "pedestal_width_height_m"),
+                glyph.metres("thickness_m"),
+                "gilt"
+            )
+        }
+        g.bevel(body, v.metres("plinth_bevel_m"), r.count("bevel_segments"))
+        foundation = g.box(
+            "platform.foundation",
+            MetreVector3(0.0, 0.0, p.metres("foundation_height_m") / 2.0),
+            MetreVector3(w, d, p.metres("foundation_height_m")),
+            "stone",
+            p.metres("base_bevel_m"),
+            r.count("bevel_segments")
+        )
+        // [TEN039-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
+        // [TEN060-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
+        // [TEN059-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
+        for ((borderIndex, z) in listOf(p.metres("foundation_height_m"), h).withIndex()) {
+            val zz = z + detail.metres("inlay_raise_m");
+            val line: List<MetreVector3>
+            if (z == h) {
+                val inset = p.metres("top_inlay_inset_m");
+                val left = -bodyWidth / 2.0 + inset;
+                val right = bodyWidth / 2.0 - inset;
+                val front = bodyFront + inset;
+                val rear = bodyRear - inset
+                var notch = 0.0;
+                for (index in 0L until min(fronts.size - 1L, stairWidths.size - 1L))
+                    if (front >= fronts[index] && front <= fronts[index] + v.metres("tread_m"))
+                        notch = max(notch, stairWidths[index] / 2.0);
+                notch += p.metres("top_border_stair_gap_m")
+                line = listOf(
+                    native(-notch, front, zz),
+                    native(left, front, zz),
+                    native(left, rear, zz),
+                    native(right, rear, zz),
+                    native(right, front, zz),
+                    native(notch, front, zz)
+                )
+            } else {
+                val inset = p.metres("foundation_border_inset_m");
+                line = listOf(
+                    native(-w / 2.0 + inset, -d / 2.0 + inset, zz),
+                    native(-w / 2.0 + inset, d / 2.0 - inset, zz),
+                    native(w / 2.0 - inset, d / 2.0 - inset, zz),
+                    native(w / 2.0 - inset, -d / 2.0 + inset, zz)
+                )
+            }
+            g.tube(
+                "platform.inlay_border_" + (if (borderIndex == 0) "foundation" else "landing"),
+                LargeSequence.inline(line.map {
+                    CurvePoint(it)
+                }),
+                p.metres("inlay_band_width_m") / 2.0,
+                "gilt",
+                false,
+                r.count("curve_resolution")
+            )
+        }
+        val stations = p.lengthRows("riser_motif_stations_x_m");
+        val glyphs = p.records("riser_glyph_variants");
+        val motifZ = p.metreScalars("riser_motif_centres_z_m")
+        for (index in 0L until min(fronts.size, min(tops.size, stairWidths.size))) {
+            val front = fronts[index];
+            val top = tops[index];
+            val width = stairWidths[index];
+            val suffix = index.toString().padStart(2, '0')
+            g.tube(
+                "stair_$suffix.nosing",
+                points(
+                    native(-width / 2.0, front - detail.metres("nosing_front_offset_m"), top),
+                    native(width / 2.0, front - detail.metres("nosing_front_offset_m"), top)
+                ),
+                v.metres("gold_nosing_width_m") / 2.0,
+                "gilt",
+                false,
+                r.count("curve_resolution")
+            )
+            if (stations[index].size == 0L)
+                continue;
+            val riserGlyph = glyphs[index];
+            val wh = pair(riserGlyph, "physical_width_height_m")
+            for (station in 0L until stations[index].size) {
+                val x = stations[index][station].inUnit(LengthUnit.METRE);
+                val relative = station - stations[index].size / 2L;
+                val role = if (relative == 0L) "center" else (if (relative<0L) "left_" else "right_") + abs(relative)
+                    .toString().padStart(2, '0')
+                require(abs(x) + wh.first / 2.0<width / 2.0) {
+                    "Literal inlay exceeds actual riser"
+                };
+                g.maskRelief(
+                    "stair_$suffix.flower_$role",
+                    native(x, front - detail.metres("relief_face_offset_m"), motifZ[index]),
+                    pixels(riserGlyph),
+                    runs(riserGlyph),
+                    wh,
+                    riserGlyph.metres("thickness_m"),
+                    "gilt"
+                )
+            }
+        }
+        if (kind == RoyalStageKind.KING) {
+            for (sign in listOf(-1, 1)) {
+                val x = sign * (w / 2.0 - detail.metres("wing_flower_side_inset_m"));
+                g.maskReliefOnFrontSurface(
+                    "platform.wing_flower_$sign",
+                    native(
+                        x,
+                        bodyFront - detail.metres("relief_face_offset_m"),
+                        h * detail.scalar("wing_flower_z_fraction")
+                    ),
+                    pixels(glyph),
+                    runs(glyph),
+                    pair(glyph, "wing_width_height_m"),
+                    glyph.metres("thickness_m"),
+                    "gilt",
+                    body,
+                    v.record("surface_inlay_projection")
+                )
+            }
+        } else {
+            val fields = v.records("front_wing_face_inlays");
+            for (index in 0L until fields.size) {
+                val cfg = fields[index]
+                g.maskReliefOnOrientedSurface(
+                    "platform." + cfg.text("role"),
+                    cfg.metreVector("centre_xyz_m"),
+                    pixels(glyph),
+                    runs(glyph),
+                    pair(cfg, "width_height_m"),
+                    glyph.metres("thickness_m"),
+                    "gilt",
+                    body,
+                    v.record("surface_inlay_projection"),
+                    cfg.angleDegrees("yaw_deg")
+                )
+            }
+        }
+        val bottom = p.metres("foundation_bottom_border_z_m");
+        g.tube(
+            "platform.inlay_border_bottom",
+            points(
+                native(-w / 2.0, -d / 2.0, bottom),
+                native(w / 2.0, -d / 2.0, bottom),
+                native(w / 2.0, d / 2.0, bottom),
+                native(-w / 2.0, d / 2.0, bottom)
+            ),
+            p.metres("inlay_band_width_m") / 2.0,
+            "gilt",
+            true,
+            r.count("curve_resolution")
+        )
+        val landing = v.metrePairs("landing_inlay_centres_xy_m")
+        for (index in 0L until landing.size) {
+            val centre = landing[index];
+            val obj = g.maskRelief(
+                "platform.landing_flower_" + index.toString().padStart(2, '0'),
+                zero(),
+                pixels(glyph),
+                runs(glyph),
+                pair(v, "landing_inlay_width_height_m"),
+                glyph.metres("thickness_m"),
+                "gilt"
+            )
+            g.bakeFrame(
+                listOf(obj),
+                native(centre.x, centre.y, h + detail.metres("inlay_raise_m")),
+                native(1.0, 0.0, 0.0),
+                native(0.0, 0.0, 1.0),
+                native(0.0, 1.0, 0.0)
+            )
+        }
+        val offsets = v.metreScalars("wing_inlay_vertical_offsets_m")
+        for (sign in listOf(-1, 1))
+            for (index in 0L until offsets.size) {
+            val offset = offsets[index];
+            if (abs(offset)<1e-8)
+                continue;
+            val x = sign * (w / 2.0 - detail.metres("wing_flower_side_inset_m"))
+            g.maskReliefOnFrontSurface(
+                "platform.wing_flower_${sign}_repeat_" + index.toString().padStart(2, '0'),
+                native(
+                    x,
+                    bodyFront - detail.metres("relief_face_offset_m"),
+                    h * detail.scalar("wing_flower_z_fraction") + offset
+                ),
+                pixels(glyph),
+                runs(glyph),
+                pair(glyph, "riser_width_height_m"),
+                glyph.metres("thickness_m"),
+                "gilt",
+                body,
+                v.record("surface_inlay_projection")
+            )
+            }
+        if (kind != RoyalStageKind.KING) {
+            val paths = v.lengthCubes("landing_inlay_paths_xyz_m")
+            for (number in 0L until paths.size)
+                g.tube(
+                    "platform.landing_grid_" + number.toString().padStart(2, '0'),
+                    paths[number].mapOwned {
+                    CurvePoint(
+                        native(
+                            it[0L].inUnit(LengthUnit.METRE),
+                            it[1L].inUnit(LengthUnit.METRE),
+                            it[2L].inUnit(LengthUnit.METRE)
+                        )
+                    )
+                    },
+                    v.metres("landing_inlay_path_radius_m"),
+                    "gilt",
+                    false,
+                    r.count("curve_resolution")
+                )
+            art.progress(kind.name + "_BASE_AND_INLAY_BUILT")
+            val fields = v.records("other_stone_face_inlays")
+            for (index in 0L until fields.size) {
+                val cfg = fields[index];
+                val target = if (cfg.text("surface") == "body") body else foundation
+                g.maskReliefOnOrientedSurface(
+                    "platform." + cfg.text("role"),
+                    cfg.metreVector("centre_xyz_m"),
+                    pixels(glyph),
+                    runs(glyph),
+                    pair(cfg, "width_height_m"),
+                    glyph.metres("thickness_m"),
+                    "gilt",
+                    target,
+                    v.record("surface_inlay_projection"),
+                    cfg.angleDegrees("yaw_deg")
+                )
+            }
+        }
+    }
+}

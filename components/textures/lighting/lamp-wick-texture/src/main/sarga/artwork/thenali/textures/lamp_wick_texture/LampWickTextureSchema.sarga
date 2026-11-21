@@ -1,0 +1,208 @@
+package artwork.thenali.textures.lamp_wick_texture
+
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourceNumericKind
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourcePrefixRun
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourceProperty
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourceShape
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+
+// [TEN041-01] Complete owned typed declarations; frozen descriptor enforces every original required/branch/range/tuple/cardinality constraint.
+class LampWickTextureSchema : ConfigurationSchema() {
+    val sources_record = RecordType("sources")
+    val sources__key = sources_record.field("key", StringType(), required = false)
+    val sources__path = sources_record.field("path", StringType(), required = false)
+    val sources__sha256 = sources_record.field("sha256", StringType(), required = false)
+    val sources = field(
+        "values.sources",
+        ListType(sources_record, minimum = 1L, maximum = 1L),
+        required = false
+    )
+    val visual_authority = field("values.visual_authority", StringType(), required = false)
+    val channels = field(
+        "values.channels",
+        ListType(StringType(), minimum = 6L, maximum = 6L),
+        required = false
+    )
+    val coordinate_contract = field("values.coordinate_contract", StringType(), required = false)
+    val variants_record = RecordType("variants")
+    val variants__name = variants_record.field("name", StringType(), required = false)
+    val variants__entity_id = variants_record.field("entity_id", StringType(), required = false)
+    val variants__source_key = variants_record.field("source_key", StringType(), required = false)
+    val variants__source_roi_px = variants_record.field(
+        "source_roi_px",
+        ListType(IntegerType(), minimum = 4L, maximum = 4L),
+        required = false
+    )
+    val variants__source_region_physical_m = variants_record.field(
+        "source_region_physical_m",
+        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
+        required = false
+    )
+    val variants__source_highpass_sigma_px = variants_record.field(
+        "source_highpass_sigma_px",
+        ScalarType.binary64(PrecisionConversion.AllowRounding),
+        required = false
+    )
+    val variants__kind = variants_record.field("kind", StringType(), required = false)
+    val variants__detail_scale_m = variants_record.field("detail_scale_m", LengthType(LengthUnit.METRE), presence =
+        FieldPresence.OPTIONAL)
+    val variants__height_m = variants_record.field("height_m", LengthType(LengthUnit.METRE), presence = FieldPresence
+        .OPTIONAL)
+    val variants__height_sign = variants_record.field("height_sign", IntegerType(), presence = FieldPresence
+        .OPTIONAL)
+    val variants__longitudinal_scale_m = variants_record.field(
+        "longitudinal_scale_m",
+        LengthType(LengthUnit.METRE),
+        required = false
+    )
+    val variants__scratch_warp_pitch_fraction = variants_record.field(
+        "scratch_warp_pitch_fraction",
+        ScalarType.binary64(PrecisionConversion.AllowRounding),
+        required = false
+    )
+    val variants__scratch_profile_power = variants_record.field(
+        "scratch_profile_power",
+        ScalarType.binary64(PrecisionConversion.AllowRounding),
+        required = false
+    )
+    val variants__seed = variants_record.field("seed", ScalarType.binary64(PrecisionConversion.AllowRounding), presence = FieldPresence
+        .OPTIONAL)
+    val variants = field(
+        "values.variants",
+        ListType(variants_record, minimum = 2L, maximum = 2L),
+        required = false
+    )
+    val signedBounds = signedPixelBoundsBinding(fromRow(variants__source_roi_px))
+    val sourceRoi = SignedRasterRoiSpec.bind(bounds = signedBounds, axes = YX, step = UnitPositive, method = PythonSliceIndicesV1)
+    fun periodic(source: RasterField<Scalar>) = PeriodicReliefSpec(source = source, method = PeriodicPoissonEdgeDifferenceV1)
+    fun blur(sigma: Scalar) = RasterHighpassSpec(sigma = PixelScalar(sigma), boundary = Periodic, method = LeftAssociatedNumpyGaussianV1)
+    val finishRange = NormalizationSpec(method = LinearPercentileSpanV1,
+        range = PercentileRangeSpec(scalar(2.0), scalar(98.0), NumpyLinearV1), clamp = literal(true), zeroSpan = IEEEPropagation)
+    val socketSet = SpecList.of(
+        TypedSocketKey(SocketName("fibre_mask"), ScalarType.binary64(), Output),
+        TypedSocketKey(SocketName("char_mask"), ScalarType.binary64(), Output),
+        TypedSocketKey(SocketName("detail_mask"), ScalarType.binary64(), Output),
+        TypedSocketKey(SocketName("height_m"), LengthType(LengthUnit.METRE), Output),
+        TypedSocketKey(SocketName("roughness_modulation"), ScalarType.binary64(), Output),
+        TypedSocketKey(SocketName("reference_colour"), ColorType(), Output))
+    val channelOrder = ChannelOrderSpec.BoundNames.bind(names = from(channels), declared = SpecList.of(
+        ChannelNameBinding("fibre_mask", ChannelId("fibre_mask")),
+        ChannelNameBinding("char_mask", ChannelId("char_mask")),
+        ChannelNameBinding("detail_mask", ChannelId("detail_mask")),
+        ChannelNameBinding("height_m", ChannelId("height_m")),
+        ChannelNameBinding("roughness_modulation", ChannelId("roughness_modulation")),
+        ChannelNameBinding("reference_colour", ChannelId("reference_colour"))), coverage = ExactOnce)
+
+    private val sourceShape0 = SourceShape.Text()
+    private val sourceShape1 = SourceShape.Reject
+    private val sourceShape2 = SourceShape.ObjectShape(
+        properties = listOf(
+            SourceProperty("key", sourceShape0),
+            SourceProperty("path", sourceShape0),
+            SourceProperty("sha256", sourceShape0)
+        ),
+        required = setOf("key", "path", "sha256"),
+        additionalProperties = sourceShape1
+    )
+    private val sourceShape3 = SourceShape.ArrayShape(
+        prefixItems = listOf(SourcePrefixRun(sourceShape2, 1L)),
+        items = sourceShape1,
+        minimumCount = 1L,
+        maximumCount = 1L
+    )
+    private val sourceShape4 = SourceShape.ArrayShape(
+        prefixItems = listOf(SourcePrefixRun(sourceShape0, 6L)),
+        items = sourceShape1,
+        minimumCount = 6L,
+        maximumCount = 6L
+    )
+    private val sourceShape5 = SourceShape.Numeric(kind = SourceNumericKind.INTEGER)
+    private val sourceShape6 = SourceShape.ArrayShape(
+        prefixItems = listOf(SourcePrefixRun(sourceShape5, 4L)),
+        items = sourceShape1,
+        minimumCount = 4L,
+        maximumCount = 4L
+    )
+    private val sourceShape7 = SourceShape.Numeric(kind = SourceNumericKind.NUMBER)
+    private val sourceShape8 = SourceShape.ArrayShape(
+        prefixItems = listOf(SourcePrefixRun(sourceShape7, 2L)),
+        items = sourceShape1,
+        minimumCount = 2L,
+        maximumCount = 2L
+    )
+    private val sourceShape9 = SourceShape.ObjectShape(
+        properties = listOf(
+            SourceProperty("name", sourceShape0),
+            SourceProperty("entity_id", sourceShape0),
+            SourceProperty("source_key", sourceShape0),
+            SourceProperty("source_roi_px", sourceShape6),
+            SourceProperty("source_region_physical_m", sourceShape8),
+            SourceProperty("source_highpass_sigma_px", sourceShape7),
+            SourceProperty("kind", sourceShape0),
+            SourceProperty("detail_scale_m", sourceShape7),
+            SourceProperty("height_m", sourceShape7),
+            SourceProperty("height_sign", sourceShape5),
+            SourceProperty("longitudinal_scale_m", sourceShape7),
+            SourceProperty("scratch_warp_pitch_fraction", sourceShape7),
+            SourceProperty("scratch_profile_power", sourceShape7),
+            SourceProperty("seed", sourceShape7)
+        ),
+        required = setOf(
+            "name",
+            "entity_id",
+            "source_key",
+            "source_roi_px",
+            "source_region_physical_m",
+            "source_highpass_sigma_px",
+            "kind",
+            "detail_scale_m",
+            "height_m",
+            "height_sign",
+            "longitudinal_scale_m",
+            "scratch_warp_pitch_fraction",
+            "scratch_profile_power",
+            "seed"
+        ),
+        additionalProperties = sourceShape1
+    )
+    private val sourceShape10 = SourceShape.ArrayShape(
+        prefixItems = listOf(SourcePrefixRun(sourceShape9, 2L)),
+        items = sourceShape1,
+        minimumCount = 2L,
+        maximumCount = 2L
+    )
+    private val sourceShape11 = SourceShape.ObjectShape(
+        properties = listOf(
+            SourceProperty("sources", sourceShape3),
+            SourceProperty("visual_authority", sourceShape0),
+            SourceProperty("channels", sourceShape4),
+            SourceProperty("coordinate_contract", sourceShape0),
+            SourceProperty("variants", sourceShape10)
+        ),
+        required = setOf("sources", "visual_authority", "channels", "coordinate_contract", "variants"),
+        additionalProperties = sourceShape1
+    )
+    init {
+        fixed("schema_version", IntegerType(), 1L)
+        field("measurement_id", StringType())
+        fixed("component.id", StringType(), "tenali-court-lamp-wick-texture")
+        fixed("component.version", StringType(), "1.0.0")
+        constrainSource(FieldPath.parse("values"), sourceShape11)
+        rejectUndeclaredAttributes()
+    }
+}

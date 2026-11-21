@@ -1,0 +1,100 @@
+package artwork.thenali.models.entry_wall_trim
+
+
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import kotlin.math.*
+
+
+
+import artwork.thenali.architecture.*
+
+// Tentative artist composition;original ports,resources and complete source schema retained.
+class EntryWallTrim : ArtistBlenderComponent<EntryWallTrimSchema>(EntryWallTrimSchema::class) {
+    override val identity = ComponentIdentity("tenali-court-entry-wall-trim", "1.0.0")
+    val in_accent_blue = input(
+        "accent_blue",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_blue"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_gilt_material = input(
+        "gilt_material",
+        BlenderMaterialAsset.contract,
+        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val out_front_trim = output(
+        "front_trim",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.entries.model.front_trim")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val variant_front_trim = outputVariant(out_front_trim, "front")
+    val out_rear_trim = output(
+        "rear_trim",
+        BlenderCollectionAsset.contract,
+        entities = listOf(NativeEntityId("tenali.entries.model.rear_trim")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val variant_rear_trim = outputVariant(out_rear_trim, "rear")
+    val collectionOutputs = mapOf("front_trim" to out_front_trim, "rear_trim" to out_rear_trim)
+    val in_source_0 = input(
+        "approved-source-0",
+        SourceFileAsset.contract,
+        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/c310db880a57f85f-entry_13_end_wall_trim.png")),
+        cardinality = Cardinality.exactly(1L)
+    )
+    val in_source_1 = input(
+        "approved-source-1",
+        SourceFileAsset.contract,
+        defaultBinding = ExistingResource(
+            ResourceRef("component-inputs/tenali-court-wall-floral-border-texture/wall_12_decorative_trim.png")
+        ),
+        cardinality = Cardinality.exactly(1L)
+    )
+
+
+    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
+    override fun buildChoice()=artistBuild {
+        val source=measurements.boundView(schema.artistBindings)
+        files.backupVersions(0L)
+        for(variant in source.recordNames("variants")) {
+            // [TEN014-02] Whole TOPLEVELoverride selection,never a recursive merge.
+            val v=source.shallowOverlay(source.scope("variants/"+variant))
+            val output=variant+"_trim";val eid="tenali.entries.model."+output
+            val materials=v.records("saved_bindings").associate { b -> b.text("input_id") to
+                assets.materialByEntity(EntityMaterialLoadSpec(inputId=b.text("input_id"),producerComponent=b.text("component_id"),
+                    producerVersion=b.text("version"),output=b.text("output_name"),entity=b.text("entity_id"),
+                    entityProperty=NativePropertyKey("aurora_entity_id"),method=AppendAllThenFirstEntityV1)) }
+            assets.requireMaterialParameters(materials.getValue(v.text("mount_finish_material_input")),SpecList.of(
+                MaterialParameterMatch(FieldPath.parse("frieze_finish_attribute"),v.binding<String>("mount_finish_attribute")),
+                MaterialParameterMatch(FieldPath.parse("trim_mount_finish/selector_mode"),v.binding<Scalar>("mount_finish_mode")),
+                MaterialParameterMatch(FieldPath.parse("trim_shaft_region/attribute"),v.binding<String>("shaft_trellis_region/attribute")),
+                MaterialParameterMatch(FieldPath.parse("trim_shaft_region/selector_value"),v.binding<Scalar>("shaft_trellis_region/selector_value"))))
+            val root=assemblies.collection(role(eid,nativeName=constant(output),properties=roleProperties(
+                property("aurora_entity_id",NativeMetadataType.Text,constant(eid)),property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-entry-wall-trim")),
+                property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0")),parameters,property("variant",NativeMetadataType.Text,constant(variant)))))
+            TrimSculptureArtist(this,v,root,eid,"tenali-court-entry-wall-trim",materials).compose(includePendants=true)
+            output(collectionOutputs.getValue(output),assemblies.finishCollection(root))
+        }
+    }
+    override fun captureChoice()=artistCapture {
+        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
+            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
+    }
+}

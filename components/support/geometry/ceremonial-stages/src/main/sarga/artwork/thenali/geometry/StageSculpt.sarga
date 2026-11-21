@@ -1,0 +1,534 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import aurora.dreamiverse.sarga.creative.blender.curves.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+// [STAGE-30] Explicit source monotone cubic: negated Y station ordering, endpoint
+// secants, weighted harmonic internal tangents, Hermite basis and signed-power section.
+// [TEN043-19] Minister cushion uses the source measured monotone-cubic loft.
+// [TEN075-13] Royal cushion uses the source measured monotone-cubic loft.
+suspend fun StageGeometry.sectionLoft(
+    role: String,
+    centre: NativeVec3,
+    sections: LargeSequence<LargeSequence<Length>>,
+    sectionPower: Double,
+    material: String,
+    segments: Long,
+    samplesPerInterval: Long
+): NativeObject {
+    require(samplesPerInterval >= 1L && sections.size >= 2L);
+    val n = sections.size
+    val times = context.buffers.mutableDoubles(n, 0.0);
+    for (i in 0L until n)
+        times[i] = -sections[i][0L].inUnit(LengthUnit.METRE)
+    for (i in 0L until n - 1L)
+        require(times[i + 1L]>times[i])
+    val spans = context.buffers.mutableDoubles(n - 1L, 0.0);
+    for (i in 0L until n - 1L)
+        spans[i] = times[i + 1L] - times[i]
+    // [STAGE-67] Compute exact source monotone-cubic secants and harmonic internal tangents.
+    val channels = (1L..3L).map {
+        column ->
+        val values = context.buffers.mutableDoubles(n, 0.0);
+        for (i in 0L until n)
+            values[i] = sections[i][column].inUnit(LengthUnit.METRE)
+        val slopes = context.buffers.mutableDoubles(n - 1L, 0.0);
+        for (i in 0L until n - 1L)
+            slopes[i] = (values[i + 1L] - values[i]) / spans[i]
+        val tangents = context.buffers.mutableDoubles(n, 0.0);
+        tangents[0L] = slopes[0L]
+        for (i in 1L until n - 1L) {
+            val left = slopes[i - 1L];
+            val right = slopes[i]
+            tangents[i] = if (left * right <= 0.0) 0.0 else {
+                val w1 = 2.0 * spans[i] + spans[i - 1L];
+                val w2 = spans[i] + 2.0 * spans[i - 1L];
+                (w1 + w2) / (w1 / left + w2 / right)
+            }
+        }
+        tangents[n - 1L] = slopes[n - 2L];
+        values to tangents
+    }
+    val sampled = context.buffers.doubleRowBuilder(4L)
+    // [STAGE-68] Sample the original Hermite basis with fixed reduction and station order.
+    for (i in 0L until n - 1L) {
+        val dt = times[i + 1L] - times[i]
+        for (k in 0L until samplesPerInterval) {
+            val t = k.toDouble() / samplesPerInterval;
+            val row = doubleArrayOf(-(times[i] + dt * t), 0.0, 0.0, 0.0)
+            for (column in 0..2) {
+                val(values, tangents) = channels[column];
+                row[column + 1] = (2.0 * t.pow(3) - 3.0 * t * t + 1.0) * values[i] + (t.pow(3) - 2.0 * t * t +
+                    t) * dt * tangents[i] + (-2.0 * t.pow(3) + 3.0 * t * t) * values[i + 1L] + (t.pow(3) - t *
+                    t) * dt * tangents[i + 1L]
+            }
+            require(row[1]>0.0 && row[3]>row[2]);
+            sampled.append(row)
+        }
+    }
+    sampled.append(
+        DoubleArray(4) {
+            sections[n - 1L][it.toLong()].inUnit(LengthUnit.METRE)
+        }
+    )
+    val rows = sampled.freeze();
+    val draft = StageMeshAuthor(context)
+    // [STAGE-69] Generate signed-power closed anatomical sections and source cap winding.
+    for (j in 0L until rows.size) {
+        val row = rows[j];
+        val middle = (row[2] + row[3]) / 2.0;
+        val half = (row[3] - row[2]) / 2.0
+        for (k in 0L until segments) {
+            val theta = 2.0 * PI * k / segments;
+            val cx = cos(theta);
+            val sz = sin(theta)
+            draft.vertex(
+                centre + NativeVec3.binary32(
+                    row[1] * Math.copySign(abs(cx).pow(sectionPower), cx),
+                    row[0],
+                    middle + half * Math.copySign(abs(sz).pow(sectionPower), sz)
+                )
+            )
+        }
+    }
+    for (row in 0L until rows.size - 1L)
+        for (k in 0L until segments) {
+        val a = row * segments + k;
+        val b = row * segments + (k + 1L) % segments;
+        draft.face(a, b, b + segments, a + segments)
+        }
+    draft.face((0L until segments).reversed().toLongArray());
+    draft.face((0L until segments).map {
+        (rows.size - 1L) * segments + it
+    }.toLongArray())
+    return mesh(role, draft, material, true)
+}
+
+// [STAGE-31] Build every anatomical volume, optional centre-pivoted Euler rotation,
+// then join, apply voxel union and apply measured fairing in the original order.
+// [TEN043-21] Minister united head uses the complete joined voxel/smoothing source algorithm.
+suspend fun StageGeometry.sculptVolume(
+    role: String,
+    volumes: LargeSequence<ConfigurationRecord>,
+    material: String,
+    voxelM: Double,
+    smoothFactor: Double,
+    smoothIterations: Long,
+    segments: Long,
+    rings: Long,
+    centreOffset: Vector3d = Vector3d(0.0, 0.0, 0.0),
+    nativeCentreOffset: NativeVec3? = null
+): NativeObject {
+    val parts = mutableListOf<NativeObject>()
+    for (i in 0L until volumes.size) {
+        val v = volumes[i];
+        val originalCentre = v.lengths("centre")
+        // Callers whose source constructs Vector(local) before native Vector addition
+        // select this explicit stage. The default retains Binary64 tuple offset first.
+        val centre = if (nativeCentreOffset != null) NativeVec3.binary32(
+            originalCentre[0L].inUnit(LengthUnit.METRE),
+            originalCentre[1L].inUnit(LengthUnit.METRE),
+            originalCentre[2L].inUnit(LengthUnit.METRE)
+        ) + nativeCentreOffset
+        else NativeVec3.binary32(
+            originalCentre[0L].inUnit(LengthUnit.METRE) + centreOffset.x,
+            originalCentre[1L].inUnit(LengthUnit.METRE) + centreOffset.y,
+            originalCentre[2L].inUnit(LengthUnit.METRE) + centreOffset.z
+        )
+        val obj = if (v.has("sections_y_radius_zbottom_ztop_m")) sectionLoft(
+            "$role.volume_$i",
+            centre,
+            v.lengthRows("sections_y_radius_zbottom_ztop_m"),
+            v.scalar("section_power"),
+            material,
+            segments,
+            v.count("section_samples_per_interval")
+        )
+        else ellipsoid("$role.volume_$i", centre, v.metreVector64("radii"), material, segments, rings)
+        if (v.has("rotation_xyz_deg")) {
+            val angles = v.degreeVector("rotation_xyz_deg");
+            val rotation = NativeMatrix4.eulerXYZ(angles)
+            context.blender.meshes.transform(
+                obj.mesh,
+                NativeMatrix4.translation(centre) * rotation * NativeMatrix4.translation(-centre)
+            )
+        };
+        parts.add(obj)
+    }
+    val obj = context.blender.objects.join(parts, active = parts[0], AttributePolicy.PRESERVE_OR_FAIL)
+    val remesh = context.blender.modifiers.add(
+        obj,
+        VoxelRemeshModifier("Union measured anatomical volumes", Length.metres(voxelM), smoothShade = true)
+    )
+    context.blender.modifiers.apply(obj, ModifierSelection.Only(remesh), AttributePolicy.PRESERVE_OR_FAIL)
+    val smooth = context.blender.modifiers.add(
+        obj,
+        SmoothModifier("Measured sculpt surface fairing", smoothFactor, smoothIterations)
+    )
+    context.blender.modifiers.apply(obj, ModifierSelection.Only(smooth), AttributePolicy.PRESERVE_OR_FAIL);
+    return own(obj, role, material)
+}
+
+// [STAGE-32] Validate the actual closed outward cutter and ensure subtraction never
+// expands the source bounds; retain the original cutter-count property.
+suspend fun StageGeometry.carve(
+    target: NativeObject,
+    role: String,
+    centre: NativeVec3,
+    radiiM: Vector3d,
+    material: String,
+    segments: Long,
+    rings: Long
+) {
+    val cutter = ellipsoid(role, centre, radiiM, material, segments, rings)
+    require(context.blender.topology.inspect(cutter.mesh).edges.all {
+        it.isManifold
+    });
+    require(context.blender.topology.signedVolume(cutter.mesh)>0.0)
+    context.blender.evaluate.updateViewLayer();
+    val before = (0..2).map {
+        axis -> target.boundingBox.minOf {
+            it[axis]
+        } to target.boundingBox.maxOf {
+            it[axis]
+        }
+    }
+    boolean(target, cutter, role, BooleanOperation.DIFFERENCE, BooleanSolver.EXACT);
+    context.blender.objects.remove(cutter, unlink = true)
+    context.blender.meshes.update(target.mesh);
+    context.blender.evaluate.updateViewLayer()
+    val after = (0..2).map {
+        axis -> target.boundingBox.minOf {
+            it[axis]
+        } to target.boundingBox.maxOf {
+            it[axis]
+        }
+    }
+    require(
+        after.zip(before).all {
+            (a, b) -> a.first >= b.first - 1e-5 && a.second <= b.second + 1e-5
+        }
+    ) {
+        "Subtraction expanded target bounds"
+    }
+    context.blender.properties.integer(
+        target,
+        "actual_closed_cutter_count",
+        context.blender.properties.integerOr(target, "actual_closed_cutter_count", 0L) + 1L
+    )
+}
+
+// [STAGE-33] Project each real crease onto the actual sculpture, sweep and convert
+// its closed cutter, apply Boolean difference and verify volume/manifold/bounds.
+suspend fun StageGeometry.carveSurfaceCurve(
+    target: NativeObject,
+    role: String,
+    spec: ConfigurationRecord,
+    lift: NativeVec3,
+    material: String
+) {
+    context.blender.evaluate.updateViewLayer();
+    val normal = spec.vector("outward_normal_xyz").normalized();
+    val sources = spec.metreVectors("points_xyz_m");
+    val factors = spec.scalars("radius_factors");
+    val points = context.buffers.curvePointBuilder()
+    for (i in 0L until min(sources.size, factors.size)) {
+        val point = sources[i] + lift;
+        val distance = spec.metres("projection_distance_m")
+        val hit = context.blender.queries.objectRay(target, point + normal * (distance / 2.0), -normal, Length
+            .metres(distance));
+        require(hit is SurfaceHit.Found) {
+            "Sculpture crease guide misses actual body"
+        }
+        val position = hit.point - hit.normal * (spec.metres("radius_m") * factors[i] * spec.scalar("inset_radius_fraction"));
+        points.append(CurvePoint(position, factors[i]))
+    }
+    val curve = tube(
+        "construction.$role",
+        points.freeze(),
+        spec.metres("radius_m"),
+        material,
+        false,
+        spec.count("curve_resolution"),
+        true
+    )
+    context.blender.evaluate.updateViewLayer();
+    val mesh = context.blender.evaluate.copyEvaluatedMesh(curve);
+    val curveData = curve.curve;
+    context.blender.objects.remove(curve, unlink = true);
+    if (curveData.users == 0L)
+        context.blender.curves.remove(curveData)
+    val cutter = context.blender.objects.createMesh("construction.$role", mesh);
+    own(cutter, cutter.name, material)
+    context.blender.topology.mergeByDistance(
+        mesh,
+        ElementSelection.allVertices(mesh),
+        Length.metres(spec.metres("topology_tolerance_m")),
+        AttributePolicy.PRESERVE_OR_FAIL
+    )
+    context.blender.topology.recalculateNormals(mesh, ElementSelection.allFaces(mesh), AttributePolicy.PRESERVE_OR_FAIL)
+    require(context.blender.topology.inspect(mesh).edges.all {
+        it.isManifold
+    });
+    require(context.blender.topology.signedVolume(mesh)>0.0)
+    require(context.blender.topology.inspect(target.mesh).edges.all {
+        it.isManifold
+    });
+    val beforeVolume = context.blender.topology.signedVolume(target.mesh)
+    val before = (0..2).map {
+        axis -> target.mesh.vertices.minOf {
+            it.position[axis]
+        } to target.mesh.vertices.maxOf {
+            it.position[axis]
+        }
+    }
+    boolean(
+        target,
+        cutter,
+        "Actual measured sculptural crease $role",
+        BooleanOperation.DIFFERENCE,
+        BooleanSolver.valueOf(spec.text("boolean_solver"))
+    );
+    removeConstruction(cutter)
+    context.blender.meshes.update(target.mesh);
+    context.blender.evaluate.updateViewLayer();
+    require(context.blender.topology.inspect(target.mesh).edges.all {
+        it.isManifold
+    }) {
+        "Crease opened sculpture"
+    }
+    val afterVolume = context.blender.topology.signedVolume(target.mesh);
+    require(afterVolume>0.0 && afterVolume<beforeVolume) {
+        "Crease did not remove real body volume"
+    }
+    val after = (0..2).map {
+        axis -> target.mesh.vertices.minOf {
+            it.position[axis]
+        } to target.mesh.vertices.maxOf {
+            it.position[axis]
+        }
+    }
+    require(
+        after.zip(before).all {
+            (a, b) -> a.first >= b.first - 1e-5 && a.second <= b.second + 1e-5
+        }
+    ) {
+        "Crease expanded sculpture"
+    }
+    for (name in listOf("actual_closed_cutter_count", "actual_sculptural_crease_count"))
+        context.blender.properties.integer(target, name, context.blender.properties.integerOr(target, name, 0L) +
+            1L)
+}
+
+// [STAGE-34] Preserve world-transform composition, update barrier and Z Euler yaw.
+suspend fun StageGeometry.bakePose(objects: Collection<NativeObject>, xyz: NativeVec3, yawDegrees: Double) {
+    context.blender.evaluate.updateViewLayer();
+    val matrix = NativeMatrix4.translation(xyz) * NativeMatrix4.rotationZ(Angle.degrees(yawDegrees))
+    for (obj in objects)
+        context.blender.objects.setWorldMatrix(obj, matrix * obj.worldMatrix)
+}
+
+// [STAGE-35] The caller's frame uses columns (u,-outward,v,origin), including handedness.
+suspend fun StageGeometry.bakeFrame(
+    objects: Collection<NativeObject>,
+    origin: NativeVec3,
+    u: NativeVec3,
+    normalOut: NativeVec3,
+    v: NativeVec3
+) {
+    context.blender.evaluate.updateViewLayer();
+    val matrix = NativeMatrix4.fromColumns(u, -normalOut, v, origin)
+    for (obj in objects)
+        context.blender.objects.setWorldMatrix(obj, matrix * obj.worldMatrix)
+}
+
+// [STAGE-36] Two physical lock faces, measured changing width, source tangent frames
+// and all boundary/end caps preserve the original closed swept-lock mesh.
+// [TEN043-16] Minister curls preserve complete source swept-lock section geometry.
+// [TEN075-15] Royal arm scrolls preserve complete source swept-lock section geometry.
+suspend fun StageGeometry.sweptLock(
+    role: String,
+    path: LargeSequence<NativeVec3>,
+    widthsM: LargeSequence<Double>,
+    normal: NativeVec3,
+    depthM: Double,
+    material: String,
+    across: Long
+): NativeObject {
+    val draft = StageMeshAuthor(context);
+    val n = normal.normalized();
+    val count = path.size
+    for (face in listOf(1, -1))
+        for (j in 0L until count) {
+        val a = path[max(j - 1L, 0L)];
+        val b = path[min(j + 1L, count - 1L)];
+        val t = (b - a).normalized();
+        val side = t.cross(n).normalized();
+        val out = side.cross(t).normalized()
+        for (i in 0L..across) {
+            val u = -1.0 + 2.0 * i / across;
+            draft.vertex(
+                path[j] + side * (widthsM[j] * u / 2.0) + out * (face * depthM * (1.0 - 0.85 * abs(u)))
+            )
+        }
+        }
+    val m = count * (across + 1L)
+    for (face in 0L..1L)
+        for (j in 0L until count - 1L)
+            for (i in 0L until across) {
+        val a = face * m + j * (across + 1L) + i;
+        val f = longArrayOf(a, a + 1L, a + across + 2L, a + across + 1L);
+        draft.face(if (face == 0L) f else f.reversedArray())
+            }
+    for (j in 0L until count - 1L)
+        for (i in listOf(0L, across)) {
+        val a = j * (across + 1L) + i;
+        val b = a + across + 1L;
+        draft.face(a, b, b + m, a + m)
+        }
+    for (j in listOf(0L, count - 1L))
+        for (i in 0L until across) {
+        val a = j * (across + 1L) + i;
+        draft.face(a, a + m, a + m + 1L, a + 1L)
+        }
+    return mesh(role, draft, material, true)
+}
+
+// [STAGE-37] Translate discrete sculpture rigidly by its group X anchor; never shear it.
+suspend fun StageGeometry.shiftCrownGroup(
+    objects: Collection<NativeObject>,
+    halfSpanM: Double,
+    riseM: Double,
+    edgeDropM: Double
+) {
+    context.blender.evaluate.updateViewLayer();
+    var minX = Double.POSITIVE_INFINITY;
+    var maxX = Double.NEGATIVE_INFINITY
+    for (obj in objects)
+        when (obj.kind) {
+        NativeObjectKind.MESH -> for (vertex in obj.mesh.vertices) {
+            val p = obj.worldMatrix * vertex.position;
+            minX = min(minX, p.x);
+            maxX = max(maxX, p.x)
+        }
+        NativeObjectKind.CURVE -> context.blender.evaluate.meshSnapshot(obj).use {
+            mesh -> for (vertex in mesh.vertices) {
+                val p = obj.worldMatrix * vertex.position;
+                minX = min(minX, p.x);
+                maxX = max(maxX, p.x)
+            }
+        } else -> Unit
+        }
+    require(minX.isFinite());
+    val anchor = (minX + maxX) / 2.0;
+    val delta = edgeDropM + riseM * max(0.0, 1.0 - (anchor / halfSpanM).pow(2))
+    for (obj in objects) {
+        context.blender.objects.setWorldMatrix(
+            obj,
+            NativeMatrix4.translation(NativeVec3.binary32(0.0, 0.0, delta)) * obj.worldMatrix
+        )
+        context.blender.properties.number(obj, "crown_rigid_displacement_m", delta);
+        context.blender.properties.number(obj, "crown_rigid_anchor_x_m", anchor)
+    }
+}
+
+// [STAGE-38] Preserve rigid bead groups; subdivide only long mesh edges; resample
+// POLY controls before geometry-only crown deformation in the exact local/world frame.
+suspend fun StageGeometry.bendCrown(
+    objects: Collection<NativeObject>,
+    halfSpanM: Double,
+    riseM: Double,
+    edgeDropM: Double,
+    subdivisions: Long
+) {
+    context.blender.evaluate.updateViewLayer()
+    fun bend(p: NativeVec3) = p.withZ(p.z + edgeDropM + riseM * max(0.0, 1.0 - (p.x / halfSpanM).pow(2)))
+    for (obj in objects) {
+        if (obj.dataUsers>1L)
+            context.blender.objects.copyDataForEdit(obj);
+        val matrix = obj.worldMatrix;
+        val inverse = matrix.inverted()
+        if (
+            obj.kind == NativeObjectKind.MESH && context.blender.attributes.contains(obj.mesh, "stable_bead_index")
+        ) {
+            val attribute = context.blender.attributes.integerView(obj.mesh, "stable_bead_index");
+            val groups = mutableMapOf<Long, MutableSet<Long>>()
+            for (face in obj.mesh.polygons)
+                groups.getOrPut(attribute[face.index]) {
+                mutableSetOf()
+                }.addAll(face.vertexIndices.toList())
+            for (vertices in groups.values) {
+                val points = vertices.map {
+                    matrix * obj.mesh.vertices[it].position
+                };
+                val anchor = (points.minOf {
+                    it.x
+                } + points.maxOf {
+                    it.x
+                }) / 2.0;
+                val delta = edgeDropM + riseM * max(0.0, 1.0 - (anchor / halfSpanM).pow(2))
+                for (index in vertices)
+                    context.blender.meshes.setVertex(
+                        obj.mesh,
+                        index,
+                        inverse * (
+                            matrix * obj.mesh.vertices[index].position + NativeVec3.binary32(0.0, 0.0, delta)
+                        )
+                    )
+            }
+            context.blender.properties.boolean(obj, "crown_individual_beads_rigid", true);
+            continue
+        }
+        if (obj.kind == NativeObjectKind.MESH) {
+            val selected = context.blender.topology.inspect(obj.mesh).edges.filter {
+                abs((matrix * it.a.position).x - (matrix * it.b.position).x)>halfSpanM
+            }.map {
+                it.index
+            }
+            if (selected.isNotEmpty())
+                context.blender.topology.subdivideEdges(
+                    obj.mesh,
+                    ElementSelection.edges(obj.mesh, selected),
+                    cuts = subdivisions,
+                    gridFill = true,
+                    AttributePolicy.PRESERVE_OR_FAIL
+                )
+            for (vertex in obj.mesh.vertices)
+                context.blender.meshes.setVertex(obj.mesh, vertex.index, inverse * bend(matrix * vertex.position));
+            context.blender.meshes.update(obj.mesh)
+        } else if (obj.kind == NativeObjectKind.CURVE) {
+            for (spline in obj.curve.splines) {
+                if (spline.kind != SplineKind.POLY)
+                    continue
+                val original = spline.points.map {
+                    it.position
+                };
+                val points = mutableListOf<NativeVec3>()
+                for ((a, b) in original.zipWithNext()) {
+                    val count = max(
+                        1L,
+                        ceil(abs((matrix * b).x - (matrix * a).x) / (halfSpanM / subdivisions)).toLong()
+                    );
+                    for (i in 0L until count)
+                        points.add(a.lerp(b, i.toDouble() / count))
+                }
+                points.add(original.last());
+                if (points.size>spline.points.size)
+                    context.blender.curves.appendPoints(spline, (points.size - spline.points.size).toLong())
+                for ((index, p) in points.withIndex())
+                    context.blender.curves.setPolyPoint(spline, index.toLong(), inverse * bend(matrix * p), weight =
+                        1.0)
+            }
+        }
+    }
+}

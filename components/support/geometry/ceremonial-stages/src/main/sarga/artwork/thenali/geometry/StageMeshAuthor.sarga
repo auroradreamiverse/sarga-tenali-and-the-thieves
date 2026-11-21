@@ -1,0 +1,81 @@
+package artwork.thenali.geometry
+
+import aurora.dreamiverse.sarga.creative.blender.component.model.BlenderBuildContext
+import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.OwnedMeshAuthor
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.MeshData
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.Face
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.NativeVec3
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.NativeVec2
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.creative.blender.evaluation.authoring.NativeArithmeticContext
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.creative.foundation.math.model.Vector2d
+
+// [STAGE-03] Ordinary construction helper over the existing OwnedMeshAuthor ->
+// MeshData representation. Source positions convert through the admitted arithmetic
+// context; the raw Binary64 UV sidecar survives finish until the original native
+// per-corner write. No UV layer/attribute/weld/repair is added by this wrapper.
+// Source caller chooses all native identities/shading/normals/edge calculation.
+class StageMeshAuthor(private val ctx: BlenderBuildContext) : AutoCloseable {
+    private val arithmetic: NativeArithmeticContext = ctx.nativeArithmetic.requirePolicy(NativeCoordinatePolicy
+        .METRE_BINARY32)
+    private val author: OwnedMeshAuthor = ctx.resources.own(
+        ctx.buffers.ownedMeshAuthor(space = ctx.modelSpace, capacity = ctx.capacity, cancellation = ctx.cancellation)
+    )
+    private val uvBuilder = ctx.buffers.vector2dBuilder()
+    private val presenceBuilder = ctx.buffers.booleanBuilder()
+    private var uvValues: LargeSequence<Vector2d>? = null
+    private var presenceValues: LargeSequence<Boolean>? = null
+    private var finished = false
+    var vertexCount: Long = 0L;
+    private set
+    fun vertex(position: NativeVec3, uv: Vector2d? = null): Long {
+        check(!finished);
+        val index = author.vertex(arithmetic.toCanonicalPoint(position, ctx.modelSpace));
+        check(index == vertexCount)
+        vertexCount = Math.addExact(vertexCount, 1L);
+        uvBuilder.append(uv ?: Vector2d(0.0, 0.0));
+        presenceBuilder.append(uv != null);
+        return index
+    }
+    // Observed native UV callers preserve that already rounded value explicitly.
+    fun vertex(position: NativeVec3, uv: NativeVec2): Long = vertex(position, Vector2d(uv.x, uv.y))
+    private fun appendFace(indices: LongArray) {
+        check(!finished);
+        val writer = ctx.buffers.indexWriter();
+        for (index in indices)
+            writer.append(index);
+        author.face(Face(vertexIndices = writer.finish(), materialSlot = 0L, shade = FaceShade.Flat))
+    }
+    fun face(indices: LongArray) = appendFace(indices)
+    fun face(first: Long, second: Long, third: Long, vararg remaining: Long) {
+        val indices = LongArray(Math.addExact(3, remaining.size));
+        indices[0] = first;
+        indices[1] = second;
+        indices[2] = third;
+        remaining.copyInto(indices, 3);
+        appendFace(indices)
+    }
+    fun face(indices: List<Long>) {
+        val writer = ctx.buffers.indexWriter();
+        for (index in indices)
+            writer.append(index);
+        author.face(Face(vertexIndices = writer.finish(), materialSlot = 0L, shade = FaceShade.Flat))
+    }
+    fun freeze(): MeshData {
+        check(!finished);
+        finished = true;
+        uvValues = uvBuilder.freeze();
+        presenceValues = presenceBuilder.freeze();
+        return author.finish()
+    }
+    fun vertexUvOrNull(index: Long): Vector2d? {
+        check(finished);
+        require(index >= 0L && index<vertexCount);
+        return if (presenceValues!![index]) uvValues!![index] else null
+    }
+    override fun close() {
+        author.close()
+    }
+}

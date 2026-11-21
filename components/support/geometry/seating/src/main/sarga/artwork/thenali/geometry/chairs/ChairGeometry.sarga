@@ -1,0 +1,712 @@
+package artwork.thenali.geometry.chairs
+
+import aurora.dreamiverse.sarga.creative.components.port.model.*
+import kotlin.math.*
+import artwork.thenali.geometry.*
+import artwork.thenali.geometry.pillar.numbers
+import artwork.thenali.geometry.pillar.numberRows
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.curves.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
+import aurora.dreamiverse.sarga.creative.blender.topology.model.*
+import aurora.dreamiverse.sarga.creative.blender.queries.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.model.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+fun p(x: Double = 0.0, y: Double = 0.0, z: Double = 0.0) = NativeVec3.binary32(x, y, z)
+fun fixed2(vararg values: Vector2d): LargeSequence<Vector2d> = LargeSequence.inline(values.toList())
+fun fixed3(vararg values: NativeVec3): LargeSequence<NativeVec3> = LargeSequence.inline(values.toList())
+fun fixedNumbers(vararg values: Double): LargeSequence<Double> = LargeSequence.inline(values.toList())
+fun NativeVec3.curve() = CurvePoint(this)
+fun LargeSequence<NativeVec3>.curvePoints(): LargeSequence<CurvePoint> = mapOwned {
+    CurvePoint(it)
+}
+fun ConfigurationValues.xy(path: String): Vector2d {
+    val q = lengths(path);
+    return Vector2d(q[0L].inUnit(LengthUnit.METRE), q[1L].inUnit(LengthUnit.METRE))
+}
+fun ConfigurationValues.pixel(path: String): Vector2d {
+    val q = scalars(path);
+    return Vector2d(q[0L], q[1L])
+}
+fun ConfigurationValues.numericPairs(path: String): LargeSequence<Vector2d> = numberRows(path).mapOwned {
+    row -> require(row.size == 2L);
+    Vector2d(row[0L], row[1L])
+}
+fun Double.exactCount(): Long {
+    require(
+        isFinite() && floor(this) == this && this >= -9223372036854775808.0 && this<9223372036854775808.0
+    );
+    return toLong()
+}
+
+data class ChairPixelVertex(val x: Long, val y: Long, val front: Boolean)
+class ChairGeometry(
+    val ctx: BlenderBuildContext,
+    val g: StageGeometry,
+    val values: ConfigurationRecord,
+    val r: ConfigurationRecord,
+    val binding: ConfigurationRecord,
+    val royal: Boolean
+) {
+    val fg = values.record("frame_geometry");
+    val bp = values.record("back_plane");
+    val camera = values.record("source_camera");
+    val ornament = values.record("ornament_geometry")
+    val rake = tan(values.radians("back_rake_deg"));
+    val sn = sin(camera.radians("down_angle_deg"));
+    val cs = cos(camera.radians("down_angle_deg"));
+    val width = fg.metres("width_m");
+    val depth = fg.metres("depth_m")
+    fun planeY(z: Double) = bp.metres("base_y_m") - rake * (z - bp.metres("base_z_m"))
+    fun outerX(y: Double): Double {
+        val rear = fg.metres(if (royal) "rear_frame_width_m" else "rear_width_m");
+        return rear / 2.0 + (width - rear) / 2.0 * ((y + depth / 2.0) / depth)
+    }
+    fun sideSupport(y: Double) = outerX(y) - (
+        if (abs(y)<fg.metres("side_corner_y_threshold_m"))
+            fg.metres("rail_front_recess_m") else 0.0
+        )
+    fun frontalSupport(x: Double, rear: Boolean = false): Double {
+        val half = if (rear) fg.metres("rear_frame_width_m") / 2.0 else width / 2.0;
+        return if (half - fg.metres("corner_block_width_m") <= abs(x) && abs(x) <= half) depth / 2.0 else depth /
+        2.0 - fg.metres("rail_front_recess_m")
+    }
+    fun backPoint(pixel: Vector2d, lift: Double = 0.0): NativeVec3 {
+        val z = (
+            (camera.scalar("principal_y_px") - pixel.y) / camera.scalar("pixels_per_m") + (
+                bp.metres("base_y_m") + rake * bp.metres("base_z_m") + bp.metres("depth_m") / 2.0
+            ) * sn
+        ) / (cs + rake * sn);
+        return p(
+            (camera.scalar("principal_x_px") - pixel.x) / camera.scalar("pixels_per_m"),
+            planeY(z) + bp.metres("depth_m") / 2.0 + lift,
+            z
+        )
+    }
+    fun frontPoint(pixel: Vector2d, y: Double) = p(
+        (camera.scalar("principal_x_px") - pixel.x) / camera.scalar("pixels_per_m"),
+        y,
+        (
+            (camera.scalar("principal_y_px") - pixel.y) / camera.scalar("pixels_per_m") + y * sn
+        ) / cs
+    )
+    // [TEN043-05] Exact merge/dissolve/normal/manifold/signed-volume cleanup; native actions retain source BMesh semantics.
+    // [TEN075-06] Royal source permits the same cleanup with optional welding; thresholds and positive-volume check remain unchanged.
+    suspend fun solid(obj: NativeObject, weld: Boolean = true): NativeObject {
+        if (weld) {
+            ctx.blender.topology.mergeByDistance(
+                obj.mesh,
+                ElementSelection.allVertices(obj.mesh),
+                Length.metres(1e-7),
+                AttributePolicy.PRESERVE_OR_FAIL
+            );
+            ctx.blender.topology.dissolveDegenerate(
+                obj.mesh,
+                ElementSelection.allEdges(obj.mesh),
+                Length.metres(1e-7),
+                AttributePolicy.PRESERVE_OR_FAIL
+            )
+        }
+        ctx.blender.topology.recalculateNormals(
+            obj.mesh,
+            ElementSelection.allFaces(obj.mesh),
+            AttributePolicy.PRESERVE_OR_FAIL
+        );
+        require(ctx.blender.topology.inspect(obj.mesh).edges.all {
+            it.isManifold
+        }) {
+            "Closed actual sculptural solid required: " + obj.name
+        }
+        if (ctx.blender.topology.signedVolume(obj.mesh)<0.0)
+            ctx.blender.topology.reverseFaces(
+                obj.mesh,
+                ElementSelection.allFaces(obj.mesh),
+                AttributePolicy.PRESERVE_OR_FAIL
+            )
+        require(ctx.blender.topology.signedVolume(obj.mesh)>1e-12);
+        ctx.blender.meshes.update(obj.mesh);
+        return obj
+    }
+    suspend fun region(obj: NativeObject, value: Double): NativeObject {
+        val attribute = ctx.blender.attributes.requireOrCreate(
+            obj.mesh,
+            binding.text("attribute"),
+            binding.text("type"),
+            binding.text("domain")
+        );
+        for (item in attribute.samples)
+            ctx.blender.attributes.setScalar(attribute, item.index, value);
+        return obj
+    }
+    suspend fun cut(
+        subject: NativeObject,
+        cutter: NativeObject,
+        solver: BooleanSolver = BooleanSolver.EXACT,
+        applyPrior: Boolean = true,
+        deleteOrphanMesh: Boolean = true
+    ): NativeObject {
+        ctx.blender.objects.setActive(subject);
+        if (applyPrior)
+            ctx.blender.modifiers.applyAllInOrder(subject, AttributePolicy.PRESERVE_OR_FAIL)
+        val modifier = ctx.blender.modifiers.add(
+            subject,
+            BooleanModifier("Actual closed sculptural cavity", BooleanOperation.DIFFERENCE, solver, cutter)
+        );
+        ctx.blender.modifiers.apply(subject, ModifierSelection.Only(modifier), AttributePolicy.PRESERVE_OR_FAIL)
+        val mesh = cutter.mesh;
+        ctx.blender.objects.remove(cutter, unlink = true);
+        if (deleteOrphanMesh && mesh.users == 0L)
+            ctx.blender.meshes.remove(mesh);
+        return solid(subject)
+    }
+    // [TEN043-06] Source arc-length parameterized monotone cubic: native vectors/lengths, harmonic slopes and Binary64 Hermite sampling.
+    // [TEN075-07] The royal measured-path implementation uses these exact distinct-station/tangent/end-point rules.
+    fun path(
+        points: LargeSequence<NativeVec3>,
+        steps: Long = r.count("path_samples_per_span")
+    ): LargeSequence<NativeVec3> {
+        val selectedSteps = if (!royal && steps == 0L) r.count("path_samples_per_span") else steps;
+        val n = points.size;
+        require(n >= 2L);
+        val times = ctx.buffers.mutableDoubles(n, 0.0);
+        for (i in 1L until n)
+            times[i] = times[i - 1L] + (points[i] - points[i - 1L]).length
+        val spans = ctx.buffers.mutableDoubles(n - 1L, 0.0);
+        for (i in 0L until n - 1L) {
+            spans[i] = times[i + 1L] - times[i];
+            require(spans[i]>0.0)
+        }
+        val channels = (0..2).map {
+            axis -> val data = ctx.buffers.mutableDoubles(n, 0.0);
+            for (i in 0L until n)
+                data[i] = points[i][axis];
+            val slopes = ctx.buffers.mutableDoubles(n - 1L, 0.0);
+            for (i in 0L until n - 1L)
+                slopes[i] = (data[i + 1L] - data[i]) / spans[i];
+            val tangent = ctx.buffers.mutableDoubles(n, 0.0);
+            tangent[0L] = slopes[0L];
+            for (i in 1L until n - 1L) {
+                val a = slopes[i - 1L];
+                val b = slopes[i];
+                tangent[i] = if (a * b <= 0.0) 0.0 else {
+                    val w1 = 2.0 * spans[i] + spans[i - 1L];
+                    val w2 = spans[i] + 2.0 * spans[i - 1L];
+                    (w1 + w2) / (w1 / a + w2 / b)
+                }
+            };
+            tangent[n - 1L] = slopes[n - 2L];
+            data to tangent
+        }
+        val result = ctx.buffers.vector3Builder();
+        for (i in 0L until n - 1L)
+            for (k in 0L until selectedSteps) {
+            val t = k.toDouble() / selectedSteps;
+            val q = DoubleArray(3) {
+                axis -> val(data, tangent) = channels[axis];
+                (2.0 * t.pow(3) - 3.0 * t * t + 1.0) * data[i] + (t.pow(3) - 2.0 * t * t + t) * spans[i] * tangent[i] +
+                (-2.0 * t.pow(3) + 3.0 * t * t) * data[i + 1L] + (t.pow(3) - t * t) * spans[i] * tangent[i + 1L]
+            };
+            result.append(p(q[0], q[1], q[2]))
+            };
+        result.append(points[n - 1L]);
+        return result.freeze()
+    }
+    fun widths(path: LargeSequence<NativeVec3>, widths: LargeSequence<Double>): LargeSequence<Double> {
+        val result = ctx.buffers.doubleBuilder();
+        for (i in 0L until path.size) {
+            val t = i.toDouble() / (path.size - 1L) * (widths.size - 1L);
+            val a = truncate(t).exactCount();
+            val b = min(a + 1L, widths.size - 1L);
+            result.append(widths[a] * (1.0 - (t - a)) + widths[b] * (t - a))
+        };
+        return result.freeze()
+    }
+    // [TEN043-07] Preserve independently accumulated actual across/along metric UV for every swept cloth face.
+    suspend fun sweep(
+        role: String,
+        points: LargeSequence<NativeVec3>,
+        widths: LargeSequence<Double>,
+        normal: NativeVec3,
+        depth: Double,
+        material: String = "gilt"
+    ): NativeObject {
+        val dense = path(points);
+        val obj = g.sweptLock(
+            role,
+            dense,
+            this.widths(dense, widths),
+            normal,
+            depth,
+            material,
+            r.count("leaf_width_samples")
+        )
+        if (material == "crimson_damask") {
+            val columns = r.count("leaf_width_samples") + 1L;
+            val m = dense.size * columns;
+            val vertices = obj.mesh.vertices.mapOwned {
+                it.position.copy()
+            };
+            val uv = obj.mesh.activeUv;
+            val coordinates = ctx.buffers.vector2Builder()
+            for (face in 0L until 2L) {
+                val along = ctx.buffers.mutableDoubles(dense.size * columns, 0.0);
+                for (row in 1L until dense.size)
+                    for (column in 0L until columns)
+                        along[row * columns + column] = along[(row - 1L) * columns + column] + (
+                            vertices[face * m + row * columns + column] - vertices[face * m + (row - 1L) * columns +
+                                column]
+                        ).length
+                for (row in 0L until dense.size) {
+                    var distance = 0.0;
+                    for (column in 0L until columns) {
+                        if (column>0L)
+                            distance += (
+                                vertices[face * m + row * columns + column] - vertices[face * m + row * columns +
+                                    column - 1L]
+                            ).length;
+                        coordinates.append(NativeVec2.binary32(distance, along[row * columns + column]))
+                    }
+                }
+            }
+            val coords = coordinates.freeze();
+            for (face in obj.mesh.polygons)
+                for (loop in face.corners)
+                    ctx.blender.meshes.setCornerUv(uv, loop.index, coords[loop.vertexIndex]);
+            ctx.blender.properties.boolean(obj, "actual_metric_swept_cloth_uv", true)
+        };
+        return solid(obj)
+    }
+    // [TEN043-08] Preserve both mesh and POLY/BEZIER point/handle mapping, including homogeneous POLY w=1.
+    // [TEN075-08] Rear royal copy preserves complete curve coordinates and both Bezier handles.
+    suspend fun map(
+        objects: Collection<NativeObject>,
+        transform: (NativeVec3) -> NativeVec3,
+        clean: Boolean = true
+    ) {
+        for (obj in objects) {
+            if (obj.kind == NativeObjectKind.MESH) {
+                for (vertex in obj.mesh.vertices)
+                    ctx.blender.meshes.setVertex(obj.mesh, vertex.index, transform(vertex.position.copy()));
+                if (clean)
+                    solid(obj)
+            } else {
+                for (spline in obj.curve.splines)
+                    if (spline.kind == SplineKind.BEZIER)
+                        for (point in spline.bezierPoints) {
+                    ctx.blender.curves.setCoordinate(point, transform(point.coordinate.copy()));
+                    ctx.blender.curves.setLeftHandle(point, transform(point.leftHandle.copy()));
+                    ctx.blender.curves.setRightHandle(point, transform(point.rightHandle.copy()))
+                        } else for (point in spline.points)
+                            ctx.blender.curves.setHomogeneousPoint(point, transform(point.coordinate.xyz.copy()), 1.0)
+            }
+        }
+    }
+    suspend fun reflect(objects: Collection<NativeObject>, clean: Boolean = !royal) {
+        for (original in objects.toList()) {
+            val obj = ctx.blender.objects.copy(original, copyData = true);
+            ctx.blender.collections.link(g.collection, obj);
+            g.own(
+                obj,
+                "rear." + role(original),
+                ctx.blender.properties.string(original, "aurora_material_region")
+            );
+            map(listOf(obj), {
+                p(it.x, 2.0 * planeY(it.z) - it.y, it.z)
+            }, clean)
+        }
+    }
+    fun role(obj: NativeObject): String {
+        val identity = ctx.blender.properties.string(obj, "aurora_entity_id");
+        val prefix = g.namespace + ".";
+        require(identity.startsWith(prefix));
+        return identity.substring(prefix.length)
+    }
+    // [TEN043-09] Original native-edge lengths determine loft UV; seam and non-quad cap rules are unchanged.
+    // [TEN075-09] Royal loft UV is measured independently from native mesh coordinates and path lengths.
+    suspend fun metricLoft(obj: NativeObject, segments: Long) {
+        val vertices = obj.mesh.vertices.mapOwned {
+            it.position.copy()
+        };
+        val rows = vertices.size / segments;
+        require(rows * segments == vertices.size);
+        val across = ctx.buffers.mutableDoubles(rows * (segments + 1L), 0.0);
+        val along = ctx.buffers.mutableDoubles(rows * segments, 0.0)
+        for (row in 0L until rows) {
+            for (k in 0L until segments)
+                across[row * (segments + 1L) + k + 1L] = across[row * (segments + 1L) + k] + (vertices[row * segments +
+                    (k + 1L) % segments] - vertices[row * segments + k]).length;
+            if (row>0L)
+                for (k in 0L until segments)
+                    along[row * segments + k] = along[(row - 1L) * segments + k] + (vertices[row * segments +
+                        k] - vertices[(row - 1L) * segments + k]).length
+        }
+        for (face in obj.mesh.polygons) {
+            val indices = face.vertices;
+            var minimum = Long.MAX_VALUE;
+            var maximum = Long.MIN_VALUE;
+            for (index in indices) {
+                minimum = min(minimum, index % segments);
+                maximum = max(maximum, index % segments)
+            };
+            val seam = maximum - minimum>segments / 2L;
+            for (loop in face.corners) {
+                val index = loop.vertexIndex;
+                val row = index / segments;
+                val k = index % segments;
+                val uv = if (indices.size == 4L) NativeVec2.binary32(
+                    across[row * (segments + 1L) + if (seam && k == 0L) segments else k],
+                    along[row * segments + k]
+                ) else NativeVec2.binary32(vertices[index].x, vertices[index].z);
+                ctx.blender.meshes.setCornerUv(obj.mesh.activeUv, loop.index, uv)
+            }
+        };
+        ctx.blender.properties.boolean(
+            obj,
+            if (royal)
+                "actual_metric_loft_uv_from_evaluated_path_lengths" else "actual_metric_loft_uv",
+                true
+            )
+    }
+    suspend fun backPrism(
+        role: String,
+        outline: LargeSequence<Vector2d>,
+        depth: Double,
+        lift: Double,
+        material: String,
+        bevel: Double = 0.0
+    ): NativeObject {
+        val obj = g.prism(
+            role,
+            outline,
+            depth,
+            p(),
+            p(1.0),
+            p(z = 1.0),
+            material,
+            bevel,
+            r.count("bevel_segments")
+        );
+        for (vertex in obj.mesh.vertices)
+            ctx.blender.meshes.setVertex(
+                obj.mesh,
+                vertex.index,
+                vertex.position.withY(vertex.position.y + planeY(vertex.position.z) + lift)
+            );
+        if (royal)
+            ctx.blender.meshes.update(obj.mesh);
+        return solid(obj)
+    }
+    suspend fun leaf(
+        role: String,
+        start: NativeVec3,
+        end: NativeVec3,
+        width: Double,
+        depth: Double = ornament.metres("leaf_depth_m"),
+        curl: Double = ornament.metres("leaf_curl_m")
+    ): NativeObject {
+        val axis = end - start;
+        return solid(
+            g.leaf(
+                role,
+                start,
+                axis.normalized(),
+                axis.length,
+                width,
+                if (!royal && depth == 0.0)
+                    ornament.metres("leaf_depth_m") else depth,
+                    curl,
+                    "gilt",
+                    r.count("leaf_length_samples"),
+                    r.count("leaf_width_samples")
+                )
+            )
+    }
+    suspend fun ellipsoid(role: String, centre: NativeVec3, radii: Vector3d, patina: Double? = null): NativeObject {
+        val obj = solid(
+            g.ellipsoid(
+                role,
+                centre,
+                radii,
+                "gilt",
+                r.count("small_segments"),
+                r.count("small_rings")
+            )
+        );
+        return if (patina != null) region(obj, patina) else obj
+    }
+    // [TEN043-10] Faceted rings are closed by explicit poles; the saved gilt owns the separate cup and closed bezel.
+    // [TEN075-10] Royal rings exclude the source back-pole row and use its exact teardrop taper, front pole and cup dimensions.
+    // [TEN075-22] Preserve the source's complete radial leaf-petal flower and native ellipsoid heart helper.
+    suspend fun flower(role: String, centre: NativeVec3, radius: Double, petals: Long) {
+        for (i in 0L until petals) {
+            val angle = 2.0 * PI * i / petals;
+            g.leaf(
+                role + ".petal." + i,
+                centre,
+                p(cos(angle), 0.0, sin(angle)),
+                radius,
+                ornament.metres("leaf_width_m") * radius / ornament.metres("leaf_length_m"),
+                ornament.metres("leaf_depth_m"),
+                ornament.metres("leaf_curl_m"),
+                "gilt",
+                r.count("leaf_length_samples"),
+                r.count("leaf_width_samples")
+            )
+        }
+        val heart = ornament.metres("flower_centre_radius_m");
+        g.ellipsoid(
+            role + ".heart",
+            centre,
+            Vector3d(heart, heart, heart),
+            "gilt",
+            r.count("small_segments"),
+            r.count("small_rings")
+        )
+    }
+    suspend fun jewel(
+        role: String,
+        centre: NativeVec3,
+        width: Double,
+        height: Double,
+        material: String,
+        shape: String = if (royal) "teardrop" else "oval"
+    ): NativeObject {
+        val spec = if (royal) ornament else values.record("jewel_geometry");
+        val n = spec.count(if (royal) "faceted_segments" else "segments");
+        val depth = max(
+            spec.metres(if (royal) "minimum_gem_depth_m" else "minimum_depth_m"),
+            width * spec.scalar(if (royal) "gem_depth_ratio_to_width" else "depth_ratio_to_width")
+        );
+        val rings = spec.numericPairs(if (royal) "gem_radius_y_fraction_rings" else "rings_radius_y_fraction");
+        val first = if (royal) 1L else 0L;
+        val active = rings.size - first;
+        val draft = ctx.geometry.meshDraft();
+        draft.vertex(centre + p(y = -depth))
+        val taper = if (royal) 0.38 else spec.scalar("teardrop_taper_ratio")
+        for (ring in first until rings.size)
+            for (i in 0L until n) {
+            val angle = 2.0 * PI * i / n;
+            val z = cos(angle);
+            val x = sin(angle) * (if (shape == "teardrop") 1.0 - taper * z else 1.0);
+            val q = rings[ring];
+            draft.vertex(centre + p(q.x * width / 2.0 * x, q.y * depth, q.x * height / 2.0 * z))
+            }
+        for (i in 0L until n)
+            draft.face(0L, 1L + (i + 1L) % n, 1L + i);
+        for (ring in 0L until active - 1L)
+            for (i in 0L until n) {
+            val a = 1L + ring * n + i;
+            val b = 1L + ring * n + (i + 1L) % n;
+            draft.face(a, b, b + n, a + n)
+            };
+        val pole = draft.vertexCount;
+        draft.vertex(
+            centre + p(y = (if (royal) 1.0 else spec.scalar("front_pole_y_fraction")) * depth)
+        );
+        for (i in 0L until n)
+            draft.face(1L + (active - 1L) * n + i, 1L + (active - 1L) * n + (i + 1L) % n, pole)
+        val obj = g.mesh(role + ".stone", draft, material, false);
+        if (royal)
+            ctx.blender.properties.boolean(obj, "actual_closed_faceted_gemstone", true);
+        solid(obj)
+        val bezel = spec.metres(if (royal) "bezel_tube_m" else "bezel_radius_m");
+        val cup = spec.metres("cup_depth_m");
+        if (royal)
+            g.ellipsoid(
+                role + ".support_cup",
+                centre - p(y = cup * 0.65),
+                Vector3d(width / 2.0 + bezel, cup, height / 2.0 + bezel),
+                "gilt",
+                r.count("round_segments"),
+                r.count("small_rings")
+            ) else ellipsoid(
+                role + ".support_cup",
+                centre - p(y = cup * 0.65),
+                Vector3d(width / 2.0 + bezel, cup, height / 2.0 + bezel)
+            )
+        val points = ctx.buffers.vector3Builder();
+        for (i in 0L until n) {
+            val angle = 2.0 * PI * i / n;
+            val z = cos(angle);
+            val x = sin(angle) * (if (shape == "teardrop") 1.0 - taper * z else 1.0);
+            points.append(centre + p((width / 2.0 + bezel) * x, depth * 0.20, (height / 2.0 + bezel) * z))
+        };
+        g.tube(
+            role + ".bezel",
+            points.freeze().curvePoints(),
+            bezel,
+            "gilt",
+            true,
+            r.count("curve_resolution"),
+            true
+        );
+        return obj
+    }
+    // [TEN043-11] Decode only numeric mask/height payloads; preserve bytes/digests, shared corner indexing, closed boundary walls and actual post-cleanup attribute depths.
+    // [TEN075-11] Royal back/apron/rear/side projections preserve all independent camera/support formulae and metadata.
+    suspend fun casting(role: String, spec: ConfigurationRecord): NativeObject {
+        val size = spec.counts("size_px");
+        val w = size[0L];
+        val h = size[1L];
+        val mask = inflateChair(ctx, spec.text("mask_zlib_base64"));
+        val heights = inflateChair(ctx, spec.text("height_zlib_base64"));
+        require(
+            mask.size == w * h && heights.size == w * h && mask.sha256() == spec.text("mask_sha256") && heights
+                .sha256() == spec.text("height_sha256")
+        )
+        val draft = ctx.geometry.meshDraft();
+        val indices = linkedMapOf<ChairPixelVertex, Long>();
+        val origin = spec.numbers("origin_px");
+        val surface = spec.text("surface_kind")
+        fun active(x: Long, y: Long) = x >= 0L && x<w && y >= 0L && y<h && mask.unsignedByte(y * w + x) != 0
+        fun vertex(x: Long, y: Long, front: Boolean): Long {
+            val key = ChairPixelVertex(x, y, front);
+            indices[key]?.let {
+                return it
+            };
+            var total = 0L;
+            var count = 0L;
+            for ((xx, yy) in listOf(x - 1L to y - 1L, x to y - 1L, x - 1L to y, x to y))
+                if (active(xx, yy)) {
+                total += heights.unsignedByte(yy * w + xx);
+                count++
+                };
+            val amount = if (count>0L) total.toDouble() / count / 255.0 else 0.0;
+            val relief = if (front) spec.metres("minimum_depth_m") + spec.metres("rounded_depth_m") * amount else 0.0;
+            val px = origin[0L] + x;
+            val py = origin[1L] + y;
+            val screen = (camera.scalar("principal_y_px") - py) / camera.scalar("pixels_per_m");
+            var xworld = (camera.scalar("principal_x_px") - px) / camera.scalar("pixels_per_m");
+            var yworld: Double;
+            var z: Double
+            if (surface == "back") {
+                val intercept = bp.metres("base_y_m") + rake * bp.metres("base_z_m") + bp.metres("depth_m") /
+                2.0 - spec.metres("backing_embed_m");
+                z = (screen + (intercept + relief) * sn) / (cs + rake * sn);
+                yworld = planeY(z) + bp.metres("depth_m") / 2.0 - spec.metres("backing_embed_m") + relief
+            } else if (royal && surface == "rear") {
+                val rc = values.record("source_rear_camera");
+                xworld = (px - rc.scalar("principal_x_px")) / rc.scalar("pixels_per_m");
+                yworld = -frontalSupport(xworld, true) + spec.metres("backing_embed_m") - relief;
+                z = (
+                    (rc.scalar("principal_y_px") - py) / rc.scalar("pixels_per_m") - yworld * sin(rc.radians("down_angle_deg"))
+                ) / cos(rc.radians("down_angle_deg"))
+            } else if (royal && surface == "side") {
+                val sc = values.record("source_side_camera");
+                yworld = (sc.scalar("principal_x_px") - px) / sc.scalar("pixels_per_m");
+                xworld = -sideSupport(yworld) + spec.metres("backing_embed_m") - relief;
+                z = (
+                    (sc.scalar("principal_y_px") - py) / sc.scalar("pixels_per_m") - xworld * sin(sc.radians("down_angle_deg"))
+                ) / cos(sc.radians("down_angle_deg"))
+            } else {
+                val support = if (royal) frontalSupport(xworld) else depth / 2.0 - if (abs(xworld)>width / 2.0 -
+                    fg.metres("corner_width_m")) 0.0 else fg.metres("rail_face_recess_m");
+                yworld = support - spec.metres("backing_embed_m") + relief;
+                z = (screen + yworld * sn) / cs
+            }
+            val index = draft.vertexCount;
+            draft.vertex(p(xworld, yworld, z));
+            indices[key] = index;
+            return index
+        }
+        for (y in 0L until h)
+            for (x in 0L until w)
+                if (active(x, y)) {
+            val corners = listOf(x to y, x + 1L to y, x + 1L to y + 1L, x to y + 1L);
+            val front = LongArray(4) {
+                i -> vertex(corners[i].first, corners[i].second, true)
+            };
+            val back = LongArray(4) {
+                i -> vertex(corners[i].first, corners[i].second, false)
+            };
+            draft.face(front);
+            draft.face(back.reversedArray());
+            for (
+                (side, delta) in listOf(0L to - 1L, 1L to 0L, 0L to 1L, -1L to 0L).withIndex()
+            )
+                if (!active(x + delta.first, y + delta.second)) {
+                val k = (side + 1) % 4;
+                draft.face(front[side], back[side], back[k], front[k])
+                }
+                }
+        val obj = solid(g.mesh(role, draft, "gilt", true));
+        ctx.blender.properties.boolean(obj, "actual_source_numeric_carving", true);
+        ctx.blender.properties.string(obj, "source_original_sha256", spec.text("source_sha256"));
+        ctx.blender.properties.numberList(
+            obj,
+            "actual_relief_depth_range_m",
+            fixedNumbers(
+                spec.metres("minimum_depth_m"),
+                spec.metres("minimum_depth_m") + spec.metres("rounded_depth_m")
+            )
+        );
+        ctx.blender.properties.string(obj, "actual_source_mask_sha256", spec.text("mask_sha256"));
+        ctx.blender.properties.boolean(obj, "no_source_photo_shader", true)
+        val attr = ctx.blender.attributes.create(
+            obj.mesh,
+            binding.text("attribute"),
+            binding.text("type"),
+            binding.text("domain")
+        )
+        for (vertex in obj.mesh.vertices) {
+            val q = vertex.position;
+            val actual = when {
+                surface == "back" -> q.y - (planeY(q.z) + bp.metres("depth_m") / 2.0 - spec.metres("backing_embed_m"));
+                royal && surface == "rear" -> -q.y - (frontalSupport(q.x, true) - spec.metres("backing_embed_m"));
+                royal && surface == "side" -> -q.x - (sideSupport(q.y) - spec.metres("backing_embed_m"));
+                else -> {
+                    val support = if (royal) frontalSupport(q.x) else depth / 2.0 - if (abs(q.x)>width / 2.0 -
+                        fg.metres("corner_width_m")) 0.0 else fg.metres("rail_face_recess_m");
+                    q.y - (support - spec.metres("backing_embed_m"))
+                }
+            };
+            val amount = max(
+                0.0,
+                min(
+                    1.0,
+                    (actual - spec.metres("minimum_depth_m")) / spec.metres("rounded_depth_m")
+                )
+            );
+            ctx.blender.attributes.setScalar(
+                attr,
+                vertex.index,
+                (if (royal) fg.scalar("recess_value") else spec.scalar("recess_max")) * (1.0 - amount)
+            )
+        };
+        if (royal)
+            ctx.blender.properties.string(obj, "actual_relief_surface_kind", surface);
+        return obj
+    }
+}
+
+// Payload bytes are numeric geometry, decoded with ordinary bounded Base64/zlib streams.
+private fun inflateChair(ctx: BlenderBuildContext, encoded: String): OwnedByteBuffer {
+    val writer = ctx.buffers.byteWriter();
+    val raw = java.util.Base64.getDecoder().wrap(encoded.byteInputStream(Charsets.US_ASCII))
+    java.util.zip.InflaterInputStream(raw).use {
+        input -> val bytes = ByteArray(65536);
+        while (true) {
+            ctx.cancellation.check();
+            val n = input.read(bytes);
+            if (n<0)
+                break;
+            writer.write(bytes, 0, n)
+        }
+    };
+    return writer.freeze()
+}
+
+fun completeDeclaredNativeCollections(
+    ctx: BlenderBuildContext,
+    ports: Map<String,
+    OutputPortKey<BlenderCollectionAsset>>,
+    roots: List<NativeCollection>
+): BlenderBuildResult = ctx.resultCollections(ports, roots)

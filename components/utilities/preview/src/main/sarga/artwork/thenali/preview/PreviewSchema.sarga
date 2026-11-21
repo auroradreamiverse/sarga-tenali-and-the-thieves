@@ -1,0 +1,229 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.*
+import aurora.dreamiverse.sarga.creative.blender.rendering.model.*
+import aurora.dreamiverse.sarga.creative.blender.materials.model.*
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
+import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.model.*
+import aurora.dreamiverse.sarga.creative.foundation.reporting.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.creative.video.model.*
+
+// Planned public schema conveniences. Shared configuration binding performs parsing,
+// default-document/explicit-input resolution and validation before utility admission.
+// Every numeric setting retains its inclusive source range; counts
+// intentionally retain the source float-to-int truncation until the native setting.
+// [PREVIEW-03] Every numeric setting retains its inclusive source range; counts
+class PreviewSchema : ConfigurationSchema() {
+    private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+    private val integer = IntegerType()
+    private val text = StringType()
+    private val flag = BooleanType()
+    val coordinate = ListType(scalar, minimum = 3L, maximum = 3L)
+    val rgba = ListType(
+        ScalarType.binary64(minimum = 0.0, maximum = 1.0),
+        minimum = 4L,
+        maximum = 4L
+    )
+    val rgb = ListType(scalar, minimum = 3L, maximum = 3L)
+
+    val artifact = RecordType("preview-artifact")
+    val artifactAbsolute = artifact.optional("absolute_path", text)
+    val artifactBlend = artifact.optional("blend_path", text)
+    val artifactId = artifact.required("component_id", text)
+    val artifactVersion = artifact.required("component_version", text)
+    val artifactOutput = artifact.required("output_name", text)
+    val artifactMeasurement = artifact.optional("measurement_id", text)
+    val artifactDigest = artifact.optional("sha256", text)
+    val artifactEntities = artifact.required("entity_ids", ListType(text))
+    val explicitArtifact = optional("component_artifact", artifact)
+
+    val outputName = required("output_name", text)
+    val runLabel = required("run_label", text)
+    val measurementId = optional("measurement_id", text)
+    val outputDirectory = required("output_subdirectory", text)
+    val scratchDirectory = required("scratch_subdirectory", text)
+    val fps = required("fps", ScalarType.binary64(minimum = 1.0, maximum = 120.0))
+    val duration = required("duration_seconds", ScalarType.binary64(minimum = 0.1, maximum = 3600.0))
+    val resolutionX = required("resolution_x", ScalarType.binary64(minimum = 64.0, maximum = 8192.0))
+    val resolutionY = required("resolution_y", ScalarType.binary64(minimum = 64.0, maximum = 8192.0))
+    val engine = required("engine", text)
+    val samples = required("samples", ScalarType.binary64(minimum = 1.0, maximum = 4096.0))
+    val maxBounces = required("max_bounces", ScalarType.binary64(minimum = 2.0, maximum = 64.0))
+    val diffuseBounces = required("diffuse_bounces", scalar)
+    val glossyBounces = required("glossy_bounces", scalar)
+    val cyclesDevice = required("cycles_device", text)
+    val metalArchives = required("metal_binary_archives", flag)
+    val exposure = required("exposure", ScalarType.binary64(minimum = -10.0, maximum = 10.0))
+    val rotationAxis = required("rotation_axis", text)
+    val rotationDegrees = required("rotation_degrees", AngleType(AngleUnit.DEGREE, minimum = 1.0, maximum = 360.0))
+    val azimuth = required(
+        "camera_azimuth_degrees",
+        AngleType(AngleUnit.DEGREE, minimum = -360.0, maximum = 360.0)
+    )
+    val elevation = required(
+        "camera_elevation_degrees",
+        AngleType(AngleUnit.DEGREE, minimum = -80.0, maximum = 80.0)
+    )
+    val framingMargin = required("framing_margin", ScalarType.binary64(minimum = 0.01, maximum = 1.0))
+    val projection = required("camera_projection", text)
+    val focalLength = required(
+        "camera_focal_length_mm",
+        LengthType(LengthUnit.MILLIMETRE, minimum = 5.0, maximum = 500.0)
+    )
+    val studioFloor = required("studio_floor", flag)
+    val background = required("background_rgba", rgba)
+    val environment = required("environment_rgba", rgba)
+    val worldStrength = required("world_strength", ScalarType.binary64(minimum = 0.0, maximum = 100.0))
+    val lightPower = required(
+        "light_power_per_square_unit",
+        IrradianceType(PowerPerAreaUnit.WATT_PER_SQUARE_METRE, minimum = 0.01, maximum = 100000.0)
+    )
+    val light = RecordType("preview-studio-light")
+    val lightPosition = light.required("position_relative", coordinate)
+    val lightWeight = light.required("energy_weight", ScalarType.binary64(minimum = 0.001, maximum = 100.0))
+    val lightSize = light.required("size_ratio", ScalarType.binary64(minimum = 0.05, maximum = 5.0))
+    val lightSizeY = light.required("size_y_ratio", ScalarType.binary64(minimum = 0.05, maximum = 5.0))
+    val lightColour = light.required("colour_rgb", rgb)
+    val studioLights = required("studio_lights", ListType(light, minimum = 1L))
+
+    // Closed shot records retain exactly the original eight fields.
+    val shot = RecordType("preview-interior-shot")
+    val shotName = shot.required("name", text)
+    val shotStart = shot.required("frame_start", integer)
+    val shotEnd = shot.required("frame_end", integer)
+    val shotP0 = shot.required(
+        "position_start_m",
+        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L)
+    )
+    val shotP1 = shot.required(
+        "position_end_m",
+        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L)
+    )
+    val shotT0 = shot.required(
+        "target_start_m",
+        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L)
+    )
+    val shotT1 = shot.required(
+        "target_end_m",
+        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L)
+    )
+    val shotLens = shot.required("lens_mm", LengthType(LengthUnit.MILLIMETRE, minimum = 12.0, maximum = 100.0))
+    val interiorShots = optional("interior_shots", ListType(shot, minimum = 1L))
+    val cameraBounds = optional(
+        "interior_camera_bounds_xyz_m",
+        ListType(
+            ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
+            minimum = 2L,
+            maximum = 2L
+        )
+    )
+    val clearance = required("camera_clearance_m", LengthType(LengthUnit.METRE, minimum = 0.01, maximum = 10.0))
+    // Each interior light is a closed five-field typed record.
+    val interiorLight = RecordType("preview-interior-light")
+    val interiorLightPosition = interiorLight.required(
+        "position_m",
+        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L)
+    )
+    val interiorLightTarget = interiorLight.required(
+        "target_m",
+        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L)
+    )
+    val interiorLightPower = interiorLight.required("power_w", PowerType(PowerUnit.WATT, minimum = 0.01, maximum = 1000000.0))
+    val interiorLightSize = interiorLight.required("size_m", LengthType(LengthUnit.METRE, minimum = 0.01, maximum =
+        1000.0))
+    val interiorLightColour = interiorLight.required("colour_rgb", rgb)
+    val interiorLights = optional("interior_lights", ListType(interiorLight, minimum = 1L))
+
+    // Descriptor-owned numeric conversions retain source truncation, nearest-even frame count and even-resolution rejection.
+    val fpsCount = countBinding(from(fps), conversion = TruncateTowardZero)
+    val sampleCount = countBinding(from(samples), conversion = TruncateTowardZero)
+    val frameCount = maximum(constant(2L), nearestEvenCount(from(duration) * fpsCount))
+    val range = FrameRangeSpec.bind(first = constant(FrameNumber(1L)), last = frameNumberBinding(frameCount),
+        endRule = Inclusive, rate = frameRateBinding(fpsCount, constant(1L)))
+    val resolution = pixelExtentBinding(countBinding(from(resolutionX), conversion = TruncateTowardZero),
+        countBinding(from(resolutionY), conversion = TruncateTowardZero), constraint = EvenDimensions)
+    val axis = selectBinding(from(rotationAxis), Axis, caseInsensitive = true,
+        cases = cases("X" to Axis.X, "Y" to Axis.Y, "Z" to Axis.Z))
+    val requestedDevice = selectBinding(from(cyclesDevice), PreviewDeviceSelection, caseInsensitive = true,
+        cases = cases("CPU" to CPU, "AUTO" to Auto, "METAL" to BackendRef("METAL"), "OPTIX" to BackendRef("OPTIX"),
+            "CUDA" to BackendRef("CUDA"), "HIP" to BackendRef("HIP"), "ONEAPI" to BackendRef("ONEAPI")))
+    val pivot = previewMetric(PreviewMetricKey.Pivot)
+    val diagonal = previewMetric(PreviewMetricKey.Diagonal)
+    val worldEnvelope = previewMetric(PreviewMetricKey.RotationEnvelope(PreviewBasis.World, axis))
+    val backgroundColour = colourBinding(from(background), source = LinearRGBA)
+    val environmentColour = colourBinding(from(environment), source = LinearRGBA)
+
+    // [PREVIEW-27] Exact engine selection, even MP4 sizes, Cycles CPU/GPU candidate
+    fun render(environmentTour: Boolean) = RenderSpec.bind(
+        engine = rendererBinding(from(engine), aliases = RendererAliases("EEVEE", SpecList.of("BLENDER_EEVEE", "BLENDER_EEVEE_NEXT"))),
+        resolution = resolution, percentage = constant(100.0), samples = sampleCount, passes = specRows(),
+        film = FilmSpec.bind(transparent = constant(false)),
+        colour = RenderColourSpec.bind(view = constant("AgX"), look = constant("AgX - Medium High Contrast"), exposure = from(exposure), gamma = PreserveCurrent),
+        engineSettings = EngineRenderSpec.SourceSelected.bind(
+            cycles = CyclesRenderSpec.bind(samples = sampleCount, denoise = constant(true), persistentData = constant(true),
+                adaptiveSampling = PreserveCurrent, adaptiveThreshold = PreserveCurrent,
+                bounces = if (environmentTour) BounceSpec.bind(total = countBinding(from(maxBounces), TruncateTowardZero),
+                    diffuse = countBinding(from(diffuseBounces).constrained(ScalarRange(constant(1.0), countAsScalar(countBinding(from(maxBounces), TruncateTowardZero)))), TruncateTowardZero),
+                    glossy = countBinding(from(glossyBounces).constrained(ScalarRange(constant(1.0), countAsScalar(countBinding(from(maxBounces), TruncateTowardZero)))), TruncateTowardZero),
+                    transmission = PreserveCurrent, transparent = PreserveCurrent, volume = PreserveCurrent) else BounceSpec.PreserveCurrent),
+            eevee = EeveeRenderSpec.bind(legacySamples = sampleCount, whenUnavailable = PreserveCurrent)), execution = Sequence)
+
+    val device = PreviewDeviceSpec.bind(requested = requestedDevice,
+        autoOrder = specRows(BackendRef("METAL"), BackendRef("OPTIX"), BackendRef("CUDA"), BackendRef("HIP"), BackendRef("ONEAPI")),
+        unavailable = selectBinding(requestedDevice, cases(Auto to CPUFallback), otherwise = Reject),
+        metalBinaryArchives = from(metalArchives), method = QualifiedNativeDeviceV1)
+
+    // Optional studio-only settings never read absent interior records, and vice versa.
+    // [PREVIEW-16] Camera-ray background and noncamera environment remain distinct shaders.
+    val studioWorld = WorldSpec.CameraEnvironment.bind(
+        camera = BackgroundSpec.bind(colour = backgroundColour, strength = constant(1.0)),
+        environment = BackgroundSpec.bind(colour = environmentColour, strength = from(worldStrength)), mix = IsCameraRay)
+    val interiorWorld = WorldSpec.Background.bind(colour = environmentColour, strength = from(worldStrength))
+    // [PREVIEW-19] Configuration has already rejected Boolean/nonfinite/wrong-cardinality inputs.
+    val studioLightSpecs = LightSpec.rows(studioLights, rowBindings(light) {
+        val location = pointOffsetBinding(pivot, scaledVectorBinding(
+            scalarVector3Binding(fromRow(element(lightPosition, 0L)), fromRow(element(lightPosition, 1L)), fromRow(element(lightPosition, 2L))),
+            diagonal, method = NativeVectorF32V1), method = NativeVectorF32V1)
+        LightSpec.bind(name = indexedName("preview-tenali-component-util.light.", rowIndex(), minimumDigits = 1L),
+            shape = LightShape.AreaRectangle.bind(size = size2Binding(diagonal * fromRow(lightSize), diagonal * fromRow(lightSizeY))),
+            power = ((from(lightPower) * diagonal) * diagonal) * fromRow(lightWeight),
+            colour = colourBinding(fromRow(lightColour), source = LinearRGB, alpha = OpaqueOne),
+            placement = PlacementSpec.Translation.bind(position = location),
+            aim = AimSpec.bind(target = pivot, track = NegativeZ, up = Y, mode = Static))
+    })
+    val floorRole = EntityRole("studio-floor", nativeName = constant("preview-tenali-component-util.studio_floor"))
+    // [PREVIEW-28] Preserve AgX look/exposure and world/floor framing settings.
+    val studioFloorRecipe = optionalBinding(from(studioFloor), whenTrue = PreviewFloorSpec.bind(
+        geometry = NativePlaneSpec.bind(size = diagonal * constant(200.0),
+            location = point3Binding(pivot.x, pivot.y, (pivot.z - worldEnvelope.z) - constant(0.006) * diagonal), method = NativePlaneV1),
+        material = PrincipledSpec.patch(name = constant("preview-tenali-component-util.studio_floor"),
+            baseColour = backgroundColour, roughness = constant(0.65)), role = floorRole))
+    val studio = PreviewLightingSpec.Studio.bind(lights = studioLightSpecs, world = studioWorld, floor = studioFloorRecipe,
+        worldName = constant("preview-tenali-component-util.world"))
+    // [PREVIEW-22] Preserve interior world strength, finite metre positions, RGB ranges,
+    val interiorLightSpecs = LightSpec.rows(interiorLights, rowBindings(interiorLight) {
+        val location = point3Binding(fromRow(element(interiorLightPosition, 0L)), fromRow(element(interiorLightPosition, 1L)), fromRow(element(interiorLightPosition, 2L)))
+        val target = point3Binding(fromRow(element(interiorLightTarget, 0L)), fromRow(element(interiorLightTarget, 1L)), fromRow(element(interiorLightTarget, 2L)))
+        LightSpec.bind(name = indexedName("preview-tenali-component-util.interior.light.", rowIndex(), minimumDigits = 1L),
+            shape = LightShape.AreaSquare.bind(size = fromRow(interiorLightSize)), power = fromRow(interiorLightPower),
+            colour = colourBinding(fromRow(interiorLightColour), source = LinearRGB, alpha = OpaqueOne, componentRange = ClosedUnitInterval),
+            placement = PlacementSpec.Translation.bind(position = location),
+            aim = AimSpec.bind(target = target, track = NegativeZ, up = Y, mode = Static, minimumTargetDistance = constant(Length.metres(0.1))))
+    })
+    val interior = PreviewLightingSpec.Interior.bind(lights = interiorLightSpecs, world = interiorWorld,
+        worldName = constant("preview-tenali-component-util.interior.world"))
+
+    init {
+        rejectUndeclaredAttributes()
+    }
+}

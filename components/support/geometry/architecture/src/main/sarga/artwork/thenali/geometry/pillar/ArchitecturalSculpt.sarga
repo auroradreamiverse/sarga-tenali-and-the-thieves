@@ -1,0 +1,184 @@
+package artwork.thenali.geometry.pillar
+
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
+import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
+import kotlin.math.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.operation.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+
+fun Length.toDouble(): Double = inMetres()
+fun Angle.toDouble(): Double = inDegrees()
+data class SculpturePrototype(val name: String, val mesh: BlenderMeshDataHandle)
+data class ReliefVertexKey(val x: Int, val y: Int, val front: Boolean, val fanX: Int, val fanY: Int)
+
+// [TEN088-08] Close the source's rectangular front grid to a flat back in its exact
+// paired-front/back face order, then traverse all four boundary runs in order.
+fun closeRectangularPatch(mesh: NativeMeshBuilder, rows: Long, columns: Long, backY: Double): List<Long> {
+    val count = mesh.vertexCount
+    for (i in 0L until count) {
+        val p = mesh.position(i);
+        mesh.vertex(point(p.x, backY, p.z))
+    }
+    for (i in 0 until rows)
+        for (j in 0 until columns) {
+        val a = i.toLong() * (columns + 1) + j;
+        val b = a + columns + 1
+        mesh.face(a, b, b + 1, a + 1);
+        mesh.face(a + count, a + 1 + count, b + 1 + count, b + count)
+        }
+    val boundary = mutableListOf<Long>();
+    boundary += (0L..columns.toLong())
+    for (i in 1..rows)
+        boundary += i.toLong() * (columns + 1) + columns
+    for (j in columns - 1 downTo 0)
+        boundary += rows.toLong() * (columns + 1) + j
+    for (i in rows - 1 downTo 1)
+        boundary += i.toLong() * (columns + 1)
+    for (i in boundary.indices) {
+        val a = boundary[i];
+        val b = boundary[(i + 1) % boundary.size];
+        mesh.face(a, a + count, b + count, b)
+    }
+    return boundary
+}
+
+// Standard uniform Catmull-Rom with cyclic source neighbours, exact five samples
+// per span and no hidden interpolation substitution.
+// [TEN088-11] Preserve five-sample cyclic finial outlines.
+// [TEN088-12] Preserve five-sample cyclic large palmette outlines.
+fun cyclicCatmullOutline(raw: List<XY>, samples: Int): List<XY> {
+    val outline = mutableListOf<XY>()
+    for (i in raw.indices) {
+        val a = raw[(i + raw.size - 1) % raw.size];
+        val b = raw[i];
+        val c = raw[(i + 1) % raw.size];
+        val d = raw[(i + 2) % raw.size]
+        for (j in 0 until samples) {
+            val t = j.toDouble() / samples
+            fun coordinate(a: Double, b: Double, c: Double, d: Double) = .5 * (
+                2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (-a + 3 * b - 3 * c + d) * t * t *
+                t
+            )
+            outline += XY(coordinate(a.x, b.x, c.x, d.x), coordinate(a.y, b.y, c.y, d.y))
+        }
+    }
+    return outline
+}
+
+// [TEN088-11] Form the closed eight-ring finial crown and flat back.
+// [TEN088-12] Form the independently measured palmette crown and flat back.
+// [TEN086-14] Close the measured wall header relief contours with source crown/back/side topology.
+fun radialClosedOutline(
+    ctx: BlenderBuildContext,
+    outline: List<XY>,
+    rings: Long,
+    centreY: Double,
+    backY: Double,
+    translationX: Double = 0.0,
+    reliefAt: (Double) -> Double
+): NativeMeshBuilder {
+    val mesh = ctx.buffers.nativeMeshBuilder(PrecisionPolicy.BINARY64_TO_BINARY32)
+    val cx = outline.sumOf {
+        it.x
+    } / outline.size;
+    val cz = outline.sumOf {
+        it.y
+    } / outline.size;
+    val count = outline.size
+    mesh.vertex(point(translationX + cx, centreY - reliefAt(0.0), cz))
+    for (k in 1..rings) {
+        val t = k.toDouble() / rings;
+        for (p in outline)
+            mesh.vertex(
+                point(translationX + cx + (p.x - cx) * t, centreY - reliefAt(t), cz + (p.y - cz) * t)
+            )
+    }
+    for (j in 0L until count.toLong())
+        mesh.face(0L, 1L + j, 1L + (j + 1) % count)
+    for (k in 0 until rings - 1)
+        for (j in 0L until count.toLong()) {
+        val a = 1L + k * count + j;
+        val b = 1L + k * count + (j + 1) % count;
+        mesh.face(a, a + count, b + count, b)
+        }
+    val back = mesh.vertexCount;
+    for (p in outline)
+        mesh.vertex(point(translationX + p.x, backY, p.y))
+    for (j in 0L until count.toLong()) {
+        val a = 1L + (rings - 1L) * count + j;
+        val b = 1L + (rings - 1L) * count + (j + 1) % count;
+        mesh.face(a, b, back + (j + 1) % count, back + j)
+    }
+    mesh.face((0L until count.toLong()).reversed().map {
+        back + it
+    });
+    return mesh
+}
+
+// [TEN011-15] Retain Python's nonnegative angular modulo before cyclic contour interpolation.
+// [TEN045-11] Retain exactly one Python positive-divisor remainder in the original angular delta grouping.
+// [TEN054-11] Retain exactly one Python positive-divisor remainder in the original angular delta grouping.
+fun positiveModulo(value: Double, period: Double): Double {
+    val remainder = value % period
+    return if (remainder<0.0) remainder + period else if (remainder == 0.0)
+        0.0 else remainder
+}
+
+enum class TrimArtDirection {
+    HORIZONTAL, VERTICAL
+}
+data class TrimArtwork(
+    val direction: TrimArtDirection,
+    val originX: Double,
+    val originZ: Double,
+    val fixedAcross: Double? = null
+)
+
+// [TEN014-07] The same ordered rectangular front/back/boundary closure accepts
+// the capital's explicitly measured nonplanar supporting back.
+// [TEN086-07] Close wall lens/acanthus front/back/boundary grids in their original source order.
+fun closeRectangularPatchAt(
+    mesh: NativeMeshBuilder,
+    rows: Long,
+    columns: Long,
+    backY: (NativePosition) -> Double
+): List<Long> {
+    val count = mesh.vertexCount
+    for (i in 0L until count) {
+        val p = mesh.position(i);
+        mesh.vertex(point(p.x, backY(p), p.z))
+    }
+    for (i in 0L until rows)
+        for (j in 0L until columns) {
+        val a = i * (columns + 1L) + j;
+        val b = a + columns + 1L;
+        mesh.face(a, b, b + 1L, a + 1L);
+        mesh.face(a + count, a + 1L + count, b + 1L + count, b + count)
+        }
+    val boundary = mutableListOf<Long>();
+    boundary += (0L..columns)
+    for (i in 1L..rows)
+        boundary += i * (columns + 1L) + columns
+    for (j in columns - 1L downTo 0L)
+        boundary += rows * (columns + 1L) + j
+    for (i in rows - 1L downTo 1L)
+        boundary += i * (columns + 1L)
+    for (i in boundary.indices) {
+        val a = boundary[i];
+        val b = boundary[(i + 1) % boundary.size];
+        mesh.face(a, a + count, b + count, b)
+    }
+    return boundary
+}
+
+data class ReliefVertexKeyLong(val x: Long, val y: Long, val front: Boolean, val fanX: Long, val fanY: Long)
+
+// [TEN097-21] Preserve round(value,10), including binary input ties and negative zero.
+fun roundDecimalBinary64(value: Double, places: Int): Double {
+    if (!value.isFinite())
+        return value
+    val rounded = java.math.BigDecimal(value).setScale(places, java.math.RoundingMode.HALF_EVEN).toDouble()
+    return if (rounded == 0.0 && value.toRawBits()<0L) - 0.0 else rounded
+}
