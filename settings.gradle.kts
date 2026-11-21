@@ -1,3 +1,32 @@
+import java.io.File
+import org.gradle.api.initialization.resolve.RepositoriesMode
+
+pluginManagement {
+    plugins { id("aurora.dreamiverse.sarga") version "0.1.0-SNAPSHOT" }
+    repositories {
+        maven {
+            name = "sargaInstalled"
+            url = uri(File(requireNotNull(System.getenv("SARGA_HOME")), "build-support/maven"))
+            content {
+                includeGroup("aurora.sarga.language")
+                includeGroup("aurora.dreamiverse.sarga")
+            }
+        }
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        maven {
+            name = "sargaInstalled"
+            url = uri(File(requireNotNull(System.getenv("SARGA_HOME")), "build-support/maven"))
+            content {
+                includeGroup("aurora.sarga.language")
+                includeGroup("aurora.dreamiverse.sarga")
+            }
+        }
+    }
+}
 rootProject.name = "thenali-and-the-thieves"
 
 // Nested Gradle projects mirror the two functional ownership trees.
