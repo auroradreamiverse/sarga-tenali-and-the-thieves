@@ -103,7 +103,12 @@ sarga {
         extensions.add(GradleExtensions.library(
             goldScratch, "artwork.thenali.textures.gold_scratch_texture.GoldScratchLibrary", "artwork.thenali.gold-scratch-texture", "1.0.0",
         ))
-        apiLibraries.add(GradleLibraries.project(":components:textures:metals:roof-gilt-microfinish-texture", "components"))
+        val roofGiltTexture = GradleLibraries.project(":components:textures:metals:roof-gilt-microfinish-texture", "components")
+        apiLibraries.add(roofGiltTexture)
+        extensions.add(GradleExtensions.library(
+            roofGiltTexture, "artwork.thenali.textures.roof_gilt_microfinish_texture.RoofGiltMicrofinishLibrary",
+            "artwork.thenali.roof-gilt-microfinish-texture", "1.0.0",
+        ))
         apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-beam-floral-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-blue-painting-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-red-painting-texture", "components"))

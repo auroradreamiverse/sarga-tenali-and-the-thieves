@@ -1,135 +1,196 @@
 package artwork.thenali.textures.roof_gilt_microfinish_texture
 
+import aurora.dreamiverse.sarga.creative.blender.artist.operation.providedBlenderArtistProfile
 import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.NativeMetadataType
+import aurora.dreamiverse.sarga.creative.blender.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.creative.blender.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.creative.blender.textures.model.*
+import aurora.dreamiverse.sarga.creative.components.component.model.ComponentAuthorDefaults
+import aurora.dreamiverse.sarga.creative.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.creative.components.component.model.PublicationPolicy
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.element
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.creative.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.creative.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.creative.components.configuration.spec.authoring.joinText
+import aurora.dreamiverse.sarga.creative.components.schema.model.ComponentOwner
+import aurora.dreamiverse.sarga.creative.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.creative.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.creative.foundation.identity.model.SocketId
+import aurora.dreamiverse.sarga.creative.foundation.numerics.random.model.*
+import aurora.dreamiverse.sarga.creative.foundation.registry.CreativeExtension
+import aurora.dreamiverse.sarga.creative.foundation.registry.RegistryBuilder
+import aurora.dreamiverse.sarga.creative.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.creative.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.creative.rendering.image.model.*
+import aurora.dreamiverse.sarga.creative.rendering.image.operation.normalFromHeight
+import aurora.dreamiverse.sarga.integrations.blender.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.integrations.blender.session.model.BlenderSnapshotResourceKinds
 import kotlin.math.PI
 
-/** Published07pp31–33 own raster coordinates, index lookup, whole-grid range and periodic normal conversion.
- * All artistic equations and dtype stages are explicit; no project array/RNG/normal engine.
- */
-// [TEN067-01] Full original schema, exact identity and declared output.
+internal const val roofGiltId = "tenali-court-roof-gilt-microfinish-texture"
+internal const val roofGiltExtensionId = "artwork.thenali.roof-gilt-microfinish-texture"
+internal const val roofGiltVersion = "1.0.0"
+
 class RoofGiltMicrofinishTexture : ArtistBlenderComponent<RoofGiltMicrofinishTextureSchema>(RoofGiltMicrofinishTextureSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-roof-gilt-microfinish-texture", "1.0.0")
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
-    // [TEN067-06] Exact group name, independently owned metadata and original ordered channels.
-    private val textureRole = role("gilt_microfinish", nativeName = text("gilt_microfinish"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entity_id)),
-        property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-roof-gilt-microfinish-texture")),
-        property("aurora_component_type", NativeMetadataType.Text, text("texture")), snapshot,
-        snapshotProperty("aurora_sockets_json", SchemaSelection("values.channels"), ConfigurationFormat.JSON)))
-    private val coordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
-    private val textureInterface = TextureGroupInterface(inputs = SpecList.of(coordinates), outputs = SpecList.of(
-        TypedSocketKey(SocketName("roughness"), ScalarType.binary64(), Output), TypedSocketKey(SocketName("normal"), ColorType(), Output),
-        TypedSocketKey(SocketName("height"), LengthType(LengthUnit.METRE), Output), TypedSocketKey(SocketName("tarnish_mask"), ScalarType.binary64(), Output)), interfaceOrder = schema.channelOrder)
-    private val result = textureOutput("gilt_microfinish", textureRole, textureInterface,
-        entities = listOf(NativeEntityId("tenali.roof.texture.gilt_microfinish")), cardinality = Cardinality.exactly(1L))
-    private val roughnessRole = role("roughness-image", nativeName = text("gilt_microfinish roughness"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, textExpression("{entity}.roughness", entity = from(schema.entity_id))),
-        snapshotProperty("physical_tile_m", SchemaSelection("values.tile_size_m"), ConfigurationFormat.JSON),
-        property("seed", NativeMetadataType.Integer, from(schema.seed))))
-    private val normalRole = role("normal-image", nativeName = text("gilt_microfinish normal"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, textExpression("{entity}.normal", entity = from(schema.entity_id))),
-        snapshotProperty("physical_tile_m", SchemaSelection("values.tile_size_m"), ConfigurationFormat.JSON),
-        property("seed", NativeMetadataType.Integer, from(schema.seed))))
-    private val heightRole = role("height-image", nativeName = text("gilt_microfinish height"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, textExpression("{entity}.height", entity = from(schema.entity_id))),
-        snapshotProperty("physical_tile_m", SchemaSelection("values.tile_size_m"), ConfigurationFormat.JSON),
-        property("seed", NativeMetadataType.Integer, from(schema.seed))))
-    private val tarnish_maskRole = role("tarnish_mask-image", nativeName = text("gilt_microfinish tarnish_mask"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, textExpression("{entity}.tarnish_mask", entity = from(schema.entity_id))),
-        snapshotProperty("physical_tile_m", SchemaSelection("values.tile_size_m"), ConfigurationFormat.JSON),
-        property("seed", NativeMetadataType.Integer, from(schema.seed))))
-    override fun buildChoice() = artistBuild {
-        // [TEN067-02] Original nearest-even count and independent strict pitch-divides-span assertion.
-        val size = measurements.value(schema.domain)
-        val pitch = measurements.value(schema.scratch_pitch_m)
-        val count = measurements.value(schema.scratchCount)
-        require(abs(count * pitch - size.x) < Length.metres(1e-9))
-        val evaluation = RasterEvaluationSpec(dtype = Binary64, promotion = SourceArrayPromotionV1,
-            elementary = NumpyUfuncProfileRef.QualifiedSource, association = DeclaredExpressionTree, nonFinite = IEEEPropagation)
-        val grid = measurements.settings(schema.rasterGrid).withEvaluation(evaluation)
-        val x = images.axis(grid, Axis.X, RasterAxisCoordinateSpec.Physical(size.x, IndexTimesSpanThenDivideV1))
-        val y = images.axis(grid, Axis.Y, RasterAxisCoordinateSpec.Physical(size.y, IndexTimesSpanThenDivideV1))
-        val zero = images.constant(grid, scalar(0.0))
-        val one = images.constant(grid, scalar(1.0))
-        val half = images.constant(grid, scalar(0.5))
-        // [TEN067-03] The scalar phase draw continues the SAME stream after all amplitude draws; lookup consumes no new sample.
-        val samples = random.samples(measurements.settings(schema.randomStream))
-        val pitchX = images.broadcast(pitch, x)
-        val phaseX = images.divide(x, pitchX)
-        val nearest = images.floor(images.add(phaseX, images.broadcast(scalar(0.5), x)))
-        val index = images.modulo(images.toIndex(nearest, ExactIntegralCastV1), count, NonnegativeRemainderV1)
-        val distance = images.multiply(images.subtract(phaseX, nearest), pitchX)
-        val amplitude = images.lookup(samples.sequence(DrawId("amplitudes")), index, Reject)
-        val profile = images.divide(distance, images.broadcast(pitch * scalar(0.1), x))
-        val groove = images.multiply(images.exp(images.multiply(images.broadcast(scalar(-0.5), x), images.square(profile))), amplitude)
-        // The modulation source multiplies2*pi*y THEN divides by spanY; normalized tarnish coordinates below divide first.
-        val longitudinal = images.divide(images.multiply(images.broadcast(scalar(2.0 * PI), y), y), images.broadcast(size.y, y))
-        val modulation = images.add(images.broadcast(scalar(0.85), y), images.multiply(images.broadcast(scalar(0.15), y), images.cos(longitudinal)))
-        val raw = images.multiply(images.negate(images.broadcast(modulation, grid)), images.broadcast(groove, grid))
-        // [TEN067-04] Whole-grid Binary64 range, no epsilon/clamp; preserve every subsequent centering/physical scaling stage.
-        val range = images.range(raw, RasterRangeSpec(domain = WholeGrid, method = NumpyMinMaxV1, nonFinite = SourceReductionV1))
-        val normalized = images.normalize(raw, RasterNormalizeSpec(range = range, method = SubtractMinThenDivideSpanV1, zeroSpan = IEEEPropagation))
-        val heightAmplitude = measurements.value(schema.height_amplitude_m)
-        val height = images.multiply(images.subtract(normalized, half), images.constant(grid, heightAmplitude))
-        val roughness = images.clip(images.add(images.constant(grid, measurements.value(schema.roughness_base)),
-            images.multiply(images.multiply(images.divide(height, images.constant(grid, heightAmplitude)), images.constant(grid, scalar(2.0))),
-                images.constant(grid, measurements.value(schema.roughness_variation)))), zero, one, NumpyClipV1)
-        val normalizedCoordinates = images.meshgrid(images.divide(x, images.broadcast(size.x, x)), images.divide(y, images.broadcast(size.y, y)))
-        val tarnishPhase = samples.scalar(DrawId("tarnish-phase"))
-        val acrossPhase = images.add(images.multiply(images.constant(grid, scalar(2.0 * PI)), normalizedCoordinates.x), images.constant(grid, tarnishPhase))
-        val longPhase = images.multiply(images.constant(grid, scalar(4.0 * PI)), normalizedCoordinates.y)
-        val tarnish = images.clip(images.add(images.add(half, images.multiply(images.constant(grid, scalar(0.25)), images.sin(acrossPhase))),
-            images.multiply(images.constant(grid, scalar(0.25)), images.cos(longPhase))), zero, one, NumpyClipV1)
-        // [TEN067-05] Exact periodic roll differences;2*span/count, ordered(-gx,-gy,1), original Binary64 norm then*.5+.5.
-        val normal = images.normalFromHeight(HeightNormalSpec(height = height, physicalSpan = size, boundary = Periodic,
-            difference = CentralDifferenceV1, spacing = TwiceSpanThenDivideCountV1, normalization = NumpyBinary64VectorNormV1, encoding = HalfBiasRGB))
-        // Preserve the original re-encoding after physical-height multiplication; do not substitute the earlier normalized field.
-        val encodedHeight = images.add(images.divide(height, images.constant(grid, heightAmplitude)), half)
-        // [TEN067-07] One shared storage/sampling policy retains FOUR real images in original roughness,normal,height,tarnish order.
-        val imagePolicy = NativeRasterImagePolicySpec(grid = measurements.settings(schema.storageGrid), nativeColourSpace = NonColor,
-            rowOrder = PreserveRasterRowsInNativeBuffer, update = BeforePack, packing = NativePackedImage,
-            fakeUser = literal(true), readback = NativeFloat32V1)
-        val sampling = RasterChannelSampleSpec(projection = Flat, interpolation = Linear, extension = Repeat,
-            decode = ChannelDecodeSpec.Identity(NoColourTransfer))
-        val uv = CoordinateSpec.MetricToImage(source = CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)), physicalSpan = size,
-            axes = XY, method = NativeInverseSpanMultiplyV1)
-        val texture = realizeTexture(textures.fromRasterFields(RasterTextureSpec(imagePolicy = imagePolicy, coordinates = uv,
-            channels = SpecList.of(
-                RasterTextureChannelSpec(id = ChannelId("roughness"), imageRole = roughnessRole, samplingName = text("roughness"), field = roughness,
-                    packing = RasterChannelPacking.ScalarReplicateRGB(alpha = scalar(1.0)), sample = sampling,
-                    output = TextureOutputBinding.Scalar(SocketId("roughness"), SocketName("roughness"))),
-                RasterTextureChannelSpec(id = ChannelId("normal"), imageRole = normalRole, samplingName = text("normal"), field = normal,
-                    packing = RasterChannelPacking.EncodedNormalRGB(alpha = scalar(1.0)), sample = sampling,
-                    output = TextureOutputBinding.Colour(SocketId("normal"), SocketName("normal"))),
-                // [TEN067-08] Native colour→scalar socket conversion, SUBTRACT .5 then MULTIPLY amplitude AFTER interpolation.
-                RasterTextureChannelSpec(id = ChannelId("height"), imageRole = heightRole, samplingName = text("height"), field = encodedHeight,
-                    packing = RasterChannelPacking.ScalarReplicateRGB(alpha = scalar(1.0)),
-                    sample = RasterChannelSampleSpec(projection = Flat, interpolation = Linear, extension = Repeat,
-                        decode = ChannelDecodeSpec.SubtractThenScale(bias = scalar(0.5), scale = heightAmplitude, valueType = LengthType(LengthUnit.METRE),
-                            stage = AfterInterpolation, sourceConversion = NativeColourToScalarSocketV1)),
-                    output = TextureOutputBinding.Quantity(SocketId("height"), SocketName("height"), LengthType(LengthUnit.METRE))),
-                RasterTextureChannelSpec(id = ChannelId("tarnish"), imageRole = tarnish_maskRole, samplingName = text("tarnish_mask"), field = tarnish,
-                    packing = RasterChannelPacking.ScalarReplicateRGB(alpha = scalar(1.0)), sample = sampling,
-                    output = TextureOutputBinding.Scalar(SocketId("tarnish"), SocketName("tarnish_mask")))),
-            // External channel permutations reorder the interface only; image realization above remains fixed.
-            interfaceOrder = measurements.settings(schema.channelOrder),
-            group = TextureGroupBinding(fakeUser = literal(true), name = text("gilt_microfinish"), inputs = SpecList.of(coordinates), role = textureRole),
-            method = IndependentNativeRasterTextureV1)), textureRole)
-        output(result, texture)
+    private val ownerKey = MetadataKey.text("aurora_component_id")
+    private val metreSpace = CoordinateSpaceId("object-local")
+    private val inputName = SocketName("Coordinates (metres)")
+    private val inputId = SocketId("coordinates")
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.of(listOf("values")), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val tileSnapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("physical_tile_m"), FieldPath.of(listOf("values", "tile_size_m")), ConfigurationFormat.JSON,
+    ))
+    private val group = role("gilt_microfinish", roleRow(
+        from(schema.entity), constant("gilt_microfinish"), roleProperties(
+            property(ownerKey, constant(roofGiltId)),
+            property(MetadataKey.text("aurora_component_type"), constant("texture")),
+            property(MetadataKey.text("aurora_entity_id"), from(schema.entity)),
+            snapshot,
+            snapshotProperty(MetadataPolicy.DeclaredSnapshot(MetadataKey.text("aurora_sockets_json"),
+                FieldPath.of(listOf("values", "channels")), ConfigurationFormat.JSON)),
+        ),
+    ))
+    private val rough = TextureOutputBinding.Scalar(SocketId("roughness"), SocketName("roughness"))
+    private val normal = TextureOutputBinding.Colour(SocketId("normal"), SocketName("normal"))
+    private val height = TextureOutputBinding.Quantity(SocketId("height"), SocketName("height"), schema.metres)
+    private val tarnish = TextureOutputBinding.Scalar(SocketId("tarnish_mask"), SocketName("tarnish_mask"))
+    private val roughRole = imageRole(rough)
+    private val normalRole = imageRole(normal)
+    private val heightRole = imageRole(height)
+    private val tarnishRole = imageRole(tarnish)
+    private val channels = listOf(rough, normal, height, tarnish)
+    private val order = LargeSequence.inline(channels.map { ChannelNameBinding(it.name.value, ChannelId(it.id.value)) })
+    private val textureInterface = TextureGroupInterface(
+        listOf(TextureInputSlot(inputId, inputName, ShaderFieldOutput.MetricVector, null, metreSpace)),
+        channels.map { TextureOutputSlot(it.id, it.name, it.type) }, schema.channels, order,
+    )
+    private val texture = textureOutput("gilt_microfinish", group, textureInterface,
+        LargeSequence.of(roughRole, normalRole, heightRole, tarnishRole))
+
+    init {
+        captureFields(schema.name, schema.entity, schema.resolution, schema.tile, schema.scratchPitch, schema.heightAmplitude,
+            schema.roughnessBase, schema.roughnessVariation, schema.tarnishWeight, schema.seed, schema.channels,
+            schema.coordinates, schema.heightConvention, schema.scratchConvention, schema.tarnishConvention)
     }
-    // [TEN067-09] Stored provenance does not establish an edited-native inverse.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.NodeGroup, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    private fun imageRole(binding: TextureOutputBinding<*>) = joinText(constant("."), from(schema.entity), constant(binding.id.value)).let { id ->
+        role("${binding.id.value}-image", roleRow(id, constant("gilt_microfinish ${binding.id.value}"), roleProperties(
+            property(MetadataKey.text("aurora_entity_id"), id),
+            tileSnapshot,
+            property("seed", NativeMetadataType.Integer, from(schema.seed)),
+        )))
+    }
+
+    override fun buildChoice() = artistBuild {
+        files.backupVersions(0L)
+        val scalar = ArtistValues::scalar
+        val sx = measurements.value(element(schema.tile, 0L))
+        val sy = measurements.value(element(schema.tile, 1L))
+        val span = ArtistValues.size2(sx, sy)
+        val pitch = measurements.value(schema.scratchPitch)
+        val extent = ArtistValues.pixelExtent(measurements.value(element(schema.resolution, 0L)),
+            measurements.value(element(schema.resolution, 1L)))
+        val grid = ImageGridSpec(extent, ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft)
+        val evaluation = RasterEvaluationSpec(NumericPrecision.Binary64, RasterElementaryProfile.JvmStrictMathV1, RasterNonFinite.Reject)
+        val amplitudeDraw = DrawId("amplitudes")
+        val maskPhase = DrawId("mask-phase")
+        val count = images.periodicCount(sx, pitch, ArtistValues.literal(true))
+        val stream = RandomSampleStreamSpec(measurements.value(schema.seed), RandomStreamMethod.PCG64DefaultGeneratorV1, LargeSequence.of(
+            RandomDrawSpec.Uniform(amplitudeDraw, count, scalar(.5), scalar(1.0)),
+            RandomDrawSpec.Uniform(maskPhase, ArtistValues.literal(1L), scalar(0.0), scalar(6.28)),
+        ))
+        random.samples(stream).use { samples ->
+            fun line(axis: Axis, value: Double) = images.constant(grid, axis, scalar(value), evaluation)
+            fun plane(value: Double) = images.constant(grid, scalar(value), evaluation)
+            val x = images.axis(grid, Axis.X, RasterAxisCoordinateSpec.Physical(sx))
+            val y = images.axis(grid, Axis.Y, RasterAxisCoordinateSpec.Physical(sy))
+            val phase = images.divide(x, pitch)
+            val nearest = images.floor(images.add(phase, scalar(.5)))
+            val indices = images.modulo(images.toIndex(nearest), count)
+            val distance = images.multiply(images.subtract(phase, nearest), pitch)
+            val sigma = ArtistValues.derive(ArtistValues.scale(pitch, scalar(.1)))
+            val exponent = images.multiply(line(Axis.X, -.5), images.square(images.divide(distance, sigma), evaluation), evaluation)
+            val amplitudes = images.lookup(samples.sequence(amplitudeDraw), indices, RasterLookupBoundary.Reject)
+            val groove = images.multiply(images.exp(exponent, evaluation), amplitudes, evaluation)
+            val yAngle = images.divide(images.multiply(y, scalar(2.0 * PI)), sy)
+            val wave = images.cos(yAngle, RasterAngleUnit.Radians, evaluation)
+            val modulation = images.add(line(Axis.Y, .85), images.multiply(line(Axis.Y, .15), wave, evaluation), evaluation)
+            val raw = images.multiply(images.broadcast(images.negate(modulation, evaluation), grid),
+                images.broadcast(groove, grid), evaluation)
+            val range = images.range(raw, RasterRangeSpec())
+            val normalized = images.normalize(raw, RasterNormalizeSpec(range, RasterZeroSpan.IEEEPropagation))
+            val amplitude = measurements.value(schema.heightAmplitude)
+            val physicalHeight = images.multiply(images.subtract(normalized, plane(.5), evaluation), amplitude)
+            val normalizedHeight = images.divide(physicalHeight, images.constant(grid, amplitude, NumericPrecision.Binary64))
+            val roughnessDelta = images.multiply(images.multiply(normalizedHeight, plane(2.0), evaluation),
+                images.constant(grid, measurements.value(schema.roughnessVariation), evaluation), evaluation)
+            val roughness = images.clip(images.add(images.constant(grid, measurements.value(schema.roughnessBase), evaluation),
+                roughnessDelta, evaluation), plane(0.0), plane(1.0), RasterClipMethod.NumpyClipV1)
+            val encodedHeight = images.add(normalizedHeight, plane(.5), evaluation)
+
+            val angleX = images.add(images.multiply(images.divide(x, sx), scalar(2.0 * PI)), scalar(samples.sequence(maskPhase)[0].value))
+            val angleY = images.multiply(images.divide(y, sy), scalar(4.0 * PI))
+            val xMask = images.multiply(line(Axis.X, .25), images.sin(angleX, RasterAngleUnit.Radians, evaluation), evaluation)
+            val yMask = images.multiply(line(Axis.Y, .25), images.cos(angleY, RasterAngleUnit.Radians, evaluation), evaluation)
+            val mask = images.add(images.add(plane(.5), images.broadcast(xMask, grid), evaluation),
+                images.broadcast(yMask, grid), evaluation)
+            val tarnishMask = images.clip(mask, plane(0.0), plane(1.0), RasterClipMethod.NumpyClipV1)
+            val normals = images.normalFromHeight(HeightNormalSpec(physicalHeight, span,
+                HeightNormalBoundary.Periodic, HeightNormalEncoding.HalfBiasRGB))
+
+            val input = TextureInputSpec(inputId, inputName, ShaderFieldOutput.MetricVector, domain = metreSpace)
+            val mapping = CoordinateSpec.MetricToImage(CoordinateSpec.Input(ShaderFieldSpec.Input(input)), span)
+            val identity = RasterChannelSampleSpec(RasterTextureProjection.Flat, ImageFilter.LINEAR, ImageExtend.REPEAT,
+                ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer))
+            val measuredHeight = identity.copy(decode = ChannelDecodeSpec.SubtractThenScale(
+                scalar(.5), amplitude, schema.metres, ChannelDecodeStage.AfterInterpolation,
+                ChannelSourceConversion.NativeColourToScalarSocketV1,
+            ))
+            val rgba = ImageGridSpec(extent, ChannelLayout.RGBA, NumericPrecision.Binary32, PixelOrigin.TopLeft)
+            val policy = NativeRasterImagePolicySpec(rgba, ImageColourSpace.NonColor,
+                NativeImageRowOrder.PreserveRasterRowsInNativeBuffer, NativeImageUpdate.BeforePack,
+                NativePackedImage.OpenExrFloat32UncompressedRgbV1,
+                ArtistValues.literal(true), NativeImageReadback.NativeFloat32V1)
+            val scalarPacking = RasterChannelPacking.ScalarReplicateRGB(scalar(1.0))
+            val raster = RasterTextureSpec(
+                policy, mapping, LargeSequence.of(
+                    RasterTextureChannelSpec(ChannelId("roughness"), roughRole, ArtistValues.literal("roughness"),
+                        roughness, scalarPacking, identity, rough),
+                    RasterTextureChannelSpec(ChannelId("normal"), normalRole, ArtistValues.literal("normal"), normals,
+                        RasterChannelPacking.EncodedNormalRGB(scalar(1.0)), identity, normal),
+                    RasterTextureChannelSpec(ChannelId("height"), heightRole, ArtistValues.literal("height"),
+                        encodedHeight, scalarPacking, measuredHeight, height),
+                    RasterTextureChannelSpec(ChannelId("tarnish_mask"), tarnishRole, ArtistValues.literal("tarnish_mask"),
+                        tarnishMask, scalarPacking, identity, tarnish),
+                ),
+                ChannelOrderSpec.BoundNames(measurements.value(schema.channels), order, ChannelOrderCoverage.ExactOnce),
+                TextureGroupBinding(ArtistValues.literal(true), ArtistValues.literal("gilt_microfinish"), LargeSequence.of(input), group),
+                RasterTextureMethod.IndependentNativeRasterTextureV1,
+            )
+            output(texture, realizeTexture(textures.fromRasterFields(raster), group))
+        }
+    }
+
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.nodeGroups, ownerKey),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+}
+
+class RoofGiltMicrofinishLibrary : CreativeExtension {
+    override fun register(registry: RegistryBuilder) {
+        val profile = registry.freeze().providedBlenderArtistProfile()
+        registry.registerComponentAuthor(
+            ::RoofGiltMicrofinishTexture, RoofGiltMicrofinishTextureSchema::class,
+            ComponentOwner.ProjectLocal(roofGiltExtensionId, roofGiltVersion), roofGiltId, 1,
+            ComponentAuthorDefaults(profile.reference, PublicationPolicy.Standalone(MetadataPolicy.None)),
+        )
     }
 }
