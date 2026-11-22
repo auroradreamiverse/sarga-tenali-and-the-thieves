@@ -100,7 +100,11 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:textures:stone-and-minerals:floor-stone-microfinish-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:stone-and-minerals:floor-stone-veining-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:stone-and-minerals:gallery-stone-texture", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:textures:stone-and-minerals:stone-grain-texture", "components"))
+        val stoneGrain = GradleLibraries.project(":components:textures:stone-and-minerals:stone-grain-texture", "components")
+        apiLibraries.add(stoneGrain)
+        extensions.add(GradleExtensions.library(
+            stoneGrain, "artwork.thenali.textures.stone_grain_texture.StoneGrainLibrary", "artwork.thenali.stone-grain-texture", "1.0.0",
+        ))
         apiLibraries.add(GradleLibraries.project(":components:textures:stone-and-minerals:stone-vein-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:stone-and-minerals:wall-stone-grain-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:textiles:carpet-texture", "components"))

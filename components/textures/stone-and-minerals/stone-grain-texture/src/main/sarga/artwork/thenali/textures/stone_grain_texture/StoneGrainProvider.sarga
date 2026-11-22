@@ -1,0 +1,32 @@
+package artwork.thenali.textures.stone_grain_texture
+
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.creative.components.data.model.SchemaDataEncoding
+import aurora.dreamiverse.sarga.creative.components.data.operation.DataSchemas
+import aurora.dreamiverse.sarga.creative.components.schema.model.ComponentOwner
+import aurora.dreamiverse.sarga.creative.foundation.model.CreativeContext
+import aurora.dreamiverse.sarga.creative.foundation.model.CreativeModel
+import aurora.dreamiverse.sarga.creative.foundation.model.CreativeModelProvider
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.ResourceKind
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.HexFormat
+
+class StoneGrainProvider : CreativeModelProvider {
+    override fun buildModel(context: CreativeContext): CreativeModel = context.model(stoneGrainId) {
+        val path = "src/main/resources/measurement-sets/stone-grain-texture/surface-parameters/pillar_stone_grain.json"
+        val bytes = Files.readAllBytes(context.invocationRoot.resolve(path))
+        val pin = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        check(pin == "956e2d236582b2b21ddb8cfb57f1f47dcc10126ee401c4c05285bf5e7bd4f3a4") {
+            "The stone grain provider requires the original pillar measurement"
+        }
+        val schema = DataSchemas.prepare(StoneGrainTextureSchema::class,
+            ComponentOwner.ProjectLocal(stoneGrainExtension, stoneGrainVersion), stoneGrainId, 1, context.registry)
+        val storage = checkNotNull(codecContext.storage)
+        schema.decode(bytes.inputStream(), SchemaDataEncoding(ConfigurationFormat.JSON), storage).use { data ->
+            check(data.values.get(schema.declaration.componentId) == stoneGrainId &&
+                data.values.get(schema.declaration.componentVersion) == stoneGrainVersion)
+        }
+        resource("controls", path, ResourceKind.FILE)
+    }
+}
