@@ -89,7 +89,11 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:props:textiles:tied-drapes", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:lighting:lamp-wick-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:metals:furnishing-metal-texture", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:textures:metals:gold-scratch-texture", "components"))
+        val goldScratch = GradleLibraries.project(":components:textures:metals:gold-scratch-texture", "components")
+        apiLibraries.add(goldScratch)
+        extensions.add(GradleExtensions.library(
+            goldScratch, "artwork.thenali.textures.gold_scratch_texture.GoldScratchLibrary", "artwork.thenali.gold-scratch-texture", "1.0.0",
+        ))
         apiLibraries.add(GradleLibraries.project(":components:textures:metals:roof-gilt-microfinish-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-beam-floral-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-blue-painting-texture", "components"))

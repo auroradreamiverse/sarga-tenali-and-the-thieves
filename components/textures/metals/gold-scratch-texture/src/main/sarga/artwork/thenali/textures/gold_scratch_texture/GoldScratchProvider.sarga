@@ -1,0 +1,32 @@
+package artwork.thenali.textures.gold_scratch_texture
+
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.creative.components.data.model.SchemaDataEncoding
+import aurora.dreamiverse.sarga.creative.components.data.operation.DataSchemas
+import aurora.dreamiverse.sarga.creative.components.schema.model.ComponentOwner
+import aurora.dreamiverse.sarga.creative.foundation.model.CreativeContext
+import aurora.dreamiverse.sarga.creative.foundation.model.CreativeModel
+import aurora.dreamiverse.sarga.creative.foundation.model.CreativeModelProvider
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.ResourceKind
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.HexFormat
+
+class GoldScratchProvider : CreativeModelProvider {
+    override fun buildModel(context: CreativeContext): CreativeModel = context.model(goldScratchId) {
+        val path = "src/main/resources/measurement-sets/gold-scratch-texture/surface-parameters/pillar_gold_scratches.json"
+        val bytes = Files.readAllBytes(context.invocationRoot.resolve(path))
+        val pin = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        check(pin == "8f9394d90ab3f433fdf8c73ddc773ee47597cf39643e08ebb28bc4e2d498329f") {
+            "The gold scratch provider requires the original pillar measurement"
+        }
+        val schema = DataSchemas.prepare(GoldScratchTextureSchema::class,
+            ComponentOwner.ProjectLocal(goldScratchExtension, goldScratchVersion), goldScratchId, 1, context.registry)
+        val storage = checkNotNull(codecContext.storage)
+        schema.decode(bytes.inputStream(), SchemaDataEncoding(ConfigurationFormat.JSON), storage).use { data ->
+            check(data.values.get(schema.declaration.componentId) == goldScratchId &&
+                data.values.get(schema.declaration.componentVersion) == goldScratchVersion)
+        }
+        resource("controls", path, ResourceKind.FILE)
+    }
+}
