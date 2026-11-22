@@ -51,6 +51,11 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:roof-timber-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:wood-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:doors", "components"))
+        val doorHardware = GradleLibraries.project(":components:models:architecture:doors", "hardware")
+        apiLibraries.add(doorHardware)
+        extensions.add(GradleExtensions.library(
+            doorHardware, "artwork.thenali.entries.DoorHardwareLibrary", "artwork.thenali.entry-door-hardware", "1.0.0",
+        ))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-portal-frame", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-wall-shell", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-wall-trim", "components"))

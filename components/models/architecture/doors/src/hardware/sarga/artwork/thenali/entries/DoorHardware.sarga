@@ -1,0 +1,211 @@
+package artwork.thenali.entries
+
+import aurora.dreamiverse.sarga.creative.blender.artist.model.ArtworkCollection
+import aurora.dreamiverse.sarga.creative.blender.artist.model.ArtworkOutputKey
+import aurora.dreamiverse.sarga.creative.blender.artist.model.withMaterial
+import aurora.dreamiverse.sarga.creative.blender.artist.operation.providedBlenderArtistProfile
+import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.*
+import aurora.dreamiverse.sarga.creative.blender.scene.model.BlenderCollectionAsset
+import aurora.dreamiverse.sarga.creative.blender.scene.model.NativeKind
+import aurora.dreamiverse.sarga.creative.blender.solids.authoring.bind
+import aurora.dreamiverse.sarga.creative.blender.solids.model.AnnularCollarSpec
+import aurora.dreamiverse.sarga.creative.blender.solids.model.EllipticalTubeRingSpec
+import aurora.dreamiverse.sarga.creative.blender.solids.model.MeasuredReliefSolidSpec
+import aurora.dreamiverse.sarga.creative.components.component.model.*
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.creative.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.element
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.creative.components.configuration.spec.authoring.*
+import aurora.dreamiverse.sarga.creative.components.configuration.spec.model.RowBindingScope
+import aurora.dreamiverse.sarga.creative.components.schema.model.ComponentOwner
+import aurora.dreamiverse.sarga.creative.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.creative.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.creative.foundation.registry.CreativeExtension
+import aurora.dreamiverse.sarga.creative.foundation.registry.RegistryBuilder
+import aurora.dreamiverse.sarga.creative.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.integrations.blender.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.integrations.blender.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.integrations.blender.session.model.BlenderSnapshotResourceKinds
+
+internal const val doorHardwareId = "tenali-court-entry-door-hardware"
+internal const val doorHardwareVersion = "1.0.0"
+internal const val doorHardwareExtensionId = "artwork.thenali.entry-door-hardware"
+
+class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSchema::class) {
+    private val gilt = materialInput("gilt_material")
+    private val ownerKey = MetadataKey.text("aurora_component_id")
+    private val entityKey = MetadataKey.text("aurora_entity_id")
+    private val version = property(MetadataKey.text("aurora_component_version"), constant(doorHardwareVersion))
+    private val owner = property(ownerKey, constant(doorHardwareId))
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.of(listOf("values")), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val separator = ArtistValues.literal(".")
+    private val local = CoordinateSpaceId("local")
+    private val uv = constant("Physical metres XZ")
+    private val kits = listOf(
+        declareVariant("main", schema.main),
+        declareVariant("rear", schema.rear),
+    )
+
+    private fun declareVariant(name: String, fields: DoorHardwareSchema.Variant): Kit {
+        val outputName = "${name}_hardware"
+        val identity = "tenali.entries.model.$outputName"
+        val root = role(outputName, roleRow(constant(identity), constant(outputName), roleProperties(
+            property(entityKey, constant(identity)), owner, version, snapshot,
+            property(MetadataKey.text("variant"), constant(name)),
+            property(MetadataKey.text("assembly_contract"), constant(
+                "Gallery part origins and stable motion-role identities are declared. Portal assemblies mount saved geometry with proper unit-scale transforms and retract lock sliders before leaf rotation.",
+            )),
+        )))
+        val port = collectionOutput(outputName, root)
+        val groups = declareRoleFamily(roleFamily("$identity.groups", schema.groups, rowBindings(schema.subgroupName) {
+            val group = fromRowValue<String>()
+            val entity = joinText(constant("."), constant(identity), group)
+            roleRow(entity, NativeNameBinding.ParentCollectionSuffix(group, separator), roleProperties(property(entityKey, entity)))
+        }), port.key, NativeKind.COLLECTION)
+
+        fun <T : DoorHardwarePart> parts(
+            label: String,
+            rows: SchemaField<LargeSequence<ConfigurationRecord>>,
+            record: RecordType<T>,
+            properties: RowBindingScope<T>.() -> List<RolePropertyBinding>,
+        ): RoleFamily {
+            val keys = record.schema
+            val members = roleFamily("$identity.$label", rows, rowBindings(record) {
+                val entity = joinText(constant("."), constant(identity), fromRow(keys.group), fromRow(keys.name))
+                val name = NativeNameBinding.ParentCollectionSuffix(fromRow(keys.name), separator)
+                val metadata = listOf(
+                    property(entityKey, entity), owner, version,
+                    property(MetadataKey.text("source_part"), fromRow(keys.sourcePart)),
+                    property("assembly_mount_origin_xyz_m", NativeMetadataType.primitiveList(keys.mountType), fromRow(keys.mount)),
+                ) + properties()
+                roleRow(entity, name, roleProperties(*metadata.toTypedArray()), dataName = name)
+            })
+            return declareRoleFamily(members, port.key, NativeKind.OBJECT)
+        }
+
+        val sourceDesignHash = from(schema.sourceHash)
+        val relief = parts("relief", fields.relief, schema.relief) {
+            val keys = schema
+            listOf(
+                property(MetadataKey.text("motion_role"), fromRow(keys.motion)),
+                property(MetadataKey.text("profile_kind"), fromRow(keys.profile)),
+                property(MetadataKey.text("source_design_sha256"), sourceDesignHash),
+            )
+        }
+        val collars = parts("collars", fields.collars, schema.collar) {
+            listOf(
+                property(MetadataKey.text("motion_role"), constant("leaf")),
+                property(MetadataKey.text("profile_kind"), constant("support_collar")),
+                property("bore_inner_radius_m", NativeMetadataType.physicalLength(LengthUnit.METRE),
+                    fromRow(element(schema.radii, 0L))),
+            )
+        }
+        val rings = parts("rings", fields.rings, schema.ring) {
+            listOf(property(MetadataKey.text("motion_role"), constant("leaf")),
+                property(MetadataKey.text("profile_kind"), constant("rounded_ring_core")))
+        }
+        return Kit(fields, root, port, groups, relief, collars, rings)
+    }
+
+    private data class Kit(
+        val fields: DoorHardwareSchema.Variant,
+        val root: EntityRole,
+        val output: ArtworkOutputKey<BlenderCollectionAsset, ArtworkCollection>,
+        val groups: RoleFamily,
+        val relief: RoleFamily,
+        val collars: RoleFamily,
+        val rings: RoleFamily,
+    )
+
+    override fun buildChoice() = artistBuild {
+        files.backupVersions(0L)
+        val authority = measurements.rows(schema.materialBindings).single().values
+        val keys = schema.materialSource.schema
+        val admitted = assemblies.source(gilt.key, 0L)
+        val reference = admitted.record(SourceArtifactRecords.codec).value
+        val material = input(gilt).single()
+        val nativeEntity = material.descriptor.properties.properties.single { it.name == entityKey.name }.value
+        require(admitted.declaredCount == 1L && reference.inputId == authority[keys.inputId] &&
+            reference.componentId == authority[keys.componentId] && reference.componentVersion == authority[keys.version] &&
+            reference.outputName == authority[keys.outputName] && authority[keys.entity] in reference.entityIds &&
+            nativeEntity == NativeMetadataValue.Text(authority[keys.entity])) {
+            "The hardware requires the exact authored roof gilt material output"
+        }
+        suspend fun currentMaterial() = input(gilt).single()
+        val groupNames = measurements.value(schema.groups).value
+        for (kit in kits) {
+            val root = assemblies.collection(kit.root)
+            val groups = LinkedHashMap<String, OwnedCollectionRef>()
+            for (index in groupNames.indices) {
+                val group = groupNames[index]
+                require(group !in groups)
+                groups[group] = assemblies.collection(kit.groups.at(measurements, index), root)
+            }
+
+            val relief = schema.relief.schema
+            for (row in measurements.rows(kit.fields.relief)) {
+                val position = point3Binding(
+                    row.binding(element(relief.origin, 0L)), row.binding(element(relief.origin, 1L)),
+                    row.binding(element(relief.origin, 2L)), local,
+                )
+                val pitch = size2Binding(row.binding(element(relief.pitch, 0L)), row.binding(element(relief.pitch, 1L)))
+                val spec = MeasuredReliefSolidSpec.bind(
+                    row.binding(relief.front), row.binding(relief.back), row.binding(relief.columns), row.binding(relief.rows),
+                    position, pitch, from(schema.minimumThickness), constant(Length.meters(1e-6)), uv,
+                )
+                forms.measuredReliefSolid(measurements.settings(spec, row)).use {
+                    create(it.withMaterial(currentMaterial()), kit.relief.at(row), groups.getValue(row.values[relief.group]))
+                }
+            }
+
+            val collar = schema.collar.schema
+            for (row in measurements.rows(kit.fields.collars)) {
+                val centre = point3Binding(row.binding(element(collar.centre, 0L)),
+                    row.binding(element(collar.centre, 1L)), row.binding(element(collar.centre, 2L)), local)
+                val spec = AnnularCollarSpec.bind(centre,
+                    row.binding(element(collar.radii, 0L)), row.binding(element(collar.radii, 1L)),
+                    row.binding(collar.height), row.binding(collar.segments), uv)
+                forms.annularCollar(measurements.settings(spec, row)).use {
+                    create(it.withMaterial(currentMaterial()), kit.collars.at(row), groups.getValue(row.values[collar.group]))
+                }
+            }
+
+            val ring = schema.ring.schema
+            for (row in measurements.rows(kit.fields.rings)) {
+                val centre = point3Binding(row.binding(element(ring.centre, 0L)),
+                    row.binding(element(ring.centre, 1L)), row.binding(element(ring.centre, 2L)), local)
+                val radii = size2Binding(row.binding(element(ring.radii, 0L)), row.binding(element(ring.radii, 1L)))
+                val spec = EllipticalTubeRingSpec.bind(centre, radii,
+                    row.binding(ring.tubeRadius), row.binding(ring.majorSegments), row.binding(ring.crossSegments), uv)
+                forms.ellipticalTubeRing(measurements.settings(spec, row)).use {
+                    create(it.withMaterial(currentMaterial()), kit.rings.at(row), groups.getValue(row.values[ring.group]))
+                }
+            }
+            output(kit.output, assemblies.finishCollection(root))
+        }
+    }
+
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, ownerKey),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+}
+
+class DoorHardwareLibrary : CreativeExtension {
+    override fun register(registry: RegistryBuilder) {
+        val profile = registry.freeze().providedBlenderArtistProfile()
+        registry.registerComponentAuthor(
+            ::DoorHardware, DoorHardwareSchema::class, ComponentOwner.ProjectLocal(doorHardwareExtensionId, doorHardwareVersion),
+            doorHardwareId, 1, ComponentAuthorDefaults(profile.reference, PublicationPolicy.Standalone(MetadataPolicy.None)),
+        )
+    }
+}

@@ -1,0 +1,112 @@
+package artwork.thenali.entries
+
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.creative.foundation.quantities.model.LengthUnit
+
+private val hardwareMetres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+private val hardwareScalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val hardwareName = StringType(1L)
+private fun hardwareDistances(count: Long) = ListType(hardwareMetres, count, count)
+
+class DoorHardwareSchema : ConfigurationSchema() {
+    val sourceVersion = required("schema_version", IntegerType(1L, 1L), captureWritable = false)
+    val measurementId = required("measurement_id", hardwareName, captureWritable = false)
+    val componentId = required("component.id", hardwareName, captureWritable = false)
+    val componentVersion = required("component.version", hardwareName, captureWritable = false)
+    val subgroupName = hardwareName
+    val groups = required("values.kit_subcollections", ListType(subgroupName, 3, 3))
+    val sourceHash = required("values.source_png_sha256", StringType(64L, 64L))
+    val minimumThickness = required("values.minimum_solid_thickness_m", hardwareMetres)
+    val surface = required("values.surface", hardwareName)
+    val entityRule = required("values.entity_rule", hardwareName)
+    val ownership = required("values.ownership", hardwareName)
+    val shapeAuthority = required("values.shape_authority", hardwareName)
+    val materialSource = RecordType(DoorHardwareMaterialSource::class)
+    val materialBindings = required("values.input_bindings", ListType(materialSource, 1, 1))
+    val relief = RecordType(DoorHardwareRelief::class)
+    val collar = RecordType(DoorHardwareCollar::class)
+    val ring = RecordType(DoorHardwareRing::class)
+    private val variants = scope("values").scope("variants")
+    val main = Variant(variants.scope("main"), relief, collar, ring)
+    val rear = Variant(variants.scope("rear"), relief, collar, ring)
+
+    init {
+        constructionValues("values")
+    }
+
+    class Variant(
+        scope: SchemaScope,
+        reliefType: RecordType<DoorHardwareRelief>,
+        collarType: RecordType<DoorHardwareCollar>,
+        ringType: RecordType<DoorHardwareRing>,
+    ) {
+        val hinges = scope.required("hinges_per_leaf", IntegerType(0L))
+        val hingeCentres = scope.required("hinge_centres_z_m", hardwareDistances(3))
+        val hingeStrap = scope.required("hinge_strap_length_width_depth_m", hardwareDistances(3))
+        val pin = scope.required("pin_radius_height_m", hardwareDistances(2))
+        val knockerCount = scope.required("ring_knocker_count", IntegerType(0L))
+        val ringCentre = scope.required("ring_centre_z_m", hardwareMetres)
+        val outerDiameter = scope.required("ring_outer_diameter_m", hardwareMetres)
+        val ringTubeRadius = scope.required("ring_tube_radius_m", hardwareMetres)
+        val backplate = scope.required("backplate_width_height_depth_m", hardwareDistances(3))
+        val reliefSubject = scope.required("relief_subject", hardwareName)
+        val crossBolt = scope.required("cross_bolt_length_radius_m", hardwareDistances(2))
+        val crossBoltCentre = scope.required("cross_bolt_centre_z_m", hardwareMetres)
+        val crossBoltTravel = scope.required("cross_bolt_travel_m", hardwareMetres)
+        val dropBoltCount = scope.required("drop_bolt_count", IntegerType(0L))
+        val dropBolt = scope.required("drop_bolt_length_radius_m", hardwareDistances(2))
+        val lockingFace = scope.required("locking_face", hardwareName)
+        val closedState = scope.required("closed_state", hardwareName)
+        val openState = scope.required("open_state", hardwareName)
+        val referenceScale = scope.required("reference_metres_per_pixel", hardwareScalar)
+        val referenceOrigin = scope.required("reference_origin_px", ListType(hardwareScalar, 2, 2))
+        val relief = scope.required("sculpted_parts", ListType(reliefType, 19, 19))
+        val collars = scope.required("support_collars", ListType(collarType, 4, 4))
+        val rings = scope.required("ring_cores", ListType(ringType, 2, 2))
+    }
+}
+
+class DoorHardwareMaterialSource : ConfigurationSchema() {
+    val inputId = required("input_id", hardwareName)
+    val componentId = required("component_id", hardwareName)
+    val version = required("version", hardwareName)
+    val outputName = required("output_name", hardwareName)
+    val entity = required("entity_id", hardwareName)
+}
+
+abstract class DoorHardwarePart : ConfigurationSchema() {
+    val name = required("name", hardwareName)
+    val group = required("assembly_group", hardwareName)
+    val sourcePart = required("source_part", hardwareName)
+    val mountType = hardwareDistances(3)
+    val mount = required("assembly_mount_origin_xyz_m", mountType)
+}
+
+class DoorHardwareRelief : DoorHardwarePart() {
+    val motion = required("motion_role", hardwareName)
+    val profile = required("profile_kind", hardwareName)
+    val origin = required("origin_xyz_m", hardwareDistances(3))
+    val pitch = required("pitch_xz_m", hardwareDistances(2))
+    val columns = required("column_count", IntegerType(1L))
+    val rows = required("row_count", IntegerType(1L))
+    val front = required("front_offsets_m", ListType(ListType(hardwareMetres, minimum = 1L), minimum = 1L))
+    val back = required("back_offsets_m", ListType(ListType(hardwareMetres, minimum = 1L), minimum = 1L))
+}
+
+class DoorHardwareCollar : DoorHardwarePart() {
+    val centre = required("centre_xyz_m", hardwareDistances(3))
+    val radii = required("inner_outer_radius_m", hardwareDistances(2))
+    val height = required("height_m", hardwareMetres)
+    val segments = required("segments", IntegerType(3L))
+}
+
+class DoorHardwareRing : DoorHardwarePart() {
+    val centre = required("centre_xyz_m", hardwareDistances(3))
+    val radii = required("major_radii_xz_m", hardwareDistances(2))
+    val tubeRadius = required("tube_radius_m", hardwareMetres)
+    val majorSegments = required("major_segments", IntegerType(3L))
+    val crossSegments = required("cross_segments", IntegerType(3L))
+    val throughRay = required("through_ray_xz_m", hardwareDistances(2))
+}
