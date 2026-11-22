@@ -1,48 +1,117 @@
 package artwork.thenali.models.pillar_shaft_core
 
+import aurora.dreamiverse.sarga.creative.blender.artist.model.ArtworkCollection
+import aurora.dreamiverse.sarga.creative.blender.artist.model.ArtworkOutputPort
+import aurora.dreamiverse.sarga.creative.blender.artist.model.ArtworkProjections
+import aurora.dreamiverse.sarga.creative.blender.artist.model.withMaterial
+import aurora.dreamiverse.sarga.creative.blender.artist.operation.providedBlenderArtistProfile
 import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.creative.blender.component.model.EntityRoleMember
+import aurora.dreamiverse.sarga.creative.blender.component.model.EntityRoleVisibility
+import aurora.dreamiverse.sarga.creative.blender.component.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.creative.blender.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.creative.blender.component.model.SourceArtifactRecords
+import aurora.dreamiverse.sarga.creative.blender.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.creative.blender.scene.model.BlenderAssetTypes
+import aurora.dreamiverse.sarga.creative.blender.scene.model.BlenderCollectionAsset
+import aurora.dreamiverse.sarga.creative.blender.scene.model.NativeKind
+import aurora.dreamiverse.sarga.creative.blender.solids.model.TopologyPolicy
+import aurora.dreamiverse.sarga.creative.components.component.model.ComponentAuthorDefaults
+import aurora.dreamiverse.sarga.creative.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.creative.components.component.model.PublicationPolicy
+import aurora.dreamiverse.sarga.creative.components.component.operation.PreparedComponent
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.creative.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.creative.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.creative.components.configuration.spec.authoring.joinText
+import aurora.dreamiverse.sarga.creative.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.creative.components.port.model.PortCategory
+import aurora.dreamiverse.sarga.creative.components.port.model.PortContract
+import aurora.dreamiverse.sarga.creative.components.schema.model.ComponentOwner
+import aurora.dreamiverse.sarga.creative.components.schema.model.FoundationParameterContracts
+import aurora.dreamiverse.sarga.creative.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.creative.foundation.registry.CreativeExtension
+import aurora.dreamiverse.sarga.creative.foundation.registry.CreativeRegistry
+import aurora.dreamiverse.sarga.creative.foundation.registry.RegistryBuilder
+import aurora.dreamiverse.sarga.integrations.blender.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.integrations.blender.session.model.BlenderSnapshotResourceKinds
 
-/** Exact original schema, root, role and source snapshot.
- * The admitted saved wood material retains its component/version/entity.
- * Native membership, material slots,
- * snapshot ownership and native-default handling belong to the qualified SDK recipe.
- * Explicit lower/upper quarter-arcs turn about +Z with
- * independent edge and radial counts; the source smooth side/flat cap behavior stays.
- */
-// [TEN052-01] Bind the independently declared schema and both explicit operation choices.
+internal const val pillarShaftId = "tenali-court-pillar-shaft-core"
+internal const val pillarShaftVersion = "1.0.0"
+internal const val pillarShaftExtension = "artwork.thenali.pillar-shaft-core"
+private const val shaftObjectName = "continuous_round_wooden_core"
+
 class PillarShaftCore : ArtistBlenderComponent<PillarShaftCoreSchema>(PillarShaftCoreSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-pillar-shaft-core", "1.0.0")
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
-    // [TEN052-02] Preserve all measured values and native collection ownership.
-    private val root = componentRoot(from(schema.name), roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)), snapshot))
-    // [TEN052-04] own relocates collection membership and preserves role, region and stable entity attributes.
-    private val body = role("continuous_round_wooden_core", nativeName = "continuous_round_wooden_core",
-        properties = roleProperties(property("aurora_material_region", NativeMetadataType.Text, constant("wood")), snapshot))
-    // [TEN052-03] Resolve one exact saved Material per region, retaining identity/version and unique entity checks.
-    private val wood = materialInput("wood", source = ComponentOutputRef("tenali-wood-material", "1.0.0", "material"),
-        cardinality = Cardinality.exactly(1L))
-    private val shaftOutput = output("shaft_core", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.pillar.shaft_core")), cardinality = Cardinality.exactly(1L))
-    override fun buildChoice() = artistBuild {
-        // [TEN052-05] [TEN052-06] [TEN052-07] [TEN052-08] [TEN052-09] SDK geometry realization owns mesh construction; unused source bevel/cube helper declarations stay retired.
-        val shaft = create(forms.turnedBody(measurements.settings(schema.shaft)), body)
-        appearance.assign(shaft, input(wood), MaterialAssignmentSpec.allChildrenOneSlot(SpecList.of(
-            MaterialRequirement.MetadataEquals(MetadataKey.nativeProperty<String>("aurora_entity_id"),
-                measurements.value(schema.materialEntity)))))
-        output(shaftOutput, shaft)
+    private val owner = MetadataKey.text("aurora_component_id")
+    private val entity = MetadataKey.text("aurora_entity_id")
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.of(listOf("values")), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val componentType = property(MetadataKey.text("aurora_component_type"), constant("model"))
+    private val componentId = property(owner, constant(pillarShaftId))
+    private val rootEntity = from(schema.entity)
+    private val root = role("shaft-core", roleRow(rootEntity, from(schema.name), roleProperties(
+        componentId, componentType, property(entity, rootEntity), snapshot,
+    )))
+    private val shaftEntity = joinText(constant("."), rootEntity, constant(shaftObjectName))
+    private val shaft = role("wooden-core", roleRow(shaftEntity, constant(shaftObjectName), roleProperties(
+        componentId, componentType, property(entity, shaftEntity),
+        property(MetadataKey.text("aurora_role"), constant(shaftObjectName)),
+        property(MetadataKey.text("aurora_material_region"), constant("wood")), snapshot,
+    ), dataName = constant(shaftObjectName)))
+    private val wood = materialInput("wood")
+    private val shaftContract = PortContract(PortCategory.ASSET,
+        FoundationParameterContracts.registered(BlenderAssetTypes.collections, BlenderAssetTypes.collections.id))
+    private val shaftOutput = ports.output("shaft_core", shaftContract, 1L, CardinalityMax.Finite(1L))
+    private lateinit var shaftPort: ArtworkOutputPort<BlenderCollectionAsset, ArtworkCollection>
+
+    init {
+        roleMembers(shaftOutput,
+            EntityRoleMember.Native(root, NativeKind.COLLECTION, EntityRoleVisibility.Export),
+            EntityRoleMember.Native(shaft, NativeKind.OBJECT, EntityRoleVisibility.Closure))
     }
-    // Native metadata observation remains distinct from an edited-geometry inverse.
-    // [TEN052-99] Observe the original owner-tagged stored parameter snapshot, with framework schema validation.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    internal fun bindOutput(component: PreparedComponent<*, *, *, *>, registry: CreativeRegistry) {
+        shaftPort = ArtworkProjections(registry).collection(shaftContract).output(component, shaftOutput)
+    }
+
+    override fun buildChoice() = artistBuild {
+        val binding = measurements.value(schema.woodBindings).value.single()
+        val keys = schema.woodType.schema
+        val source = assemblies.source(wood.key, 0L)
+        require(source.declaredCount == 1L)
+        val reference = source.record(SourceArtifactRecords.codec).value
+        require(reference.inputId == binding.get(keys.input) && reference.componentId == binding.get(keys.component) &&
+            reference.componentVersion == binding.get(keys.version) && reference.outputName == "material" &&
+            binding.get(keys.entity) in reference.entityIds)
+        val material = input(wood).single()
+        val nativeEntity = material.descriptor.properties.properties.single { it.name == entity.name }.value
+        require(nativeEntity == NativeMetadataValue.Text(binding.get(keys.entity)) && binding.get(keys.region) == "wood")
+
+        val collection = assemblies.collection(root)
+        solids.indexed(pillarShaftCoreMesh(measurements, schema), TopologyPolicy.Authored).use { recipe ->
+            create(recipe.withMaterial(material), shaft, collection)
+        }
+        output(shaftPort, assemblies.finishCollection(collection))
+    }
+
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, owner),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+}
+
+class PillarShaftCoreLibrary : CreativeExtension {
+    override fun register(registry: RegistryBuilder) {
+        val foundation = registry.freeze()
+        val profile = foundation.providedBlenderArtistProfile()
+        val author = PillarShaftCore()
+        val prepared = registry.registerComponentAuthor(
+            { author }, PillarShaftCoreSchema::class,
+            ComponentOwner.ProjectLocal(pillarShaftExtension, pillarShaftVersion), pillarShaftId, 1,
+            ComponentAuthorDefaults(profile.reference, PublicationPolicy.Standalone(MetadataPolicy.None)),
+        )
+        author.bindOutput(prepared, foundation)
     }
 }

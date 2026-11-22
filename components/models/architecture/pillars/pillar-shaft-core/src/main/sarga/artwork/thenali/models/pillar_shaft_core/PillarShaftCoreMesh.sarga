@@ -1,0 +1,52 @@
+package artwork.thenali.models.pillar_shaft_core
+
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.Face
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.creative.blender.geometry.model.MeshData
+import aurora.dreamiverse.sarga.creative.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.IndexBuffer
+import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.creative.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.creative.foundation.spatial.model.Point3
+
+internal fun pillarShaftCoreMesh(measurements: Measurements, schema: PillarShaftCoreSchema): MeshData {
+    val radial = measurements.value(schema.radialSegments).value
+    val arc = measurements.value(schema.arcSegments).value
+    val radius = measurements.value(schema.radius).value.inMeters()
+    val edge = measurements.value(schema.edgeRadius).value.inMeters()
+    val height = measurements.value(schema.height).value.inMeters()
+    val space = CoordinateSpaceId("local")
+    val ringsPerArc = Math.addExact(arc, 1L)
+    val rings = Math.multiplyExact(2L, ringsPerArc)
+    val vertexCount = Math.multiplyExact(rings, radial)
+    val wallCount = Math.multiplyExact(rings - 1, radial)
+    val origin = measurements.value(schema.origin)
+    require(origin.value.all { it.inMeters() == 0.0 })
+
+    val vertices = LargeSequence.borrowed(vertexCount, origin::checkActive) { index ->
+        val ring = index / radial
+        val sample = ring % ringsPerArc
+        val arcAngle = (Math.PI / 2.0) * sample / arc
+        val a = edge * StrictMath.sin(arcAngle)
+        val b = edge * StrictMath.cos(arcAngle)
+        val radialAngle = (2.0 * Math.PI) * (index % radial) / radial
+        val lower = ring < ringsPerArc
+        val r = (radius - edge) + if (lower) a else b
+        val z = if (lower) edge - b else (height - edge) + a
+        Point3.meters(space, r * StrictMath.cos(radialAngle), r * StrictMath.sin(radialAngle), z)
+    }
+    val faces = LargeSequence.borrowed(Math.addExact(wallCount, 2L), origin::checkActive) { index ->
+        val corners = when {
+            index < wallCount -> {
+                val k = index % radial
+                val ringStart = index - k
+                val next = ringStart + (k + 1) % radial
+                LargeSequence.of(index, next, next + radial, index + radial)
+            }
+            index == wallCount -> LargeSequence.borrowed(radial, origin::checkActive) { radial - 1 - it }
+            else -> LargeSequence.borrowed(radial, origin::checkActive) { wallCount + it }
+        }
+        Face(IndexBuffer.U32(corners), -1L, if (index < wallCount) FaceShade.Smooth else FaceShade.Flat)
+    }
+    return MeshData(vertices, LargeSequence.empty(), faces, LargeSequence.empty(), LargeSequence.empty())
+}

@@ -62,7 +62,11 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-lion-seat", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-lower-elephant-tile", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-shaft-bead-ring", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-shaft-core", "components"))
+        val pillarShaftCore = GradleLibraries.project(":components:models:architecture:pillars:pillar-shaft-core", "components")
+        apiLibraries.add(pillarShaftCore)
+        extensions.add(GradleExtensions.library(
+            pillarShaftCore, "artwork.thenali.models.pillar_shaft_core.PillarShaftCoreLibrary", "artwork.thenali.pillar-shaft-core", "1.0.0",
+        ))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-stone-body", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-top-rim", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-upper-elephant-tile", "components"))

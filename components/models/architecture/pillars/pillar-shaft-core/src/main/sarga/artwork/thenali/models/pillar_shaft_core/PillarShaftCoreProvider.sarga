@@ -1,0 +1,33 @@
+package artwork.thenali.models.pillar_shaft_core
+
+import aurora.dreamiverse.sarga.creative.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.creative.components.data.model.SchemaDataEncoding
+import aurora.dreamiverse.sarga.creative.components.data.operation.DataSchemas
+import aurora.dreamiverse.sarga.creative.components.schema.model.ComponentOwner
+import aurora.dreamiverse.sarga.creative.foundation.model.CreativeContext
+import aurora.dreamiverse.sarga.creative.foundation.model.CreativeModel
+import aurora.dreamiverse.sarga.creative.foundation.model.CreativeModelProvider
+import aurora.dreamiverse.sarga.creative.foundation.resources.model.ResourceKind
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.HexFormat
+
+class PillarShaftCoreProvider : CreativeModelProvider {
+    override fun buildModel(context: CreativeContext): CreativeModel = context.model(pillarShaftId) {
+        val directory = "src/main/resources/measurement-sets/pillar-shaft-core/construction"
+        val measurement = "$directory/pillar_shaft_core.json"
+        val expectedHash = "1fc4a0366a6060fcfa610f7f978962a466922d03c0e19fa2334b1a31f3d20100"
+        val schema = DataSchemas.prepare(PillarShaftCoreSchema::class,
+            ComponentOwner.ProjectLocal(pillarShaftExtension, pillarShaftVersion), pillarShaftId, 1, context.registry)
+        val storage = checkNotNull(codecContext.storage)
+        val bytes = Files.readAllBytes(context.invocationRoot.resolve(measurement))
+        val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        check(hash == expectedHash) { "Pillar shaft core requires the unchanged authored measurement" }
+        schema.decode(bytes.inputStream(), SchemaDataEncoding(ConfigurationFormat.JSON), storage).use { data ->
+            val keys = schema.declaration
+            check(data.values.get(keys.componentId) == pillarShaftId && data.values.get(keys.componentVersion) == pillarShaftVersion)
+            check(data.values.get(keys.woodBindings).single().get(keys.woodType.schema.input) == "wood")
+        }
+        resource("controls", measurement, ResourceKind.FILE)
+    }
+}
