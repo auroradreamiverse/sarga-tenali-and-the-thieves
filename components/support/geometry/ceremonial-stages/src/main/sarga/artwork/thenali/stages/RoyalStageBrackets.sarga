@@ -1,0 +1,119 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeasuredEdgeFinishSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RawBasisPrismSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.point2RowsBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.point3Binding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.scalarVector3Binding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point2
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Places the authored bracket profile in its column's XZ or YZ plane.
+ * The SDK applies the measured cuts in their declared order and retains the
+ * bracket's editable bevel and weighted-normal modifiers.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageBracket(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageBracketRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageBracketFields,
+    columnIndex: Long,
+    orientation: Int,
+) {
+    val column = measurements[schema.columnCentresXyM].value[columnIndex]
+    val x = column[0L].inMeters()
+    val y = column[1L].inMeters()
+    val z = measurements[schema.topZM].value.inMeters() + measurements[schema.columnClearHeightM].value.inMeters() -
+        measurements[schema.detailGeometryBracketOriginHeightM].value.inMeters()
+    val canopyY = measurements[schema.canopyCentreYM].value.inMeters()
+    val longitudinalSign = if (x < 0.0) 1.0 else -1.0
+    val transverseSign = if (y < canopyY) 1.0 else -1.0
+    val axisU = when (orientation) {
+        0 -> scalarVector3Binding(constant(FiniteScalar(longitudinalSign)), constant(FiniteScalar(0.0)), constant(FiniteScalar(0.0)))
+        1 -> scalarVector3Binding(constant(FiniteScalar(0.0)), constant(FiniteScalar(transverseSign)), constant(FiniteScalar(0.0)))
+        else -> error("The royal stage bracket requires one of its two measured orientations")
+    }
+    val axisV = scalarVector3Binding(constant(FiniteScalar(0.0)), constant(FiniteScalar(0.0)), constant(FiniteScalar(1.0)))
+    val origin = point3Binding(constant(Length.meters(x)), constant(Length.meters(y)), constant(Length.meters(z)),
+        CoordinateSpaceId("local"))
+    val openings = measurements[schema.archBracketOpenworkVoidsLocalXzRadiusM].value
+    val outlineSpace = CoordinateSpaceId("outline")
+    val bracketControls = measurements.settings(RawBasisPrismSpec.bind(
+        point2RowsBinding(from(schema.archBracketLocalProfileXyM), outlineSpace),
+        from(schema.archBracketDepthM), origin, axisU, axisV,
+    ))
+
+    suspend fun prism(
+        controls: RawBasisPrismSpec,
+        role: CollectionFamilyRole,
+        properties: RoleProperties = RoleProperties.Empty,
+    ): ArtworkObject = solids.prism(controls).use { shape ->
+        create(shape.withMaterial(gilt), role, collection, properties)
+    }
+
+    val bracketRole = roles.brackets[orientation].at(measurements, columnIndex)
+    var bracket = prism(bracketControls, bracketRole, roleProperties(
+        property("actual_openwork_void_count", NativeMetadataType.Integer, constant(openings.count)),
+    ))
+    val opening = BooleanDifferenceSpec(
+        ArtistValues.literal("Measured through-scroll opening"),
+        solver = BooleanSolver.Exact,
+        disposition = ModifierDisposition.Apply,
+        operandDisposal = DifferenceOperandDisposal.ObjectOnlyUnlink,
+    )
+    val cutterDepth = ArtistValues.derive(
+        ArtistValues.add(bracketControls.depth, measurements[schema.archBracketOpenworkCutterDepthOutsetM]),
+    )
+    val segments = measurements[schema.archBracketOpenworkOutlineSegments].value
+    val cutterRoles = roles.cutters[Math.toIntExact(columnIndex)][orientation]
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    for (index in 0L until openings.count) {
+        val circle = openings[index]
+        val centreU = circle[0L].inMeters()
+        val centreV = circle[1L].inMeters()
+        val radius = circle[2L].inMeters()
+        val outline = LargeSequence.inline((0L until segments).map { point ->
+            val angle = point * 2.0 * PI / segments
+            val point = Point2(outlineSpace, Length.meters(centreU + radius * cos(angle)), Length.meters(centreV + radius * sin(angle)))
+            ArtistValues.literal(point, Types.point2, registry, context)
+        })
+        val cutter = prism(bracketControls.copy(outline = outline, depth = cutterDepth), cutterRoles.at(measurements, index))
+        bracket = solids.difference(bracket, cutter, opening).singleObject()
+    }
+
+    val finish = MeasuredEdgeFinishSpec.bind(
+        from(schema.detailGeometryBracketBevelM), nativeIntegerBindingFromLong(from(schema.resolutionBevelSegments)),
+        constant("Owned measured edge profile"), constant("Preserve planar normal field"),
+    )
+    details.finishEdges(bracket, measurements.settings(finish))
+}

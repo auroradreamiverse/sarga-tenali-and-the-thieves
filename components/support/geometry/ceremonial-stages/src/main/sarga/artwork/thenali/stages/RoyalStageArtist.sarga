@@ -18,14 +18,9 @@ import aurora.dreamiverse.sarga.creative.components.port.model.*
 import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
 import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
 import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
-import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
-import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
-import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
-import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.UnionOperandDisposal
-import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.UnionSpec
-import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialInput
 import kotlin.math.*
 
 
@@ -41,7 +36,13 @@ enum class RoyalStageKind {
 // Ordinary geometry source helper. Every dimension/motif/profile/pose belongs to
 // the invoking component's exact typed measurements, not this helper.
 class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragments,val v:BoundSourceView,
-    val kind:RoyalStageKind,val root:ArtworkCollection,val materials:Map<String,MaterialInput>,val componentId:String) {
+    val kind: RoyalStageKind,
+    val root: OwnedCollectionRef,
+    val materials: Map<String, MaterialInput>,
+    val componentId: String,
+    private val stoneRoles: RoyalStageStoneRoles,
+    internal val bracketRoles: RoyalStageBracketRoles,
+) {
     val r = v.record("resolution");
     val p = v.record("platform_profiles");
     val o = v.record("ornament_geometry");
@@ -115,90 +116,14 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
     // [TEN059-05] Actual continuous platform body, forward-tier unions, stair voids
     // and measured guardian pedestals preserve source Boolean order.
     suspend fun buildStone() {
-        val layout = RoyalStageStoneLayout(
-            w, d, h, p.metres("foundation_height_m"), bodyWidth, bodyFront, bodyRear,
-            v.metres("tread_m"), detail.metres("boolean_overlap_m"),
-        )
-        val stoneBody = layout.body
-        body = g.box(
-            "platform.body",
-            MetreVector3(stoneBody.centre.x, stoneBody.centre.y, stoneBody.centre.z),
-            MetreVector3(stoneBody.size.x, stoneBody.size.y, stoneBody.size.z),
-            "stone",
-            0.0,
-            r.count("bevel_segments")
-        )
-
-        // The source adds tiers in measurement order where they extend beyond the recessed body.
-        val tierUnion = UnionSpec(
-            BooleanSolver.Exact,
-            ArtistValues.literal("Union recessed-wing stair tier"),
-            operandDisposal = UnionOperandDisposal.ObjectOnlyUnlink,
-        )
-        for (index in 0L until min(fronts.size, min(tops.size, stairWidths.size))) {
-            val tier = layout.forwardTier(fronts[index], tops[index], stairWidths[index]) ?: continue
-            val step = g.box(
-                "construction.forward_step_" + index.toString().padStart(2, '0'),
-                MetreVector3(tier.centre.x, tier.centre.y, tier.centre.z),
-                MetreVector3(tier.size.x, tier.size.y, tier.size.z),
-                "stone",
-                0.0,
-                r.count("bevel_segments")
-            )
-            body = art.solids.union(body, LargeSequence.of(step), tierUnion).singleObject()
-        }
-
-        // Remove each stair void from the previous result before adding the guardian pedestals.
-        for (index in 0L until v.count("steps") - 1L) {
-            val void = layout.voidAboveTread(fronts[index], tops[index], stairWidths[index])
-            val cutter = g.box(
-                "construction.stair_void_" + index.toString().padStart(2, '0'),
-                MetreVector3(void.centre.x, void.centre.y, void.centre.z),
-                MetreVector3(void.size.x, void.size.y, void.size.z),
-                "stone",
-                0.0,
-                r.count("bevel_segments")
-            )
-            body = art.solids.difference(
-                body,
-                cutter,
-                BooleanDifferenceSpec(
-                    ArtistValues.literal("Measured stair void " + index.toString().padStart(2, '0')),
-                    solver = BooleanSolver.Exact,
-                    disposition = ModifierDisposition.Apply,
-                    operandDisposal = DifferenceOperandDisposal.ObjectOnlyUnlink,
-                ),
-            ).singleObject()
-        }
-
-        // Match the source order by adding each pedestal and then placing its relief.
-        val guardians = v.metreVectors64("guardian_lion_local_centres_xyz_m")
-        for (index in 0L until guardians.size) {
-            val centre = guardians[index]
-            val supportSize = v.record("guardian_supports").metreScalars("width_depth_m")
-            val pedestalBox = layout.guardianPedestal(centre.x, centre.y, supportSize[0L], supportSize[1L])
-            val pedestal = g.box(
-                "construction.guardian_pedestal_" + index.toString().padStart(2, '0'),
-                MetreVector3(pedestalBox.centre.x, pedestalBox.centre.y, pedestalBox.centre.z),
-                MetreVector3(pedestalBox.size.x, pedestalBox.size.y, pedestalBox.size.z),
-                "stone",
-                0.0,
-                r.count("bevel_segments")
-            );
-            body = art.solids.union(
-                body,
-                LargeSequence.of(pedestal),
-                UnionSpec(
-                    BooleanSolver.Exact,
-                    ArtistValues.literal("Union measured guardian pedestal " + index.toString().padStart(2, '0')),
-                    operandDisposal = UnionOperandDisposal.ObjectOnlyUnlink,
-                ),
-            ).singleObject()
+        val platform = art.buildRoyalStageStonePlatform(
+            root, stoneRoles, materials.getValue("stone"), schema,
+        ) { index, pedestal ->
             g.maskRelief(
                 "platform.guardian_pedestal_" + index.toString().padStart(2, '0') + ".flower",
                 native(
-                    centre.x,
-                    centre.y - supportSize[1L] / 2.0 - detail.metres("relief_face_offset_m"),
+                    pedestal.x,
+                    pedestal.y - pedestal.depth / 2.0 - detail.metres("relief_face_offset_m"),
                     h - v.metres("rise_m")
                 ),
                 pixels(glyph),
@@ -208,16 +133,9 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
                 "gilt"
             )
         }
-        g.bevel(body, v.metres("plinth_bevel_m"), r.count("bevel_segments"))
-        val foundationBox = layout.foundation
-        foundation = g.box(
-            "platform.foundation",
-            MetreVector3(foundationBox.centre.x, foundationBox.centre.y, foundationBox.centre.z),
-            MetreVector3(foundationBox.size.x, foundationBox.size.y, foundationBox.size.z),
-            "stone",
-            p.metres("base_bevel_m"),
-            r.count("bevel_segments")
-        )
+        body = platform.body
+        foundation = platform.foundation
+
         // [TEN039-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
         // [TEN060-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
         // [TEN059-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.

@@ -1,0 +1,93 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.joinText
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+
+/** Declares the original stone object names and IDs within the stage component's collection output. */
+class RoyalStageStoneRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    treadCount: ValueBinding<Long>,
+    stepCount: ValueBinding<Long>,
+    guardianCount: ValueBinding<Long>,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    val body: RoleFamily
+    val foundation: RoleFamily
+    val forwardTiers: RoleFamily
+    val stairVoids: RoleFamily
+    val guardianPedestals: RoleFamily
+
+    init {
+        fun named(key: String, prefix: String, count: ValueBinding<Long>, indexed: Boolean): RoleFamily =
+            register(roleFamily(key, count, indexBindings {
+                val name = if (indexed) indexedName(constant(prefix), indexValue(), minimumDigits = 2L)
+                    else constant(prefix)
+                stageMeshRole(namespace, componentId, componentVersion, name, "stone")
+            }))
+
+        body = named("stage-stone-body", "platform.body", constant(1L), indexed = false)
+        foundation = named("stage-stone-foundation", "platform.foundation", constant(1L), indexed = false)
+        forwardTiers = named("stage-stone-forward-tiers", "construction.forward_step_", treadCount, indexed = true)
+        stairVoids = named("stage-stone-stair-voids", "construction.stair_void_", stepCount, indexed = true)
+        guardianPedestals = named("stage-stone-guardians", "construction.guardian_pedestal_", guardianCount, indexed = true)
+    }
+}
+
+/** Names both bracket orientations at each column and their separately owned temporary cutters. */
+class RoyalStageBracketRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    columnCount: ValueBinding<Long>,
+    openingCount: ValueBinding<Long>,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    internal val brackets = (0..1).map { orientation ->
+        val suffix = ".cusped_bracket_0$orientation"
+        register(roleFamily("stage-brackets-$orientation", columnCount, indexBindings {
+            val name = joinText(constant(""), indexedName(constant("column_"), indexValue(), minimumDigits = 2L),
+                constant(suffix))
+            stageMeshRole(namespace, componentId, componentVersion, name, "gilt")
+        }))
+    }
+
+    internal val cutters = (0..3).map { column ->
+        (0..1).map { orientation ->
+            val prefix = "construction.column_0$column.openwork_0${orientation}_"
+            register(roleFamily("stage-opening-$column-$orientation", openingCount, indexBindings {
+                val name = indexedName(constant(prefix), indexValue(), minimumDigits = 2L)
+                stageMeshRole(namespace, componentId, componentVersion, name, "gilt")
+            }))
+        }
+    }
+}
+
+private fun stageMeshRole(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    name: ValueBinding<String>,
+    material: String,
+) = roleRow(
+    joinText(constant("."), namespace, name),
+    name,
+    dataName = joinText(constant("."), name, constant("mesh")),
+    properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, joinText(constant("."), namespace, name)),
+        property("aurora_component_id", NativeMetadataType.Text, constant(componentId)),
+        property("aurora_component_version", NativeMetadataType.Text, constant(componentVersion)),
+        property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+        property("aurora_material_region", NativeMetadataType.Text, constant(material)),
+    ),
+)

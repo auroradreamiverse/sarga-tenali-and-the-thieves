@@ -16,11 +16,6 @@ import aurora.dreamiverse.sarga.creative.components.port.model.*
 import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
 import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
 import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
-import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
-import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
-import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import kotlin.math.*
 
 
@@ -221,54 +216,8 @@ public suspend fun RoyalStageArtist.buildSupports() {
         ) {
             val ax = axes.first;
             val ay = axes.second;
-            val origin = native(x, y, supportTop - detail.metres("bracket_origin_height_m"));
-            val u = native(ax.toDouble(), ay.toDouble(), 0.0)
-            var bracket = g.prism(
-                "$prefix.cusped_bracket_" + k.toString().padStart(2, '0'),
-                v.metrePairs("arch_bracket_local_profile_xy_m"),
-                v.metres("arch_bracket_depth_m"),
-                origin,
-                u,
-                native(0.0, 0.0, 1.0),
-                "gilt",
-                0.0,
-                r.count("bevel_segments")
-            )
+            art.buildRoyalStageBracket(root, bracketRoles, materials.getValue("gilt"), schema, index, k)
 
-            // Apply and unlink each cutter before drilling the next opening in the same bracket.
-            val opening = BooleanDifferenceSpec(
-                ArtistValues.literal("Measured through-scroll opening"),
-                solver = BooleanSolver.Exact,
-                disposition = ModifierDisposition.Apply,
-                operandDisposal = DifferenceOperandDisposal.ObjectOnlyUnlink,
-            )
-            val openwork = v.record("arch_bracket_openwork");
-            val voids = openwork.metreVectors64("voids_local_xz_radius_m")
-            for (voidIndex in 0L until voids.size) {
-                val circle = voids[voidIndex];
-                val outline = art.values.vector2dBuilder()
-                for (number in 0L until openwork.count("outline_segments")) {
-                    val theta = number * 2.0 * PI / openwork.count("outline_segments");
-                    outline.append(
-                        MetreVector2(circle.x + circle.z * cos(theta), circle.y + circle.z * sin(theta))
-                    )
-                }
-                val cutter = g.prism(
-                    "construction.$prefix.openwork_" + k.toString().padStart(2, '0') + "_" + voidIndex.toString()
-                        .padStart(2, '0'),
-                    outline.freeze(),
-                    v.metres("arch_bracket_depth_m") + openwork.metres("cutter_depth_outset_m"),
-                    origin,
-                    u,
-                    native(0.0, 0.0, 1.0),
-                    "gilt",
-                    0.0,
-                    r.count("bevel_segments")
-                )
-                bracket = art.solids.difference(bracket, cutter, opening).singleObject()
-            }
-            art.assemblies.properties.integer(bracket, "actual_openwork_void_count", voids.size);
-            g.bevel(bracket, detail.metres("bracket_bevel_m"), r.count("bevel_segments"))
             val points = art.values.curvePointBuilder()
             for (q in 0L until detail.count("bracket_scroll_samples")) {
                 val s = q.toDouble() / (detail.count("bracket_scroll_samples") - 1L);

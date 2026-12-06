@@ -1,6 +1,14 @@
 package artwork.thenali.models.priest_stage
 
 
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.sequenceCountBinding
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+
 import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
 import aurora.dreamiverse.sarga.creative.blender.component.model.*
 import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
@@ -76,12 +84,19 @@ class PriestStage : ArtistBlenderComponent<PriestStageSchema>(PriestStageSchema:
         source = ComponentOutputSource("tenali-court-stage-surfaces", "1.0.0", "pearl"),
         cardinality = Cardinality.exactly(1L)
     )
-    val out_complete_stage = output(
-        "complete_stage",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.stage.priest.complete_stage")),
-        cardinality = Cardinality.exactly(1L)
-    )
+    private val completeStageEntity = "tenali.stage.priest.complete_stage"
+    private val completeStageRoot = role(completeStageEntity, "complete_stage")
+    val out_complete_stage = collectionOutput("complete_stage", completeStageRoot)
+    private val stoneRoles = RoyalStageStoneRoles(
+        from(schema.entityNamespace), identity.id, identity.version,
+        sequenceCountBinding(from(schema.stairTreadFrontsYM)),
+        from(schema.steps), sequenceCountBinding(from(schema.guardianLionLocalCentresXyzM)),
+    ) { family -> declareRoleFamily(family, out_complete_stage.key, NativeKind.OBJECT) }
+    private val bracketRoles = RoyalStageBracketRoles(
+        from(schema.entityNamespace), identity.id, identity.version,
+        sequenceCountBinding(from(schema.columnCentresXyM)),
+        sequenceCountBinding(from(schema.archBracketOpenworkVoidsLocalXzRadiusM)),
+    ) { family -> declareRoleFamily(family, out_complete_stage.key, NativeKind.OBJECT) }
     val collectionOutputs = mapOf("complete_stage" to out_complete_stage)
     val in_source_0 = input(
         "approved-source-0",
@@ -151,15 +166,15 @@ class PriestStage : ArtistBlenderComponent<PriestStageSchema>(PriestStageSchema:
             materialFieldMatch("default_value",source.scalarBinding("stone_surface_regions/default_value")),
             materialFieldMatch("riser_value",source.scalarBinding("stone_surface_regions/riser_value")),
             materialFieldMatch("empty_slots_disable",source.booleanBinding("stone_surface_regions/empty_slots_disable"))),StoredJsonSelectedFieldEqualityV1)
-        val declaration=declaredOutputs.first()
-        val root=assemblies.collection(role(source.text("entity_namespace"),nativeName=constant(declaration.name),properties=roleProperties(
-            property("aurora_entity_id",NativeMetadataType.Text,constant(declaration.entities.first().entityId)),
+        val root = assemblies.collection(completeStageRoot)
+        assemblies.applyProperties(root, roleProperties(
+            property("aurora_entity_id",NativeMetadataType.Text,constant(completeStageEntity)),
             property("aurora_component_id",NativeMetadataType.Text,constant(identity.id)),
             property("aurora_component_version",NativeMetadataType.Text,constant(identity.version)),
             property("aurora_component_type",NativeMetadataType.Text,constant("model")),parameters,
             recordProperty("contact_frames_json",source.scope("contact_frames"),PythonJsonSortedUtf8),
-            artifactReferencesProperty("aurora_source_artifacts_json",admitted.records,PythonJsonSortedUtf8))))
-        RoyalStageArtist(this,schema,source,RoyalStageKind.PRIEST,root,materialMap,identity.id).compose()
+            artifactReferencesProperty("aurora_source_artifacts_json",admitted.records,PythonJsonSortedUtf8)))
+        RoyalStageArtist(this, schema, source, RoyalStageKind.PRIEST, root, materialMap, identity.id, stoneRoles, bracketRoles).compose()
         output(collectionOutputs.values.first(),assemblies.finishCollection(root))
     }
     override fun captureChoice()=artistCapture {
