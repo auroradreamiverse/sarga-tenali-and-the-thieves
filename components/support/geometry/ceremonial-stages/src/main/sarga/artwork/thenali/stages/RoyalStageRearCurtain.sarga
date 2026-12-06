@@ -1,0 +1,115 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.authoring.MeasuredTextileGridValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.MeasuredCurtainSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.NativeTextileSamplingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.ParameterLengthStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.ParameterPointStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.ParameterWeightStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.TextileAvoidance
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.TextileAvoidanceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.TextileFoldLayerSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+
+/** Declares the authored rear curtain in the stage's own `complete_stage` output. */
+fun rearCurtainRole(namespace: ValueBinding<String>, componentId: String, componentVersion: String): RoleFamily =
+    roleFamily("rear_curtain", constant(1L), indexBindings {
+        royalStageGeometryRole(namespace, componentId, componentVersion, constant("rear_curtain"), "crimson_silk")
+    })
+
+/**
+ * Places the rear curtain on the source's vertical carrier using the measured
+ * folds and ordered post clearances. Sarga owns grid topology, UVs and the
+ * editable thickness. The returned owned cloth remains available for the hem.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageRearCurtain(
+    collection: OwnedCollectionRef,
+    role: RoleFamily,
+    silk: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+): ArtworkObject {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val local = CoordinateSpaceId("local")
+    fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    fun point(x: Double, y: Double, z: Double) =
+        ArtistValues.literal(Point3.meters(local, x, y, z), Types.point3, registry, context)
+    fun scalar(value: Double) = ArtistValues.scalar(value)
+
+    // The hem is the final row of the native grid. Keep the source's lower bound on samples per fold.
+    val drop = measurements[schema.rearCurtainWidthDropM].value[1L]
+    val y = measurements[schema.textileGeometryRearCurtainYM].value.inMeters()
+    val bottom = measurements[schema.textileGeometryRearBottomHemZM].value.inMeters()
+    val pleats = measurements[schema.rearCurtainPleatCount].value
+    val columns = maxOf(measurements[schema.resolutionClothU].value, Math.multiplyExact(pleats, 8L))
+    val path = LargeSequence.of(
+        ParameterPointStationSpec(scalar(0.0), point(0.0, y, bottom + drop.inMeters())),
+        ParameterPointStationSpec(scalar(1.0), point(0.0, y, bottom)),
+    )
+    val widths = measurements[schema.textileGeometryRearWidthProfileTM].value.mapValues { station ->
+        ParameterLengthStationSpec(scalar(station.get(schema.widthPosition).value), length(station.get(schema.widthMetres)))
+    }
+
+    // Every post starts at the landing height and uses the same authored cross-section.
+    val postProfile = measurements[schema.clothClearanceRadiusHeightProfileM].value.mapValues { station ->
+        MetricLatheStationSpec(length(station[0L]), length(station[1L]))
+    }
+    val landing = measurements[schema.topZM].value.inMeters()
+    val avoidances = measurements[schema.columnCentresXyM].value.mapValues { centre ->
+        TextileAvoidanceSpec(point(centre[0L].inMeters(), centre[1L].inMeters(), landing), postProfile)
+    }
+    val avoidance = when (val mode = measurements[schema.textileGeometryRearAvoidanceMode].value) {
+        "carrier" -> TextileAvoidance.Carrier
+        "positive_y_graph" -> TextileAvoidance.PositiveYGraph
+        else -> error("Unknown authored rear curtain avoidance mode '$mode'")
+    }
+
+    // Fold weights are positional pairs, so each layer retains its original interpolation.
+    val layer = schema.layer
+    val layers = measurements[schema.textileGeometryRearFoldLayers].value.mapValues { row ->
+        TextileFoldLayerSpec(
+            scalar(row.get(layer.cycles).toDouble()),
+            ArtistValues.literal(row.get(layer.phase), Types.angle, registry, context),
+            row.get(layer.weights).mapValues { station ->
+                ParameterWeightStationSpec(scalar(station[0L].value), scalar(station[1L].value))
+            },
+            scalar(row.get(layer.power).value), scalar(row.get(layer.rounding).value),
+        )
+    }
+    val curtain = MeasuredCurtainSpec(
+        path, widths, length(drop), measurements[schema.rearCurtainPleatAmplitudeM],
+        measurements[schema.clothThicknessM], measurements[schema.textileGeometryRearAvoidancePaddingM],
+        measurements[schema.textileGeometryMinimumClothBendRadiusM], scalar(pleats.toDouble()),
+        ArtistValues.scalarVector3(scalar(1.0), scalar(0.0), scalar(0.0)),
+        NativeTextileSamplingSpec(ArtistValues.literal(columns), measurements[schema.resolutionClothV]),
+        avoidances, ArtistValues.literal(avoidance), layers,
+    )
+    val cloth = textiles.curtain(curtain).use { recipe ->
+        create(recipe.withMaterial(silk), role.at(measurements, 0L), collection)
+    }
+    return textiles.bindGridProperties(cloth, roleProperties(
+        resultProperty("actual_carrier_rows_preserve_vertex_order", MeasuredTextileGridValues.carrierRowsOrdered,
+            NativeMetadataType.Boolean),
+        resultProperty("actual_cloth_metric_uv", MeasuredTextileGridValues.metricUv, NativeMetadataType.Boolean),
+    ))
+}

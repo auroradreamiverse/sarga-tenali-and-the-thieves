@@ -9,6 +9,8 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Art
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.OvalClothStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.OvalProfileClothSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeasuredEdgeFinishSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
@@ -26,6 +28,7 @@ import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -119,6 +122,45 @@ internal suspend fun BlenderArtwork.buildRoyalStageCorniceAndSoffit(
         Vec3(width - 2.0 * inset, depth - 2.0 * inset, thickness),
         roles.soffit.at(measurements, 0L),
     )
+}
+
+/**
+ * Builds the oval red roof from its measured seam profiles. Check the
+ * declared lower and upper dimensions against the actual profile endpoints
+ * before giving that same profile to the Sarga textile recipe.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageRaisedHip(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageRoofRoles,
+    silk: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+): ArtworkObject {
+    val profile = measurements[schema.roofGeometryClothHipRadiiXyZM].value
+    val lower = measurements[schema.roofGeometryHipLowerWidthDepthM].value
+    val upper = measurements[schema.roofGeometryHipUpperWidthDepthM].value
+    val range = measurements[schema.roofGeometryHipZRangeM].value
+    val first = profile[0L]
+    val last = profile[profile.count - 1L]
+    for (axis in 0L..1L) {
+        require(abs(2.0 * first[axis].inMeters() - lower[axis].inMeters()) < 1e-8)
+        require(abs(2.0 * last[axis].inMeters() - upper[axis].inMeters()) < 1e-8)
+    }
+    require(first[2L].inMeters() == range[0L].inMeters() && last[2L].inMeters() == range[1L].inMeters())
+
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val centre = Point3.meters(CoordinateSpaceId("local"), 0.0, measurements[schema.canopyCentreYM].value.inMeters(), 0.0)
+    fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+
+    val folds = measurements[schema.roofGeometryRedHipFoldCount].value
+    val segments = maxOf(measurements[schema.resolutionRoundSegments].value, Math.multiplyExact(folds, 8L))
+    val cloth = OvalProfileClothSpec(
+        ArtistValues.literal(centre, Types.point3, registry, context),
+        profile.mapValues { station -> OvalClothStationSpec(length(station[0L]), length(station[1L]), length(station[2L])) },
+        ArtistValues.scalar(folds.toDouble()), measurements[schema.roofGeometryHipFoldAmplitudeM],
+        measurements[schema.clothThicknessM], ArtistValues.literal(segments),
+    )
+    return textiles.ovalProfile(cloth).use { create(it.withMaterial(silk), roles.raisedHip.at(measurements, 0L), collection) }
 }
 
 /** Creates the dome surface used by the later fitted carvings and ribs. */

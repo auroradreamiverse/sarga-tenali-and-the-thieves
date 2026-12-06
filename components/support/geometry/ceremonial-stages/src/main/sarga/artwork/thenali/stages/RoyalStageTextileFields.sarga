@@ -1,0 +1,71 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.TupleType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+
+/** One authored rear-curtain fold layer, including the four weights in their source order. */
+class RoyalStageRearFold : ConfigurationSchema() {
+    private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+    val cycles = required("cycles", IntegerType())
+    val phase = required("phase_rad", AngleType(AngleUnit.RADIAN))
+    val power = required("shape_power", scalar)
+    val rounding = required("rounding_fraction", scalar)
+    val weights = required("weight_profile_t", ListType(ListType(scalar, minimum = 2L, maximum = 2L),
+        minimum = 4L, maximum = 4L))
+}
+
+/**
+ * Preserves each variant's measured rear curtain and clearance profile. The
+ * dimensions are read in metres and the scalar stations retain binary64 precision.
+ */
+abstract class RoyalStageTextileFields(
+    treadCount: Long,
+    guardianCount: Long,
+    exactBracketProfilePairs: Boolean,
+    finialStations: Long,
+    exactFinialProfilePairs: Boolean,
+    hasSoffitClearance: Boolean,
+    clearanceStations: Long,
+    shaftBandCount: Long = 5L,
+) : RoyalStageColumnFields(
+    treadCount, guardianCount, exactBracketProfilePairs, finialStations,
+    exactFinialProfilePairs, hasSoffitClearance, shaftBandCount,
+) {
+    private val textile = scope("values.textile_geometry")
+    private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+    private val widthStation = TupleType(scalar, metres)
+    internal val widthPosition = widthStation.element(0L, scalar)
+    internal val widthMetres = widthStation.element(1L, metres)
+    private val rearLayer = RecordType(RoyalStageRearFold::class)
+    internal val layer = rearLayer.schema
+
+    val rearCurtainWidthDropM = optional("values.rear_curtain_width_drop_m", pairOfMetres)
+    val rearCurtainPleatCount = optional("values.rear_curtain_pleat_count", IntegerType())
+    val rearCurtainPleatAmplitudeM = optional("values.rear_curtain_pleat_amplitude_m", metres)
+    val clothThicknessM = optional("values.cloth_thickness_m", metres)
+    val resolutionClothU = optional("values.resolution.cloth_u", IntegerType())
+    val resolutionClothV = optional("values.resolution.cloth_v", IntegerType())
+    val clothClearanceRadiusHeightProfileM = optional("values.cloth_clearance_radius_height_profile_m", ListType(
+        pairOfMetres, minimum = clearanceStations, maximum = clearanceStations,
+    ))
+
+    val textileGeometryRearBottomHemZM = textile.optional("rear_bottom_hem_z_m", metres)
+    val textileGeometryRearCurtainYM = textile.optional("rear_curtain_y_m", metres)
+    val textileGeometryRearAvoidancePaddingM = textile.optional("rear_avoidance_padding_m", metres)
+    val textileGeometryMinimumClothBendRadiusM = textile.optional("minimum_cloth_bend_radius_m", metres)
+    val textileGeometryRearWidthProfileTM = textile.optional("rear_width_profile_t_m", ListType(
+        widthStation, minimum = 2L, maximum = 2L,
+    ))
+    val textileGeometryRearAvoidanceMode = textile.optional("rear_avoidance_mode", StringType())
+    val textileGeometryRearFoldLayers = textile.optional("rear_fold_layers", ListType(
+        rearLayer, minimum = 2L, maximum = 2L,
+    ))
+}
