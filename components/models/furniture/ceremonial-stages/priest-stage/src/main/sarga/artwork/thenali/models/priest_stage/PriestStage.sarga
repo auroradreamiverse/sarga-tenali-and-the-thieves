@@ -2,11 +2,24 @@ package artwork.thenali.models.priest_stage
 
 
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.sequenceCountBinding
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 
 import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
@@ -42,48 +55,13 @@ import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
 class PriestStage : ArtistBlenderComponent<PriestStageSchema>(PriestStageSchema::class) {
     // [TEN059-01] Component-owned identity/ports; the separate schema owns only configuration.
     override val identity = ComponentIdentity("tenali-court-priest-stage", "1.0.0")
-    val in_stone_material = input(
-        "stone_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-stage-surfaces", "1.0.0", "stage_stone"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_gilt_material = input(
-        "gilt_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_crimson_silk_material = input(
-        "crimson_silk_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-stage-surfaces", "1.0.0", "crimson_silk"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_crimson_lacquer_material = input(
-        "crimson_lacquer_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-stage-surfaces", "1.0.0", "crimson_lacquer"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_emerald_material = input(
-        "emerald_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-stage-surfaces", "1.0.0", "emerald"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_ruby_material = input(
-        "ruby_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-stage-surfaces", "1.0.0", "ruby"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_pearl_material = input(
-        "pearl_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-stage-surfaces", "1.0.0", "pearl"),
-        cardinality = Cardinality.exactly(1L)
-    )
+    val in_stone_material = materialInput("stone_material")
+    val in_gilt_material = materialInput("gilt_material")
+    val in_crimson_silk_material = materialInput("crimson_silk_material")
+    val in_crimson_lacquer_material = materialInput("crimson_lacquer_material")
+    val in_emerald_material = materialInput("emerald_material")
+    val in_ruby_material = materialInput("ruby_material")
+    val in_pearl_material = materialInput("pearl_material")
     private val completeStageEntity = "tenali.stage.priest.complete_stage"
     private val completeStageRoot = role(completeStageEntity, "complete_stage")
     val out_complete_stage = collectionOutput("complete_stage", completeStageRoot)
@@ -151,38 +129,36 @@ class PriestStage : ArtistBlenderComponent<PriestStageSchema>(PriestStageSchema:
         cardinality = Cardinality.exactly(1L)
     )
 
-    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val contactFrames = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("contact_frames_json"), FieldPath.parse("/values/contact_frames"), ConfigurationFormat.JSONSortedKeys,
+    ))
     override fun buildChoice()=artistBuild {
         val source=measurements.boundView(schema.artistBindings)
         files.backupVersions(0L)
-        // EVERY original row appends its named material,including duplicates;last region assignment wins.
-        // This uses the published default and deliberately has no furniture container-reuse policy.
-        val admitted=assets.verifiedNamedMaterials(source.records("surface_bindings").map { b ->
-            VerifiedMaterialBindingSpec(region=b.text("region"),source=VerifiedEntityMaterialLoadSpec(
-                inputId=b.text("input_id"),nativeName=b.text("output_name"),producerComponent=b.text("component_id"),
-                producerVersion=b.text("version"),output=b.text("output_name"),entity=b.text("entity_id"),
-                parameterDigest=b.text("runtime_parameter_sha256"),entityProperty=MetadataKey.nativeProperty("aurora_entity_id",NativeMetadataType.Text),
-                parameterProperty=MetadataKey.nativeProperty("aurora_parameters_json",NativeMetadataType.Text),method=ArtifactBytesEntityOwnerStoredParametersV1)) })
-        val materialMap=source.records("surface_bindings").associate { it.text("region") to admitted.material(it.text("region")) }
-        observations.requireMaterialRecordFields(materialMap.getValue("stone"),"aurora_geometry_region_contract_json",listOf(
-            materialFieldMatch("attribute_prefix",source.textBinding("stone_surface_regions/attribute_prefix")),
-            materialFieldMatch("slot_count",source.integerBinding("stone_surface_regions/slot_count")),
-            materialFieldMatch("default_value",source.scalarBinding("stone_surface_regions/default_value")),
-            materialFieldMatch("riser_value",source.scalarBinding("stone_surface_regions/riser_value")),
-            materialFieldMatch("empty_slots_disable",source.booleanBinding("stone_surface_regions/empty_slots_disable"))),StoredJsonSelectedFieldEqualityV1)
+        // Use the authored row order for provenance, then select the material per region.
+        val admitted = assets.verifiedNamedMaterials(schema.materialBindings(measurements))
+        assets.requireMaterialRecord(admitted.material("stone"), schema.stoneRegionContract)
+        val materialMap = admitted.entries().mapValues { (_, material) -> material.single() }
+
         val root = assemblies.collection(completeStageRoot)
         assemblies.applyProperties(root, roleProperties(
             property("aurora_entity_id",NativeMetadataType.Text,constant(completeStageEntity)),
             property("aurora_component_id",NativeMetadataType.Text,constant(identity.id)),
             property("aurora_component_version",NativeMetadataType.Text,constant(identity.version)),
             property("aurora_component_type",NativeMetadataType.Text,constant("model")),parameters,
-            recordProperty("contact_frames_json",source.scope("contact_frames"),PythonJsonSortedUtf8),
-            artifactReferencesProperty("aurora_source_artifacts_json",admitted.records,PythonJsonSortedUtf8)))
+            contactFrames,
+            resultProperty("aurora_source_artifacts_json", admitted.records,
+                NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys)),
+        ))
         RoyalStageArtist(this, schema, source, RoyalStageKind.PRIEST, root, materialMap, identity.id, stoneRoles, bracketRoles, roofRoles).compose()
-        output(collectionOutputs.values.first(),assemblies.finishCollection(root))
+        output(out_complete_stage, assemblies.finishCollection(root))
     }
-    override fun captureChoice()=artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }

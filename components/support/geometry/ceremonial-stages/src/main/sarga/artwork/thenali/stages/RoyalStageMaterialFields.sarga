@@ -1,0 +1,103 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.authoring.materialFieldMatch
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.authoring.materialRecordMatch
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+
+/** Describes one authored occurrence of a material input in a stage's ordered surface bindings. */
+class RoyalStageMaterialRow : ConfigurationSchema() {
+    val inputId = required("input_id", StringType())
+    val componentId = required("component_id", StringType())
+    val version = required("version", StringType())
+    val measurementId = optional("measurement_id", StringType())
+    val outputName = required("output_name", StringType())
+    val entityId = required("entity_id", StringType())
+    val region = required("region", StringType())
+    val runtimeParameterDigest = required("runtime_parameter_sha256", StringType())
+}
+
+/**
+ * Keeps the three stages' material selection fields and five stone compatibility expectations
+ * on their original measurement paths. The selected material and artifact records come from Sarga.
+ */
+abstract class RoyalStageMaterialFields(
+    treadCount: Long,
+    guardianCount: Long,
+    exactBracketProfilePairs: Boolean,
+    finialStations: Long,
+    exactFinialProfilePairs: Boolean,
+    hasSoffitClearance: Boolean,
+) : RoyalStageRoofFields(
+    treadCount, guardianCount, exactBracketProfilePairs, finialStations,
+    exactFinialProfilePairs, hasSoffitClearance,
+) {
+    private val materialRow = RecordType(RoyalStageMaterialRow::class)
+    private val surfaceBindings = optional("values.surface_bindings", ListType(materialRow, minimum = 7L, maximum = 7L))
+    private val regions = scope("values.stone_surface_regions")
+    val stoneSurfaceRegionsAttributePrefix = regions.optional("attribute_prefix", StringType())
+    val stoneSurfaceRegionsSlotCount = regions.optional("slot_count", IntegerType())
+    val stoneSurfaceRegionsDefaultValue = regions.optional("default_value", ScalarType.binary64(PrecisionConversion.AllowRounding))
+    val stoneSurfaceRegionsRiserValue = regions.optional("riser_value", ScalarType.binary64(PrecisionConversion.AllowRounding))
+    val stoneSurfaceRegionsEmptySlotsDisable = regions.optional("empty_slots_disable", BooleanType())
+
+    val stoneRegionContract = materialRecordMatch(
+        MetadataKey.text("aurora_geometry_region_contract_json"),
+        LargeSequence.of(
+            materialFieldMatch("attribute_prefix", from(stoneSurfaceRegionsAttributePrefix)),
+            materialFieldMatch("slot_count", from(stoneSurfaceRegionsSlotCount)),
+            materialFieldMatch("default_value", from(stoneSurfaceRegionsDefaultValue)),
+            materialFieldMatch("riser_value", from(stoneSurfaceRegionsRiserValue)),
+            materialFieldMatch("empty_slots_disable", from(stoneSurfaceRegionsEmptySlotsDisable)),
+        ),
+    )
+
+    /**
+     * Converts the admitted rows into SDK specs in original order. Each row selects one exact native
+     * material name and producer output, the authored entity ID, and the independent parameter digest.
+     * Sarga uses the declared input occurrence to check the actual saved artifact.
+     */
+    fun materialBindings(measurements: Measurements): LargeSequence<VerifiedMaterialBindingSpec> {
+        val fields = materialRow.schema
+        val entityProperty = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val parameters = MetadataKey.text("aurora_parameters_json")
+        val materialRows = measurements.rows(surfaceBindings)
+
+        return LargeSequence.inline(materialRows.map { row ->
+            val values = row.values
+            val output = ArtistValues.literal(values[fields.outputName])
+            VerifiedMaterialBindingSpec(
+                region = ArtistValues.literal(values[fields.region]),
+                source = VerifiedNamedMaterialLoadSpec(
+                    inputId = ArtistValues.literal(values[fields.inputId]),
+                    nativeName = output,
+                    producerComponent = ArtistValues.literal(values[fields.componentId]),
+                    producerVersion = ArtistValues.literal(values[fields.version]),
+                    output = output,
+                    entity = ArtistValues.literal(values[fields.entityId]),
+                    parameterDigest = ArtistValues.literal(values[fields.runtimeParameterDigest]),
+                    entityProperty = entityProperty,
+                    parameterProperty = parameters,
+                ),
+            )
+        })
+    }
+}
