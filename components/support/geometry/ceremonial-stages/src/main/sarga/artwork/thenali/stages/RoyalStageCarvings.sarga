@@ -5,6 +5,8 @@ import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LiteralMaskReliefSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MaskCellRunSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
@@ -15,9 +17,65 @@ import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.operation.SourceVectorMath
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+
+/**
+ * Places the gilded literal reliefs around one column. The measured raster
+ * and its gilt mesh are shared, while each relief keeps its own native placement.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageBaseCarvings(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageColumnRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageColumnFields,
+    index: Long,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val local = CoordinateSpaceId("local")
+    val zero = ArtistValues.literal(Point3.meters(local, 0.0, 0.0, 0.0), Types.point3, registry, context)
+    val xy = measurements[schema.columnCentresXyM].value[index]
+    val x = xy[0L].inMeters()
+    val y = xy[1L].inMeters()
+    val landing = measurements[schema.topZM].value.inMeters()
+    val post = Math.toIntExact(index)
+
+    // Every base carving uses the same literal raster and material. Each one follows
+    // the measured slope and receives its own space between the relief and the base.
+    val carvingCount = measurements[schema.supportCarvingBaseRepeatCount].value
+    val carvingZ = landing + measurements[schema.supportCarvingBaseHeightAboveLandingM].value.inMeters()
+    val baseRadius = measurements[schema.supportCarvingBaseProfileRadiusM].value.inMeters().toFloat().toDouble()
+    val slope = measurements[schema.supportCarvingBaseProfileTangentDrDz].value.value.toFloat().toDouble()
+    val standoff = measurements[schema.supportCarvingBaseSurfaceOffsetM].value.inMeters().toFloat().toDouble()
+    val width = measurements[schema.supportCarvingBaseGlyphWidthM]
+    val size = measurements[schema.supportCarvingGlyphMaskWidthHeightPx].value
+    val rows = measurements[schema.supportCarvingGlyphMaskRowRuns].value.mapValues { sample ->
+        MaskCellRunSpec(ArtistValues.literal(sample[0L]), ArtistValues.literal(sample[1L]), ArtistValues.literal(sample[2L]))
+    }
+    val physicalHeight = Length.meters(width.value.inMeters() * size[1L] / size[0L])
+    val mask = LiteralMaskReliefSpec(
+        ArtistValues.literal(size[0L]), ArtistValues.literal(size[1L]), rows, width,
+        ArtistValues.literal(physicalHeight, Types.length, registry, context),
+        measurements[schema.supportCarvingBaseGlyphDepthM], zero, ArtistValues.literal("column-base-carving"),
+    )
+
+    val vertical = Vec3(0.0, 0.0, 1.0)
+    for (number in 0L until carvingCount) {
+        val angle = number * 2.0 * PI / carvingCount
+        val tangent = rounded(Vec3(-sin(angle), cos(angle), 0.0))
+        val radial = rounded(Vec3(cos(angle), sin(angle), 0.0))
+        val up = rounded(SourceVectorMath.unit(rounded(rounded(radial * slope) + vertical)))
+        val normal = rounded(SourceVectorMath.unit(rounded(tangent.cross(up))))
+        val origin = rounded(rounded(rounded(Vec3(x, y, carvingZ)) + rounded(radial * baseRadius)) + rounded(normal * standoff))
+        val member = forms.literalMaskRelief(mask).use {
+            create(it.withMaterial(gilt), roles.carvings[post].at(measurements, number), collection)
+        }
+        placeRoyalStageColumnDetail(member, origin, tangent, normal, up)
+    }
+}
 
 /**
  * Places the twelve gilded leaves on the authored capital-profile station.
