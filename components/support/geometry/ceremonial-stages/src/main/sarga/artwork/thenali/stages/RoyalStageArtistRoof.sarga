@@ -57,54 +57,13 @@ public fun RoyalStageArtist.faces() = listOf(
 // [TEN060-10] All four shallow cornice rails and gilt edge mouldings retain source frames.
 // [TEN059-10] All four shallow cornice rails and gilt edge mouldings retain source frames.
 public suspend fun RoyalStageArtist.buildRoof() {
-    val corniceZ = roof.metreScalars("cornice_z_range_m")
-    for (face in faces()) {
-        val a = native(face.start.x, face.start.y, 0.0);
-        val b = native(face.end.x, face.end.y, 0.0);
-        val length = (b - a).length;
-        val centre = (a + b) / 2.0
-        val size = if (face.name in listOf("front", "rear")) MetreVector3(length, roof.metres("cornice_panel_depth_m"), corniceZ[1L] -
-            e) else MetreVector3(roof.metres("cornice_panel_depth_m"), length, corniceZ[1L] - e)
-        g.box(
-            "cornice." + face.name,
-            MetreVector3(centre.x, centre.y, (e + corniceZ[1L]) / 2.0),
-            size,
-            "gilt",
-            detail.metres("cornice_bevel_m"),
-            r.count("bevel_segments")
-        )
-        for (index in 0L until corniceZ.size)
-            g.tube(
-                "cornice." + face.name + ".edge_$index",
-                points(
-                    native(face.start.x, face.start.y, corniceZ[index]),
-                    native(face.end.x, face.end.y, corniceZ[index])
-                ),
-                roof.metres("cornice_band_radius_m"),
-                "gilt",
-                false,
-                r.count("curve_resolution")
-            )
-    }
+    val gilt = materials.getValue("gilt")
+    art.buildRoyalStageCorniceAndSoffit(root, roofRoles, gilt, schema)
+
     // [TEN039-11] Raised red hip, actual fitted upper scallops/pendants, true profiled
     // [TEN060-11] Raised red hip, actual fitted upper scallops/pendants, true profiled
     // [TEN059-11] Raised red hip, actual fitted upper scallops/pendants, true profiled
     // dome, carved ribs and literal measured motifs preserve every physical surface fit.
-    val soffitClearance = if (kind == RoyalStageKind.KING) 0.0 else roof.metres("soffit_cap_clearance_m")
-    if (kind != RoyalStageKind.KING)
-        require(soffitClearance>0.0 && soffitClearance<roof.metres("soffit_thickness_m"))
-    g.box(
-        "roof.coffered_soffit",
-        MetreVector3(0.0, c, e - roof.metres("soffit_thickness_m") / 2.0 + soffitClearance),
-        MetreVector3(
-            cw - 2.0 * roof.metres("soffit_edge_inset_m"),
-            cd - 2.0 * roof.metres("soffit_edge_inset_m"),
-            roof.metres("soffit_thickness_m")
-        ),
-        "gilt",
-        detail.metres("cornice_bevel_m"),
-        r.count("bevel_segments")
-    )
     val hipProfile = roof.metreVectors64("cloth_hip_radii_xy_z_m");
     val lower = roof.metreScalars("hip_lower_width_depth_m");
     val upper = roof.metreScalars("hip_upper_width_depth_m");
@@ -179,14 +138,7 @@ public suspend fun RoyalStageArtist.buildRoof() {
     }
     val profile = v.metrePairs("dome_radial_profile_rz_m");
     val ratio = v.scalar("dome_depth_to_width_ratio")
-    val dome = g.lathe(
-        "dome.lotus_shell",
-        native(0.0, c, 0.0),
-        profile,
-        "gilt",
-        r.count("round_segments"),
-        ratio
-    )
+    val dome = art.buildRoyalStageDome(root, roofRoles, gilt, schema)
     for (nr in 0L until o.count("dome_rib_count")) {
         val theta = nr * 2.0 * PI / o.count("dome_rib_count");
         val path = profile.mapOwned {
@@ -329,11 +281,5 @@ public suspend fun RoyalStageArtist.buildRoof() {
             )
             }
     }
-    g.lathe(
-        "finial.apex",
-        native(roof.metres("finial_centre_x_m"), c, roof.metres("finial_base_z_m")),
-        v.metrePairs("finial_radius_height_profile_m"),
-        "gilt",
-        r.count("round_segments")
-    )
+    art.buildRoyalStageApexFinial(root, roofRoles, gilt, schema)
 }

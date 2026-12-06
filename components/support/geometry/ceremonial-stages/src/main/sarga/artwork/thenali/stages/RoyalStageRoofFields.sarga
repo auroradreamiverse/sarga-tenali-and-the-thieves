@@ -1,0 +1,65 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.rows
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.point3Binding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.rowBindings
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+
+/** Source fields shared by the roof frames and turned ornaments of the three stages. */
+abstract class RoyalStageRoofFields(
+    treadCount: Long,
+    guardianCount: Long,
+    exactBracketProfilePairs: Boolean,
+    finialStations: Long,
+    exactFinialProfilePairs: Boolean,
+    hasSoffitClearance: Boolean,
+) : RoyalStageBracketFields(treadCount, guardianCount, exactBracketProfilePairs) {
+    private val roof = scope("values.roof_geometry")
+    private val finialPair = if (exactFinialProfilePairs) pairOfMetres else ListType(metres)
+    val canopyWidthDepthM = optional("values.canopy_width_depth_m", pairOfMetres)
+    val eaveZM = optional("values.eave_z_m", metres)
+    val roofGeometryCorniceZRangeM = roof.optional("cornice_z_range_m", pairOfMetres)
+    val roofGeometryCorniceBandRadiusM = roof.optional("cornice_band_radius_m", metres)
+    val roofGeometryCornicePanelDepthM = roof.optional("cornice_panel_depth_m", metres)
+    val roofGeometrySoffitThicknessM = roof.optional("soffit_thickness_m", metres)
+    val roofGeometrySoffitEdgeInsetM = roof.optional("soffit_edge_inset_m", metres)
+    val roofGeometrySoffitCapClearanceM = if (hasSoffitClearance) roof.optional("soffit_cap_clearance_m", metres) else null
+    val detailGeometryCorniceBevelM = optional("values.detail_geometry.cornice_bevel_m", metres)
+    val resolutionCurveResolution = optional("values.resolution.curve_resolution", IntegerType())
+    val resolutionRoundSegments = optional("values.resolution.round_segments", IntegerType())
+    val domeRadialProfileRzM = optional("values.dome_radial_profile_rz_m", ListType(pairOfMetres, minimum = 7L, maximum = 7L))
+    val domeDepthToWidthRatio = optional("values.dome_depth_to_width_ratio", ScalarType.binary64(PrecisionConversion.AllowRounding))
+    val finialRadiusHeightProfileM = optional("values.finial_radius_height_profile_m", ListType(
+        finialPair, minimum = finialStations, maximum = finialStations,
+    ))
+    val roofGeometryFinialCentreXM = roof.optional("finial_centre_x_m", metres)
+    val roofGeometryFinialBaseZM = roof.optional("finial_base_z_m", metres)
+
+    private val local = CoordinateSpaceId("local")
+    private val zero = constant(Length.meters(0.0))
+    internal val domeLathe = MetricLatheSpec.bind(
+        point3Binding(zero, from(canopyCentreYM), zero, local),
+        MetricLatheStationSpec.rows(domeRadialProfileRzM, rowBindings(pairOfMetres) {
+            MetricLatheStationSpec.bind(fromRow(element(0L)), fromRow(element(1L)))
+        }),
+        from(resolutionRoundSegments),
+        ratioY = from(domeDepthToWidthRatio),
+    )
+    internal val apexFinial = MetricLatheSpec.bind(
+        point3Binding(from(roofGeometryFinialCentreXM), from(canopyCentreYM), from(roofGeometryFinialBaseZM), local),
+        MetricLatheStationSpec.rows(finialRadiusHeightProfileM, rowBindings(finialPair) {
+            MetricLatheStationSpec.bind(fromRow(element(0L)), fromRow(element(1L)))
+        }),
+        from(resolutionRoundSegments),
+    )
+}

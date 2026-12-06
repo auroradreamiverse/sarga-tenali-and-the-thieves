@@ -1,0 +1,142 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeasuredEdgeFinishSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BoxSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.point3Binding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.size3Binding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.sqrt
+
+/** Builds each rail before its two gilt edges and then fits the measured soffit. */
+internal suspend fun BlenderArtwork.buildRoyalStageCorniceAndSoffit(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageRoofRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageRoofFields,
+) {
+    val footprint = measurements[schema.canopyWidthDepthM].value
+    val width = footprint[0L].inMeters()
+    val depth = footprint[1L].inMeters()
+    val middleY = measurements[schema.canopyCentreYM].value.inMeters()
+    val eave = measurements[schema.eaveZM].value.inMeters()
+    val edgeLevels = measurements[schema.roofGeometryCorniceZRangeM].value
+    val panelDepth = measurements[schema.roofGeometryCornicePanelDepthM].value.inMeters()
+    val railMidZ = (eave + edgeLevels[1L].inMeters()) / 2.0
+    val railHeight = edgeLevels[1L].inMeters() - eave
+    val local = CoordinateSpaceId("local")
+    val finish = measurements.settings(MeasuredEdgeFinishSpec.bind(
+        from(schema.detailGeometryCorniceBevelM), nativeIntegerBindingFromLong(from(schema.resolutionBevelSegments)),
+        constant("Owned measured edge profile"), constant("Preserve planar normal field"),
+    ))
+    fun metres(value: Double) = constant(Length.meters(value))
+
+    suspend fun panel(centre: Vec3, size: Vec3, role: CollectionFamilyRole) {
+        val controls = BoxSpec.CentreSize.bind(
+            point3Binding(metres(centre.x), metres(centre.y), metres(centre.z), local),
+            size3Binding(metres(size.x), metres(size.y), metres(size.z)),
+        )
+        val member = solids.box(measurements.settings(controls)).use { shape ->
+            create(shape.withMaterial(gilt), role, collection)
+        }
+        details.finishEdges(member, finish)
+    }
+
+    val nearY = middleY - depth / 2.0
+    val farY = middleY + depth / 2.0
+    val left = -width / 2.0
+    val right = width / 2.0
+    val faces = listOf(
+        Triple("front", left to nearY, right to nearY),
+        Triple("rear", right to farY, left to farY),
+        Triple("right", right to nearY, right to farY),
+        Triple("left", left to farY, left to nearY),
+    )
+    val resolution = DescriptorRowAccess.value(measurements, nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+    val edgeRadius = measurements[schema.roofGeometryCorniceBandRadiusM]
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    for ((face, start, end) in faces) {
+        // The source computes each rail centre and span using Blender's binary32 vectors.
+        val startX = start.first.toFloat()
+        val startY = start.second.toFloat()
+        val endX = end.first.toFloat()
+        val endY = end.second.toFloat()
+        val dx = endX - startX
+        val dy = endY - startY
+        val span = sqrt((dx * dx + dy * dy).toDouble())
+        val centre = Vec3(((startX + endX) / 2f).toDouble(), ((startY + endY) / 2f).toDouble(), railMidZ)
+        val size = if (face == "front" || face == "rear") {
+            Vec3(span, panelDepth, railHeight)
+        } else {
+            Vec3(panelDepth, span, railHeight)
+        }
+        panel(centre, size, roles.cornicePanels.getValue(face).at(measurements, 0L))
+
+        for (index in 0L until edgeLevels.count) {
+            val z = edgeLevels[index].inMeters()
+            val points = LargeSequence.of(start, end).mapValues { (x, y) ->
+                val location = Point3.meters(local, x, y, z)
+                CurveTubePointSpec(ArtistValues.literal(location, Types.point3, registry, context))
+            }
+            val tube = CurveTubeSpec(points, edgeRadius, ArtistValues.literal(false), resolution,
+                ArtistValues.literal(NativeTubeSpline.Poly))
+            forms.curveTube(tube).use { shape ->
+                create(shape.withMaterial(gilt), roles.corniceEdges.getValue(face).at(measurements, index), collection)
+            }
+        }
+    }
+
+    val thickness = measurements[schema.roofGeometrySoffitThicknessM].value.inMeters()
+    val inset = measurements[schema.roofGeometrySoffitEdgeInsetM].value.inMeters()
+    val clearance = schema.roofGeometrySoffitCapClearanceM?.let { field ->
+        measurements[field].value.inMeters().also { require(it > 0.0 && it < thickness) }
+    } ?: 0.0
+    panel(
+        Vec3(0.0, middleY, eave - thickness / 2.0 + clearance),
+        Vec3(width - 2.0 * inset, depth - 2.0 * inset, thickness),
+        roles.soffit.at(measurements, 0L),
+    )
+}
+
+/** Creates the dome surface used by the later fitted carvings and ribs. */
+internal suspend fun BlenderArtwork.buildRoyalStageDome(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageRoofRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageRoofFields,
+): ArtworkObject = forms.metricLathe(measurements.settings(schema.domeLathe)).use {
+    create(it.withMaterial(gilt), roles.dome.at(measurements, 0L), collection)
+}
+
+/** Adds the apex ornament in its measured position after the dome decorations. */
+internal suspend fun BlenderArtwork.buildRoyalStageApexFinial(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageRoofRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageRoofFields,
+) {
+    forms.metricLathe(measurements.settings(schema.apexFinial)).use {
+        create(it.withMaterial(gilt), roles.finial.at(measurements, 0L), collection)
+    }
+}
