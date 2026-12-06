@@ -8,7 +8,6 @@ pluginManagement {
             name = "sargaInstalled"
             url = uri(File(requireNotNull(System.getenv("SARGA_HOME")), "build-support/maven"))
             content {
-                includeGroup("aurora.sarga.language")
                 includeGroup("aurora.dreamiverse.sarga")
             }
         }
@@ -21,7 +20,6 @@ dependencyResolutionManagement {
             name = "sargaInstalled"
             url = uri(File(requireNotNull(System.getenv("SARGA_HOME")), "build-support/maven"))
             content {
-                includeGroup("aurora.sarga.language")
                 includeGroup("aurora.dreamiverse.sarga")
             }
         }

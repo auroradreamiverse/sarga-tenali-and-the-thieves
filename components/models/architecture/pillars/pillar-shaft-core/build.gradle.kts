@@ -1,6 +1,6 @@
-import aurora.dreamiverse.sarga.build.gradleplugin.dsl.GradleExtensions
-import aurora.dreamiverse.sarga.build.gradleplugin.dsl.GradleModuleCoordinate
-import aurora.dreamiverse.sarga.build.gradleplugin.dsl.TargetKind
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
 
 plugins { id("aurora.dreamiverse.sarga") }
 
