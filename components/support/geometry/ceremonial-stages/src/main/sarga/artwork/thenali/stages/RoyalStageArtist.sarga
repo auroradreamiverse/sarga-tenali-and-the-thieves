@@ -67,8 +67,6 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
         uv=NativeDominantPlaneMetres,normals=RecalculateExterior,edgeFinish=MeasuredLiveBevelThenWeightedNormals));
     lateinit var body: ArtworkObject;
     lateinit var foundation: ArtworkObject
-    val bodyWidth = w - 2.0 * p.metres("body_side_inset_m");
-    val bodyRear = d / 2.0 - p.metres("body_rear_inset_m");
     val bodyFront = -d / 2.0 + p.metres("body_front_recess_m")
     val fronts = v.metreScalars("stair_tread_fronts_y_m");
     val tops = v.metreScalars("stair_tread_tops_z_m");
@@ -140,48 +138,8 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
         // [TEN039-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
         // [TEN060-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
         // [TEN059-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
-        for ((borderIndex, z) in listOf(p.metres("foundation_height_m"), h).withIndex()) {
-            val zz = z + detail.metres("inlay_raise_m");
-            val line: List<MetreVector3>
-            if (z == h) {
-                val inset = p.metres("top_inlay_inset_m");
-                val left = -bodyWidth / 2.0 + inset;
-                val right = bodyWidth / 2.0 - inset;
-                val front = bodyFront + inset;
-                val rear = bodyRear - inset
-                var notch = 0.0;
-                for (index in 0L until min(fronts.size - 1L, stairWidths.size - 1L))
-                    if (front >= fronts[index] && front <= fronts[index] + v.metres("tread_m"))
-                        notch = max(notch, stairWidths[index] / 2.0);
-                notch += p.metres("top_border_stair_gap_m")
-                line = listOf(
-                    native(-notch, front, zz),
-                    native(left, front, zz),
-                    native(left, rear, zz),
-                    native(right, rear, zz),
-                    native(right, front, zz),
-                    native(notch, front, zz)
-                )
-            } else {
-                val inset = p.metres("foundation_border_inset_m");
-                line = listOf(
-                    native(-w / 2.0 + inset, -d / 2.0 + inset, zz),
-                    native(-w / 2.0 + inset, d / 2.0 - inset, zz),
-                    native(w / 2.0 - inset, d / 2.0 - inset, zz),
-                    native(w / 2.0 - inset, -d / 2.0 + inset, zz)
-                )
-            }
-            g.tube(
-                "platform.inlay_border_" + (if (borderIndex == 0) "foundation" else "landing"),
-                LargeSequence.inline(line.map {
-                    CurvePoint(it)
-                }),
-                p.metres("inlay_band_width_m") / 2.0,
-                "gilt",
-                false,
-                r.count("curve_resolution")
-            )
-        }
+        val gilt = materials.getValue("gilt")
+        art.buildRoyalStageUpperBorders(root, stoneRoles, gilt, schema)
         val stations = p.lengthRows("riser_motif_stations_x_m");
         val glyphs = p.records("riser_glyph_variants");
         val motifZ = p.metreScalars("riser_motif_centres_z_m")
@@ -190,17 +148,7 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
             val top = tops[index];
             val width = stairWidths[index];
             val suffix = index.toString().padStart(2, '0')
-            g.tube(
-                "stair_$suffix.nosing",
-                points(
-                    native(-width / 2.0, front - detail.metres("nosing_front_offset_m"), top),
-                    native(width / 2.0, front - detail.metres("nosing_front_offset_m"), top)
-                ),
-                v.metres("gold_nosing_width_m") / 2.0,
-                "gilt",
-                false,
-                r.count("curve_resolution")
-            )
+            art.buildRoyalStageNosing(root, stoneRoles, gilt, schema, index)
             if (stations[index].size == 0L)
                 continue;
             val riserGlyph = glyphs[index];
@@ -261,20 +209,7 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
                 )
             }
         }
-        val bottom = p.metres("foundation_bottom_border_z_m");
-        g.tube(
-            "platform.inlay_border_bottom",
-            points(
-                native(-w / 2.0, -d / 2.0, bottom),
-                native(w / 2.0, -d / 2.0, bottom),
-                native(w / 2.0, d / 2.0, bottom),
-                native(-w / 2.0, d / 2.0, bottom)
-            ),
-            p.metres("inlay_band_width_m") / 2.0,
-            "gilt",
-            true,
-            r.count("curve_resolution")
-        )
+        art.buildRoyalStageBottomBorder(root, stoneRoles, gilt, schema)
         val landing = v.metrePairs("landing_inlay_centres_xy_m")
         for (index in 0L until landing.size) {
             val centre = landing[index];

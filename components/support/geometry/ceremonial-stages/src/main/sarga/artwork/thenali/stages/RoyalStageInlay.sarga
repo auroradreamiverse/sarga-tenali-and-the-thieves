@@ -1,0 +1,130 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/**
+ * Places the two open inlay runs before the riser details. The landing run
+ * leaves an opening at the actual stair tread intersecting its front edge.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageUpperBorders(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageStoneRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageRoofFields,
+) {
+    val footprint = measurements[schema.platformWidthDepthM].value
+    val width = footprint[0L].inMeters()
+    val depth = footprint[1L].inMeters()
+    val upper = measurements[schema.topZM].value.inMeters()
+    val foundation = measurements[schema.platformProfilesFoundationHeightM].value.inMeters()
+    val raise = measurements[schema.detailGeometryInlayRaiseM].value.inMeters()
+    val bandRadius = measurements[schema.platformProfilesInlayBandWidthM].value.inMeters() / 2.0
+    val inset = measurements[schema.platformProfilesFoundationBorderInsetM].value.inMeters()
+
+    val foundationZ = foundation + raise
+    val foundationPoints = listOf(
+        Vec3(-width / 2.0 + inset, -depth / 2.0 + inset, foundationZ),
+        Vec3(-width / 2.0 + inset, depth / 2.0 - inset, foundationZ),
+        Vec3(width / 2.0 - inset, depth / 2.0 - inset, foundationZ),
+        Vec3(width / 2.0 - inset, -depth / 2.0 + inset, foundationZ),
+    )
+    buildRoyalStageInlayTube(collection, roles.foundationBorder.at(measurements, 0L), gilt, schema,
+        foundationPoints, bandRadius, cyclic = false)
+
+    val topInset = measurements[schema.platformProfilesTopInlayInsetM].value.inMeters()
+    val bodyWidth = width - 2.0 * measurements[schema.platformProfilesBodySideInsetM].value.inMeters()
+    val left = -bodyWidth / 2.0 + topInset
+    val right = bodyWidth / 2.0 - topInset
+    val front = -depth / 2.0 + measurements[schema.platformProfilesBodyFrontRecessM].value.inMeters() + topInset
+    val rear = depth / 2.0 - measurements[schema.platformProfilesBodyRearInsetM].value.inMeters() - topInset
+    val tread = measurements[schema.treadM].value.inMeters()
+    val fronts = measurements[schema.stairTreadFrontsYM].value
+    val widths = measurements[schema.platformProfilesStairWidthsM].value
+    var halfOpening = 0.0
+    for (index in 0L until minOf(fronts.count, widths.count) - 1L) {
+        val stepFront = fronts[index].inMeters()
+        if (front >= stepFront && front <= stepFront + tread) {
+            halfOpening = maxOf(halfOpening, widths[index].inMeters() / 2.0)
+        }
+    }
+    val notch = halfOpening + measurements[schema.platformProfilesTopBorderStairGapM].value.inMeters()
+    val landingZ = upper + raise
+    val landingPoints = listOf(
+        Vec3(-notch, front, landingZ), Vec3(left, front, landingZ), Vec3(left, rear, landingZ),
+        Vec3(right, rear, landingZ), Vec3(right, front, landingZ), Vec3(notch, front, landingZ),
+    )
+    buildRoyalStageInlayTube(collection, roles.landingBorder.at(measurements, 0L), gilt, schema,
+        landingPoints, bandRadius, cyclic = false)
+}
+
+/** Creates the original nosing immediately before the inlay motifs of this tread. */
+internal suspend fun BlenderArtwork.buildRoyalStageNosing(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageStoneRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageRoofFields,
+    index: Long,
+) {
+    val front = measurements[schema.stairTreadFrontsYM].value[index].inMeters()
+    val top = measurements[schema.stairTreadTopsZM].value[index].inMeters()
+    val halfWidth = measurements[schema.platformProfilesStairWidthsM].value[index].inMeters() / 2.0
+    val y = front - measurements[schema.detailGeometryNosingFrontOffsetM].value.inMeters()
+    val radius = measurements[schema.goldNosingWidthM].value.inMeters() / 2.0
+    buildRoyalStageInlayTube(collection, roles.nosings.at(measurements, index), gilt, schema,
+        listOf(Vec3(-halfWidth, y, top), Vec3(halfWidth, y, top)), radius, cyclic = false)
+}
+
+/** The lower inlay is the one closed perimeter and retains the source winding. */
+internal suspend fun BlenderArtwork.buildRoyalStageBottomBorder(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageStoneRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageRoofFields,
+) {
+    val footprint = measurements[schema.platformWidthDepthM].value
+    val x = footprint[0L].inMeters() / 2.0
+    val y = footprint[1L].inMeters() / 2.0
+    val z = measurements[schema.platformProfilesFoundationBottomBorderZM].value.inMeters()
+    val radius = measurements[schema.platformProfilesInlayBandWidthM].value.inMeters() / 2.0
+    buildRoyalStageInlayTube(collection, roles.bottomBorder.at(measurements, 0L), gilt, schema,
+        listOf(Vec3(-x, -y, z), Vec3(x, -y, z), Vec3(x, y, z), Vec3(-x, y, z)), radius, cyclic = true)
+}
+
+private suspend fun BlenderArtwork.buildRoyalStageInlayTube(
+    collection: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageRoofFields,
+    centreline: List<Vec3>,
+    radius: Double,
+    cyclic: Boolean,
+) {
+    val local = CoordinateSpaceId("local")
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val points = LargeSequence.inline(centreline.map { position ->
+        CurveTubePointSpec(ArtistValues.literal(Point3.meters(local, position.x, position.y, position.z),
+            Types.point3, registry, context))
+    })
+    val resolution = DescriptorRowAccess.value(measurements, nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+    val tube = CurveTubeSpec(points, ArtistValues.literal(Length.meters(radius), Types.length, registry, context),
+        ArtistValues.literal(cyclic), resolution, ArtistValues.literal(NativeTubeSpline.Poly))
+    forms.curveTube(tube).use { create(it.withMaterial(gilt), role, collection) }
+}
