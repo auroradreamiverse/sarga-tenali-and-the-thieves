@@ -1,0 +1,85 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+/**
+ * One painted shaft band in the original order. Both height and texture
+ * coordinates are measured in metres and the adjoining bands keep separate seams.
+ */
+class RoyalStageShaftBand : ConfigurationSchema() {
+    private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(
+        precision = NumericPrecision.Binary64,
+        conversion = PrecisionConversion.AllowRounding,
+    ))
+    val lowZ = required("z0", metres)
+    val highZ = required("z1", metres)
+    val lowV = required("v0", metres)
+    val highV = required("v1", metres)
+}
+
+/**
+ * Binds the measured support profiles, shaft paint layout and gilt trim.
+ * The foot fields are read only for the stage that declares an octagonal foot.
+ */
+abstract class RoyalStageColumnFields(
+    treadCount: Long,
+    guardianCount: Long,
+    exactBracketProfilePairs: Boolean,
+    finialStations: Long,
+    exactFinialProfilePairs: Boolean,
+    hasSoffitClearance: Boolean,
+    shaftBandCount: Long,
+) : RoyalStageMaterialFields(
+    treadCount, guardianCount, exactBracketProfilePairs, finialStations, exactFinialProfilePairs, hasSoffitClearance,
+) {
+    private val phase = scope("values.paint_phase_layout")
+    private val foot = scope("values.support_octagonal_foot")
+    private val detail = scope("values.detail_geometry")
+    private val ornament = scope("values.ornament_geometry")
+    private val band = RecordType(RoyalStageShaftBand::class)
+    internal val shaftBand = band.schema
+
+    val columnRadiusHeightProfileM = optional("values.column_radius_height_profile_m", ListType(
+        pairOfMetres, minimum = 10L, maximum = 10L,
+    ))
+    val columnBaseRadiusHeightProfileM = optional("values.column_base_radius_height_profile_m", ListType(
+        pairOfMetres, minimum = 13L, maximum = 13L,
+    ))
+    val supportRingSamplesM = optional("values.support_ring_samples_m", ListType(pairOfMetres, minimum = 11L, maximum = 11L))
+
+    val paintPhaseLayoutUOriginM = phase.optional("u_origin_m", metres)
+    val paintPhaseLayoutShaftLocalBands = phase.optional("shaft_local_bands", ListType(
+        band, minimum = shaftBandCount, maximum = shaftBandCount,
+    ))
+    val paintPhaseLayoutAngularPatternRepeats = phase.optional("angular_pattern_repeats", IntegerType())
+    val paintPhaseLayoutSourceGoldUExtentM = phase.optional("source_gold_u_extent_m", pairOfMetres)
+
+    val supportOctagonalFootSegments = foot.optional("segments", IntegerType())
+    val supportOctagonalFootPhaseRad = foot.optional("phase_rad", AngleType(AngleUnit.RADIAN, PrecisionPolicy(
+        precision = NumericPrecision.Binary64,
+        conversion = PrecisionConversion.AllowRounding,
+    )))
+    val supportOctagonalFootRadiusIsApothem = foot.optional("radius_is_apothem", BooleanType())
+    val supportOctagonalFootProfileRzM = foot.optional("profile_rz_m", ListType(
+        pairOfMetres, minimum = 2L, maximum = 2L,
+    ))
+    val supportOctagonalFootUpperProfileStartIndex = foot.optional("upper_profile_start_index", IntegerType())
+
+    val detailGeometrySupportRingStandoffM = detail.optional("support_ring_standoff_m", metres)
+    val detailGeometrySupportRingTubeM = detail.optional("support_ring_tube_m", metres)
+    val detailGeometryCapitalFluteUpperOffsetM = detail.optional("capital_flute_upper_offset_m", metres)
+    val detailGeometryCapitalFluteLowerOffsetM = detail.optional("capital_flute_lower_offset_m", metres)
+    val ornamentGeometryCapitalFluteCount = ornament.optional("capital_flute_count", IntegerType())
+    val ornamentGeometryCapitalFluteRadiusM = ornament.optional("capital_flute_radius_m", metres)
+}

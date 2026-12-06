@@ -1,0 +1,239 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ShadingMode
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ShadingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupStep
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBandCylinderSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricCylinderBandSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.joinText
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Declares the original column names and data ownership. Each post has its
+ * own indexed ring and flute families so their suffixes restart at zero.
+ */
+class RoyalStageColumnRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    columnCount: ValueBinding<Long>,
+    ringCount: ValueBinding<Long>,
+    fluteCount: ValueBinding<Long>,
+    hasOctagonalFoot: Boolean,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    private fun profile(
+        key: String, suffix: String, material: String, count: ValueBinding<Long>,
+        namespace: ValueBinding<String>, componentId: String, componentVersion: String,
+    ) = roleFamily(key, count, indexBindings {
+        val column = indexedName(constant("column_"), indexValue(), minimumDigits = 2L)
+        royalStageGeometryRole(namespace, componentId, componentVersion, joinText(constant("."), column, constant(suffix)), material)
+    })
+
+    internal val feet = if (hasOctagonalFoot) {
+        register(profile("column-feet", "octagonal_foot", "gilt", columnCount, namespace, componentId, componentVersion))
+    } else null
+
+    internal val bases = register(
+        profile("column-bases", "gold_base", "gilt", columnCount, namespace, componentId, componentVersion),
+    )
+    internal val shafts = register(
+        profile("column-shafts", "painted_shaft", "crimson_lacquer", columnCount, namespace, componentId, componentVersion),
+    )
+    internal val capitals = register(
+        profile("column-capitals", "gold_capital", "gilt", columnCount, namespace, componentId, componentVersion),
+    )
+
+    // The authored layout fixes each stage to four supports.
+    private fun trim(
+        prefix: String, count: ValueBinding<Long>, namespace: ValueBinding<String>,
+        componentId: String, componentVersion: String,
+    ) = (0..3).map { column ->
+        roleFamily("column-$column-$prefix", count, indexBindings {
+            val name = indexedName(constant("column_0$column.${prefix}_"), indexValue(), minimumDigits = 2L)
+            royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", "curve")
+        })
+    }
+
+    internal val rings = trim("turned_ring", ringCount, namespace, componentId, componentVersion).map(register)
+    internal val flutes = trim("capital_flute", fluteCount, namespace, componentId, componentVersion).map(register)
+}
+
+/**
+ * Builds the foot, base, painted shaft and capital from their measured
+ * profiles. Sarga generates the mesh, its seams and the metric UV islands.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageColumn(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageColumnRoles,
+    gilt: ArtworkMaterial,
+    lacquer: ArtworkMaterial,
+    schema: RoyalStageColumnFields,
+    index: Long,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    fun station(radius: Length, height: Length) = MetricLatheStationSpec(length(radius), length(height))
+
+    val xy = measurements[schema.columnCentresXyM].value[index]
+    val z = measurements[schema.topZM].value.inMeters()
+    val centre = ArtistValues.literal(
+        Point3.meters(CoordinateSpaceId("local"), xy[0L].inMeters(), xy[1L].inMeters(), z),
+        Types.point3, registry, context,
+    )
+    val segments = measurements[schema.resolutionRoundSegments]
+    val profile = measurements[schema.columnRadiusHeightProfileM].value
+    val base = measurements[schema.columnBaseRadiusHeightProfileM].value
+    val footRole = roles.feet?.at(measurements, index)
+
+    // The octagonal foot measures its radius to a flat. The upper base starts at the split station.
+    val baseStart = if (footRole != null) {
+        val footSegments = measurements[schema.supportOctagonalFootSegments]
+        val scale = if (measurements[schema.supportOctagonalFootRadiusIsApothem].value) {
+            1.0 / cos(PI / footSegments.value)
+        } else 1.0
+        val foot = measurements[schema.supportOctagonalFootProfileRzM].value.mapValues { row ->
+            station(Length.meters(row[0L].inMeters() * scale), row[1L])
+        }
+        val spec = MetricLatheSpec(centre, foot, footSegments, phase = measurements[schema.supportOctagonalFootPhaseRad])
+        val objectRef = forms.metricLathe(spec).use { create(it.withMaterial(gilt), footRole, collection) }
+        shading.apply(objectRef, ShadingSpec(ShadingMode.Flat))
+        measurements[schema.supportOctagonalFootUpperProfileStartIndex].value
+    } else 0L
+
+    val baseStations = base.slice(baseStart, base.count).mapValues { station(it[0L], it[1L]) }
+    forms.metricLathe(MetricLatheSpec(centre, baseStations, segments)).use {
+        create(it.withMaterial(gilt), roles.bases.at(measurements, index), collection)
+    }
+
+    // One repetition must contain the entire measured paint image in metric U.
+    val repeats = measurements[schema.paintPhaseLayoutAngularPatternRepeats]
+    val extent = measurements[schema.paintPhaseLayoutSourceGoldUExtentM].value
+    val shaftRadius = profile[4L][0L]
+    require(2.0 * PI * shaftRadius.inMeters() / repeats.value >= extent[1L].inMeters() - extent[0L].inMeters())
+    val band = schema.shaftBand
+    val bands = measurements[schema.paintPhaseLayoutShaftLocalBands].value.mapValues { row ->
+        MetricCylinderBandSpec(length(row.get(band.lowZ)), length(row.get(band.highZ)),
+            length(row.get(band.lowV)), length(row.get(band.highV)))
+    }
+    val shaft = MetricBandCylinderSpec(
+        centre, length(shaftRadius), measurements[schema.paintPhaseLayoutUOriginM], bands,
+        ArtistValues.literal(Angle.radians(-PI / 2.0), Types.angle, registry, context), segments, repeats,
+    )
+    val painted = forms.metricBandCylinder(shaft).use {
+        create(it.withMaterial(lacquer), roles.shafts.at(measurements, index), collection)
+    }
+    // Match the source Blender normal recalculation for the disconnected paint islands.
+    topology.cleanup(painted, TopologyCleanupSpec(LargeSequence.of(TopologyCleanupStep.RecalculateExterior())))
+
+    val capital = profile.slice(5L, profile.count).mapValues { station(it[0L], it[1L]) }
+    forms.metricLathe(MetricLatheSpec(centre, capital, segments)).use {
+        create(it.withMaterial(gilt), roles.capitals.at(measurements, index), collection)
+    }
+}
+
+/**
+ * Places the separate turned rings and capital flutes at the measured stations.
+ * The octagonal rings follow the foot's facets and phase. The flutes remain
+ * open two-point splines between the last two capital radii.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageColumnTrim(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageColumnRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageColumnFields,
+    index: Long,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val local = CoordinateSpaceId("local")
+    val xy = measurements[schema.columnCentresXyM].value[index]
+    val x = xy[0L].inMeters()
+    val y = xy[1L].inMeters()
+    val z = measurements[schema.topZM].value.inMeters()
+    val resolution = DescriptorRowAccess.value(measurements, nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+
+    fun point(theta: Double, radius: Double, height: Double) = CurveTubePointSpec(
+        ArtistValues.literal(Point3.meters(local, x + radius * cos(theta), y + radius * sin(theta), height),
+            Types.point3, registry, context),
+    )
+
+    suspend fun tube(points: LargeSequence<CurveTubePointSpec>, radius: Length, closed: Boolean, role: CollectionFamilyRole) {
+        val spec = CurveTubeSpec(points, ArtistValues.literal(radius, Types.length, registry, context),
+            ArtistValues.literal(closed), resolution, ArtistValues.literal(NativeTubeSpline.Poly))
+        forms.curveTube(spec).use { create(it.withMaterial(gilt), role, collection) }
+    }
+
+    val roundSegments = measurements[schema.resolutionRoundSegments].value
+    val footSegments = if (roles.feet != null) measurements[schema.supportOctagonalFootSegments].value else null
+    val footHeight = if (footSegments != null) measurements[schema.supportOctagonalFootProfileRzM].value[1L][1L].inMeters() else 0.0
+    val footPhase = if (footSegments != null) measurements[schema.supportOctagonalFootPhaseRad].value.inRadians() else 0.0
+    val footScale = if (footSegments != null && measurements[schema.supportOctagonalFootRadiusIsApothem].value) {
+        1.0 / cos(PI / footSegments)
+    } else 1.0
+    val standoff = measurements[schema.detailGeometrySupportRingStandoffM].value.inMeters()
+    val ringRadius = measurements[schema.detailGeometrySupportRingTubeM].value
+    val samples = measurements[schema.supportRingSamplesM].value
+    val post = Math.toIntExact(index)
+
+    for (number in 0L until samples.count) {
+        val sample = samples[number]
+        val height = sample[1L].inMeters()
+        val segments = if (footSegments != null && height < footHeight) footSegments else roundSegments
+
+        // The source keys the facet phase to the actual segment count.
+        val followsFoot = segments == footSegments
+        val phase = if (followsFoot) footPhase else 0.0
+        val sampleRadius = sample[0L].inMeters()
+        val radius = if (followsFoot) sampleRadius * footScale else sampleRadius + standoff
+        val points = LargeSequence.inline((0L until segments).map { step ->
+            point(step * 2.0 * PI / segments + phase, radius, z + height)
+        })
+        tube(points, ringRadius, true, roles.rings[post].at(measurements, number))
+    }
+
+    val profile = measurements[schema.columnRadiusHeightProfileM].value
+    val top = z + measurements[schema.columnClearHeightM].value.inMeters()
+    val lower = top - measurements[schema.detailGeometryCapitalFluteLowerOffsetM].value.inMeters()
+    val upper = top - measurements[schema.detailGeometryCapitalFluteUpperOffsetM].value.inMeters()
+    val lowerRadius = profile[profile.count - 2L][0L].inMeters()
+    val upperRadius = profile[profile.count - 1L][0L].inMeters()
+    val fluteRadius = measurements[schema.ornamentGeometryCapitalFluteRadiusM].value
+    val flutes = measurements[schema.ornamentGeometryCapitalFluteCount].value
+
+    for (number in 0L until flutes) {
+        val theta = number * 2.0 * PI / flutes
+        tube(LargeSequence.of(point(theta, lowerRadius, lower), point(theta, upperRadius, upper)),
+            fluteRadius, false, roles.flutes[post].at(measurements, number))
+    }
+}

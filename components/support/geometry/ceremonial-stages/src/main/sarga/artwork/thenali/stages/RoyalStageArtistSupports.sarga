@@ -30,65 +30,16 @@ import artwork.thenali.geometry.RoyalStageSchemaFragments
 // [TEN059-07] All four measured support profiles, literal carvings, physical UV bands,
 // turned rings, flute lines and actual capital gems preserve their source ordering.
 public suspend fun RoyalStageArtist.buildSupports() {
-    val profile = v.metrePairs("column_radius_height_profile_m")
+    val profile = art.measurements[schema.columnRadiusHeightProfileM].value
+    val gilt = materials.getValue("gilt")
+    val lacquer = materials.getValue("crimson_lacquer")
     for (index in 0L until columns.size) {
         val x = columns[index].x;
         val y = columns[index].y;
         val prefix = "column_" + index.toString().padStart(2, '0');
         val z = h
-        val foot = if (kind == RoyalStageKind.QUEEN) v.record("support_octagonal_foot") else null
-        val footRadiusScale = if (foot != null && foot.flag("radius_is_apothem")) 1.0 / cos(PI / foot.count("segments")) else 1.0
-        val baseProfile = v.metrePairs("column_base_radius_height_profile_m")
-        if (foot != null) {
-            val obj = g.lathe(
-                "$prefix.octagonal_foot",
-                native(x, y, z),
-                foot.metrePairs("profile_rz_m").mapOwned {
-                    MetreVector2(it.x * footRadiusScale, it.y)
-                },
-                "gilt",
-                foot.count("segments"),
-                phase = foot.angleRadians("phase_rad")
-            )
-            for (polygon in art.observations.faces(obj))
-                polygon.useSmooth = false
-            g.lathe(
-                "$prefix.gold_base",
-                native(x, y, z),
-                baseProfile.sliceOwned(foot.count("upper_profile_start_index"), baseProfile.size),
-                "gilt",
-                r.count("round_segments")
-            )
-        } else g.lathe(
-            "$prefix.gold_base",
-            native(x, y, z),
-            baseProfile,
-            "gilt",
-            r.count("round_segments")
-        )
-        val phase = v.record("paint_phase_layout");
-        val extent = phase.metreScalars("source_gold_u_extent_m")
-        require(
-            2.0 * PI * profile[4L].x / phase.count("angular_pattern_repeats") >= extent[1L] - extent[0L]
-        )
-        g.metricCylinder(
-            "$prefix.painted_shaft",
-            native(x, y, z),
-            profile[4L].x,
-            phase.records("shaft_local_bands"),
-            phase.metres("u_origin_m"),
-            -PI / 2.0,
-            "crimson_lacquer",
-            r.count("round_segments"),
-            phase.count("angular_pattern_repeats")
-        )
-        g.lathe(
-            "$prefix.gold_capital",
-            native(x, y, z),
-            profile.sliceOwned(5L, profile.size),
-            "gilt",
-            r.count("round_segments")
-        )
+        art.buildRoyalStageColumn(root, columnRoles, gilt, lacquer, schema, index)
+
         val carving = v.record("support_carving");
         val supportGlyph = v.record("support_carving_glyph")
         for (number in 0L until carving.count("base_repeat_count")) {
@@ -136,61 +87,14 @@ public suspend fun RoyalStageArtist.buildSupports() {
             )
             g.bakeFrame(
                 listOf(obj),
-                native(x, y, z + station.y) + normal * station.x,
+                native(x, y, z + station[1L].inMeters()) + normal * station[0L].inMeters(),
                 u,
                 normal,
                 native(0.0, 0.0, 1.0)
             )
         }
-        val ringSamples = v.metrePairs("support_ring_samples_m")
-        for (nr in 0L until ringSamples.size) {
-            val sample = ringSamples[nr];
-            val points = art.values.curvePointBuilder()
-            val footProfile = foot?.metrePairs("profile_rz_m")
-            val segments = if (foot != null && sample.y<footProfile!![footProfile.size - 1L].y) foot.count("segments") else r
-                .count("round_segments")
-            // The source compares segment counts, including a possible equal-count round section.
-            val useFoot = foot != null && segments == foot.count("segments")
-            val phase = if (useFoot) foot!!.angleRadians("phase_rad") else 0.0
-            val radius = if (useFoot) sample.x * footRadiusScale else sample.x + detail.metres("support_ring_standoff_m")
-            for (k in 0L until segments) {
-                val theta = k * 2.0 * PI / segments + phase;
-                points.append(
-                    CurvePoint(native(x + radius * cos(theta), y + radius * sin(theta), z + sample.y))
-                )
-            }
-            g.tube(
-                "$prefix.turned_ring_" + nr.toString().padStart(2, '0'),
-                points.freeze(),
-                detail.metres("support_ring_tube_m"),
-                "gilt",
-                true,
-                r.count("curve_resolution")
-            )
-        }
-        for (nr in 0L until o.count("capital_flute_count")) {
-            val theta = nr * 2.0 * PI / o.count("capital_flute_count");
-            val radius = profile[profile.size - 2L].x
-            g.tube(
-                "$prefix.capital_flute_" + nr.toString().padStart(2, '0'),
-                points(
-                    native(
-                        x + radius * cos(theta),
-                        y + radius * sin(theta),
-                        supportTop - detail.metres("capital_flute_lower_offset_m")
-                    ),
-                    native(
-                        x + profile[profile.size - 1L].x * cos(theta),
-                        y + profile[profile.size - 1L].x * sin(theta),
-                        supportTop - detail.metres("capital_flute_upper_offset_m")
-                    )
-                ),
-                o.metres("capital_flute_radius_m"),
-                "gilt",
-                false,
-                r.count("curve_resolution")
-            )
-        }
+        art.buildRoyalStageColumnTrim(root, columnRoles, gilt, schema, index)
+
         for (gem in 0L until carving.count("capital_gem_count")) {
             val theta = gem * 2.0 * PI / carving.count("capital_gem_count");
             val radius = carving.metres("capital_gem_radial_m");
