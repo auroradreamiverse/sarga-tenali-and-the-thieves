@@ -14,6 +14,7 @@ import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.mode
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupStep
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBandCylinderSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricCylinderBandSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricEllipsoidSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
@@ -33,6 +34,7 @@ import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Size3
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -48,6 +50,7 @@ class RoyalStageColumnRoles(
     columnCount: ValueBinding<Long>,
     ringCount: ValueBinding<Long>,
     fluteCount: ValueBinding<Long>,
+    gemCount: ValueBinding<Long>,
     hasOctagonalFoot: Boolean,
     register: (RoleFamily) -> RoleFamily,
 ) {
@@ -76,16 +79,18 @@ class RoyalStageColumnRoles(
     // The authored layout fixes each stage to four supports.
     private fun trim(
         prefix: String, count: ValueBinding<Long>, namespace: ValueBinding<String>,
-        componentId: String, componentVersion: String,
+        componentId: String, componentVersion: String, material: String = "gilt", dataSuffix: String = "curve",
     ) = (0..3).map { column ->
         roleFamily("column-$column-$prefix", count, indexBindings {
             val name = indexedName(constant("column_0$column.${prefix}_"), indexValue(), minimumDigits = 2L)
-            royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", "curve")
+            royalStageGeometryRole(namespace, componentId, componentVersion, name, material, dataSuffix)
         })
     }
 
     internal val rings = trim("turned_ring", ringCount, namespace, componentId, componentVersion).map(register)
     internal val flutes = trim("capital_flute", fluteCount, namespace, componentId, componentVersion).map(register)
+    internal val gems = trim("capital_cuff_gem", gemCount, namespace, componentId, componentVersion, "emerald", "mesh").map(register)
+    internal val scrolls = trim("bracket_scroll", constant(2L), namespace, componentId, componentVersion).map(register)
 }
 
 /**
@@ -236,4 +241,92 @@ internal suspend fun BlenderArtwork.buildRoyalStageColumnTrim(
         tube(LargeSequence.of(point(theta, lowerRadius, lower), point(theta, upperRadius, upper)),
             fluteRadius, false, roles.flutes[post].at(measurements, number))
     }
+}
+
+
+/**
+ * Places the separate emeralds on the measured capital cuff. Each gem has
+ * its own native mesh, with the original elongated vertical radius and material.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageCapitalGems(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageColumnRoles,
+    emerald: ArtworkMaterial,
+    schema: RoyalStageColumnFields,
+    index: Long,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val xy = measurements[schema.columnCentresXyM].value[index]
+    val x = xy[0L].inMeters()
+    val y = xy[1L].inMeters()
+    val z = measurements[schema.topZM].value.inMeters() + measurements[schema.supportCarvingCapitalGemZM].value.inMeters()
+    val count = measurements[schema.supportCarvingCapitalGemCount].value
+    val radial = measurements[schema.supportCarvingCapitalGemRadialM].value.inMeters()
+    val radius = measurements[schema.supportCarvingCapitalGemRadiusM].value
+    val radii = ArtistValues.literal(Size3(radius, radius, Length.meters(radius.inMeters() * 1.4)),
+        Types.size3, registry, context)
+    val local = CoordinateSpaceId("local")
+    val segments = measurements[schema.resolutionSmallSegments]
+    val rings = measurements[schema.resolutionSmallRings]
+    val family = roles.gems[Math.toIntExact(index)]
+
+    for (number in 0L until count) {
+        val theta = number * 2.0 * PI / count
+        val centre = ArtistValues.literal(Point3.meters(local, x + radial * cos(theta), y + radial * sin(theta), z),
+            Types.point3, registry, context)
+        forms.metricEllipsoid(MetricEllipsoidSpec(centre, radii, segments, rings)).use {
+            create(it.withMaterial(emerald), family.at(measurements, number), collection)
+        }
+    }
+}
+
+/**
+ * Builds the open gilt scroll on the selected bracket plane. Its sample order
+ * preserves the shrinking turn from the measured capital height.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageBracketScroll(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageColumnRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageColumnFields,
+    index: Long,
+    orientation: Int,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val xy = measurements[schema.columnCentresXyM].value[index]
+    val x = xy[0L].inMeters()
+    val y = xy[1L].inMeters()
+    val top = measurements[schema.topZM].value.inMeters() + measurements[schema.columnClearHeightM].value.inMeters()
+    val height = top - measurements[schema.detailGeometryBracketScrollDownFromCapitalM].value.inMeters()
+
+    val centreY = measurements[schema.canopyCentreYM].value.inMeters()
+    val (ax, ay) = when (orientation) {
+        0 -> (if (x < 0.0) 1 else -1) to 0
+        1 -> 0 to (if (y < centreY) 1 else -1)
+        else -> error("A stage support has two bracket planes")
+    }
+    val samples = measurements[schema.detailGeometryBracketScrollSamples].value
+    require(samples >= 2L)
+    val radius = measurements[schema.detailGeometryBracketScrollRadiusM].value.inMeters()
+    val turns = measurements[schema.detailGeometryBracketScrollTurns].value.value
+    val finalFraction = measurements[schema.detailGeometryBracketScrollTerminalFraction].value.value
+    val axisOffset = measurements[schema.detailGeometryBracketScrollAxisOffsetM].value.inMeters()
+    val local = CoordinateSpaceId("local")
+    val points = LargeSequence.inline((0L until samples).map { ordinal ->
+        val fraction = ordinal.toDouble() / (samples - 1L)
+        val theta = 2.0 * PI * fraction * turns
+        val currentRadius = radius * (1.0 - fraction * (1.0 - finalFraction))
+        val offset = axisOffset + currentRadius * cos(theta)
+        CurveTubePointSpec(ArtistValues.literal(
+            Point3.meters(local, x + ax * offset, y + ay * offset, height + currentRadius * sin(theta)), Types.point3,
+            registry, context,
+        ))
+    })
+    val resolution = DescriptorRowAccess.value(measurements, nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+    val tube = CurveTubeSpec(points, measurements[schema.ornamentGeometryBracketScrollRadiusM], ArtistValues.literal(false),
+        resolution, ArtistValues.literal(NativeTubeSpline.Poly))
+    val role = roles.scrolls[Math.toIntExact(index)].at(measurements, orientation.toLong())
+    forms.curveTube(tube).use { create(it.withMaterial(gilt), role, collection) }
 }
