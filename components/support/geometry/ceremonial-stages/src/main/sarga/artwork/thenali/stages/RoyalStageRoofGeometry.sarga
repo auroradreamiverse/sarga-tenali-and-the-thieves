@@ -26,6 +26,8 @@ import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Builds each rail before its two gilt edges and then fits the measured soffit. */
@@ -127,6 +129,37 @@ internal suspend fun BlenderArtwork.buildRoyalStageDome(
     schema: RoyalStageRoofFields,
 ): ArtworkObject = forms.metricLathe(measurements.settings(schema.domeLathe)).use {
     create(it.withMaterial(gilt), roles.dome.at(measurements, 0L), collection)
+}
+
+/**
+ * The native polyline follows the measured dome profile at a single angular
+ * station. Each rib is authored before its corresponding row of fitted motifs.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageDomeRib(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageRoofRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageRoofFields,
+    index: Long,
+) {
+    val count = measurements[schema.ornamentGeometryDomeRibCount].value
+    val theta = index.toDouble() * 2.0 * Math.PI / count
+    val depthRatio = measurements[schema.domeDepthToWidthRatio].value.value
+    val middleY = measurements[schema.canopyCentreYM].value.inMeters()
+    val raise = measurements[schema.detailGeometryDomeRibRaiseM].value.inMeters()
+    val local = CoordinateSpaceId("local")
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val points = measurements[schema.domeRadialProfileRzM].value.mapValues { station ->
+        val radius = station[0L].inMeters()
+        val position = Point3.meters(local, radius * cos(theta), middleY + radius * depthRatio * sin(theta),
+            station[1L].inMeters() + raise)
+        CurveTubePointSpec(ArtistValues.literal(position, Types.point3, registry, context))
+    }
+    val resolution = DescriptorRowAccess.value(measurements, nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+    val tube = CurveTubeSpec(points, measurements[schema.ornamentGeometryDomeRibRadiusM], ArtistValues.literal(false),
+        resolution, ArtistValues.literal(NativeTubeSpline.Poly))
+    forms.curveTube(tube).use { create(it.withMaterial(gilt), roles.domeRibs.at(measurements, index), collection) }
 }
 
 /** Adds the apex ornament in its measured position after the dome decorations. */
