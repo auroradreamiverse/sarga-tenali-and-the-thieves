@@ -1,0 +1,164 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TransformBakeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeasuredEdgeFinishSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.NativeBooleanSolver
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Realizes the pieces that the original builder places before the projected mane,
+ * then retains the resulting body and separate editable plinth, eye and fang pieces.
+ */
+internal class RoyalStageGuardianConstruction(
+    private val art: BlenderArtwork,
+    private val stage: RoyalStageTextileFields,
+    private val root: OwnedCollectionRef,
+    private val roles: RoyalStageGuardianRoles.Guardian,
+    private val source: ConfigurationRecord,
+    private val fields: RoyalStageGuardianSculpture,
+    private val material: ArtworkMaterial,
+) {
+    private val values = art.measurements
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val world = CoordinateSpaceId("world")
+    private val smallSegments = Math.toIntExact(values[stage.resolutionSmallSegments].value)
+    private val smallRings = Math.toIntExact(values[stage.resolutionSmallRings].value)
+    private val curveResolution = DescriptorRowAccess.value(values, nativeIntegerBindingFromLong(from(stage.resolutionCurveResolution)))
+    private val plinthSize = source.get(fields.plinth)
+    private val lift = GuardianVector(0.0, 0.0, plinthSize[2L].inMeters())
+    private val carvingFields = fields.carving
+    private val fangFields = fields.fang
+
+    class Start(val body: ArtworkObject, val plinths: List<ArtworkObject>, val anatomyDetails: List<ArtworkObject>)
+
+    /** Build the two bevelled plinths, then the native anatomical hull, initial cuts, eyes and fangs. */
+    suspend fun start(prefix: String, segments: Int, rings: Int): Start {
+        val width = plinthSize[0L].inMeters()
+        val depth = plinthSize[1L].inMeters()
+        val height = plinthSize[2L].inMeters()
+        val fraction = source.get(fields.plinthLower).value
+        val inset = source.get(fields.plinthInset).inMeters()
+        val plinths = listOf(
+            plinth(roles.plinth, height * fraction / 2.0, width, depth, height * fraction),
+            plinth(roles.upperPlinth, height * (1.0 + fraction) / 2.0, width - 2.0 * inset, depth - 2.0 * inset, height * (1.0 - fraction)),
+        )
+        var body = art.buildGuardianAnatomy(source, fields, fields.volume, root, roles.body.at(values, 0L), roles.volumes, material, segments, rings)
+        body = carve(body, prefix, repeat = false)
+
+        // Each iris is cut before its eye rotates about its own globe centre.
+        val detail = ArrayList<ArtworkObject>()
+        val eyes = source.get(fields.eyes)
+        val radii = source.get(fields.eyeRadii).map { it.inMeters() }
+        val pupilRadius = source.get(fields.iris).inMeters()
+        for (i in 0L until eyes.count) {
+            val centre = lift + vector(eyes[i])
+            val eye = ellipsoid(roles.eyes, i, centre, radii)
+            val pupil = ellipsoid(roles.pupils, i, centre + GuardianVector(0.0, -radii[1], 0.0), List(3) { pupilRadius })
+            val suffix = i.toString().padStart(2, '0')
+            val carved = cut(eye, pupil, "$prefix.pupil_$suffix")
+            detail += bakeLocalRotation(carved, centre, source.get(fields.eyeYaw)[i].inRadians())
+        }
+        val fangs = source.get(fields.fangs)
+        for (i in 0L until fangs.count) {
+            val fang = fangs[i]
+            val centre = lift + vector(fang.get(fangFields.centre))
+            val profile = fang.get(fangFields.stations).map { row -> row[0L].inMeters() to row[1L].inMeters() }
+            val mesh = guardianFang(centre, profile, smallSegments, world)
+            detail += art.createMesh(mesh, world, roles.fangs.at(values, i), root, material)
+        }
+        return Start(body, plinths, detail)
+    }
+
+    /** Recut only the measured facial openings that the original mane's remesh could close. */
+    suspend fun carve(target: ArtworkObject, prefix: String, repeat: Boolean): ArtworkObject {
+        val repeated = if (repeat) source.get(fields.repeatedCarvings).toSet() else emptySet()
+        var body = target
+        for (row in source.get(fields.carvings)) {
+            val name = row.get(carvingFields.name)
+            if (repeat && name !in repeated) continue
+            val centre = lift + vector(row.get(carvingFields.centre))
+            val radii = row.get(carvingFields.radii).map { it.inMeters() }
+            val role = if (repeat) roles.finalCarvings.getValue(name) else roles.firstCarvings.getValue(name)
+            val cutter = ellipsoid(role, 0L, centre, radii)
+            body = cut(body, cutter, "$prefix." + if (repeat) "post_mane_$name" else "carve_$name")
+        }
+        return body
+    }
+
+    /** The tail remains a filled native Bézier tube with automatic handles. */
+    suspend fun tail(): ArtworkObject {
+        val points = source.get(fields.tail).mapValues { CurveTubePointSpec(point(lift + vector(it))) }
+        val spec = CurveTubeSpec(points, length(source.get(fields.tailRadius)), ArtistValues.literal(false),
+            curveResolution, ArtistValues.literal(NativeTubeSpline.AutoBezier))
+        return art.forms.curveTube(spec).use { art.create(it.withMaterial(material), roles.tail.at(values, 0L), root) }
+    }
+
+    private suspend fun plinth(role: RoleFamily, z: Double, width: Double, depth: Double, height: Double): ArtworkObject {
+        val mesh = guardianPlinth(z, width, depth, height).mesh(world, smooth = false)
+        val member = art.createMesh(mesh, world, role.at(values, 0L), root, material)
+        if (source.get(fields.plinthBevel).inMeters() == 0.0) return member
+
+        val finish = MeasuredEdgeFinishSpec.bind(
+            constant(source.get(fields.plinthBevel)), nativeIntegerBindingFromLong(from(stage.resolutionBevelSegments)),
+            constant("Owned measured edge profile"), constant("Preserve planar normal field"),
+        )
+        art.details.finishEdges(member, values.settings(finish))
+        return member
+    }
+
+    private suspend fun ellipsoid(role: RoleFamily, ordinal: Long, centre: GuardianVector, radii: List<Double>): ArtworkObject {
+        val mesh = guardianEllipsoid(centre, radii, smallSegments, smallRings).mesh(world)
+        return art.createMesh(mesh, world, role.at(values, ordinal), root, material)
+    }
+
+    private suspend fun cut(target: ArtworkObject, cutter: ArtworkObject, name: String): ArtworkObject =
+        art.solids.difference(target, cutter, BooleanDifferenceSpec(
+            ArtistValues.literal(name), NativeBooleanSolver.Exact, ModifierDisposition.Apply, DifferenceOperandDisposal.ObjectOnlyUnlink,
+        )).singleObject()
+
+    private suspend fun bakeLocalRotation(body: ArtworkObject, origin: GuardianVector, radians: Double): ArtworkObject {
+        val c = cos(radians.toFloat())
+        val s = sin(radians.toFloat())
+        val tx = origin.x - (origin.x * c - origin.y * s)
+        val ty = origin.y - (origin.x * s + origin.y * c)
+        val matrix = Affine3.rowMajor(world, world, listOf(
+            c.toDouble(), -s.toDouble(), 0.0, tx.toDouble(),
+            s.toDouble(), c.toDouble(), 0.0, ty.toDouble(),
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ))
+        art.placements.apply(body, PlacementSpec.DeclaredMatrix(ArtistValues.literal(matrix, Types.affine3, registry, context)))
+        return art.transforms.bake(body, TransformBakeSpec.LocationAndRotation).objects.single()
+    }
+
+    private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    private fun point(value: GuardianVector) = ArtistValues.literal(value.point(world), Types.point3, registry, context)
+    private fun vector(value: LargeSequence<Length>) = GuardianVector(value[0L].inMeters(), value[1L].inMeters(), value[2L].inMeters())
+}

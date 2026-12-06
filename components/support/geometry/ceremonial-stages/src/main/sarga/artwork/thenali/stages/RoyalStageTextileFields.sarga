@@ -20,7 +20,7 @@ import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 class RoyalStageRearFold : ConfigurationSchema() {
     private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
     val cycles = required("cycles", IntegerType())
-    val phase = required("phase_rad", AngleType(AngleUnit.RADIAN))
+    val phase = required("phase_rad", AngleType(AngleUnit.RADIAN, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)))
     val power = required("shape_power", scalar)
     val rounding = required("rounding_fraction", scalar)
     val weights = required("weight_profile_t", ListType(ListType(scalar, minimum = 2L, maximum = 2L),
@@ -71,12 +71,19 @@ abstract class RoyalStageTextileFields(
     clearanceStations: Long,
     shaftBandCount: Long = 5L,
     glyphRunCount: Long = 98L,
-) : RoyalStageColumnFields(
+) : RoyalStageCorniceFields(
     treadCount, guardianCount, exactBracketProfilePairs, finialStations,
     exactFinialProfilePairs, hasSoffitClearance, shaftBandCount, glyphRunCount,
 ) {
     private val textile = scope("values.textile_geometry")
     private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+    private val braid = scope("values.textile_geometry.longitudinal_braid")
+    private val tie = scope("values.textile_geometry.tie_binding")
+    private val hangingCord = scope("values.textile_geometry.tie_hanging_cord")
+    private val rosettePendant = scope("values.rosette_pendant")
+    private val rosetteCord = scope("values.rosette_pendant.cord")
+    private val rosetteTasselType = RecordType(RoyalStageTasselGeometry::class)
+    internal val rosetteTassel = rosetteTasselType.schema
     private val widthStation = TupleType(scalar, metres)
     internal val widthPosition = widthStation.element(0L, scalar)
     internal val widthMetres = widthStation.element(1L, metres)
@@ -84,6 +91,8 @@ abstract class RoyalStageTextileFields(
     internal val layer = rearLayer.schema
     private val cornerDrape = RecordType(RoyalStageCornerDrape::class)
     internal val drape = cornerDrape.schema
+    private val tieTasselType = RecordType(RoyalStageTieTassel::class)
+    internal val tieTassel = tieTasselType.schema
 
     val rearCurtainWidthDropM = optional("values.rear_curtain_width_drop_m", pairOfMetres)
     val rearCurtainPleatCount = optional("values.rear_curtain_pleat_count", IntegerType())
@@ -103,6 +112,10 @@ abstract class RoyalStageTextileFields(
 
     val textileGeometryRearBottomHemZM = textile.optional("rear_bottom_hem_z_m", metres)
     val textileGeometryBottomHemRopeRadiusM = textile.optional("bottom_hem_rope_radius_m", metres)
+    val textileGeometryBottomFringePitchM = textile.optional("bottom_fringe_pitch_m", metres)
+    val textileGeometryBottomFringeRadiusM = textile.optional("bottom_fringe_radius_m", metres)
+    val textileGeometryBottomFringeDropM = textile.optional("bottom_fringe_drop_m", metres)
+    val textileGeometryBottomFringeSegments = textile.optional("bottom_fringe_segments", IntegerType())
     val textileGeometryRearCurtainYM = textile.optional("rear_curtain_y_m", metres)
     val textileGeometryRearAvoidancePaddingM = textile.optional("rear_avoidance_padding_m", metres)
     val textileGeometryCornerAvoidancePaddingM = textile.optional("corner_avoidance_padding_m", metres)
@@ -116,4 +129,56 @@ abstract class RoyalStageTextileFields(
     val textileGeometryRearFoldLayers = textile.optional("rear_fold_layers", ListType(
         rearLayer, minimum = 2L, maximum = 2L,
     ))
+
+    val rearHemFinishGoldHem = optional("values.rear_hem_finish.gold_hem", BooleanType())
+    val rearHemFinishGoldFringe = optional("values.rear_hem_finish.gold_fringe", BooleanType())
+
+    val textileGeometryLongitudinalBraidUFraction = braid.optional("u_fraction", scalar)
+    val textileGeometryLongitudinalBraidOrbitRadiusM = braid.optional("orbit_radius_m", metres)
+    val textileGeometryLongitudinalBraidPitchM = braid.optional("pitch_m", metres)
+    val textileGeometryLongitudinalBraidStrandRadiusM = braid.optional("strand_radius_m", metres)
+    val textileGeometryLongitudinalBraidEmbedM = braid.optional("embed_m", metres)
+    val textileGeometryLongitudinalBraidEndInsetM = braid.optional("end_inset_m", metres)
+    val textileGeometryLongitudinalBraidMaximumSampleSpacingM = braid.optional("maximum_sample_spacing_m", metres)
+    val textileGeometryLongitudinalBraidLateralSampleSpacingM = braid.optional("lateral_sample_spacing_m", metres)
+    val textileGeometryLongitudinalBraidProjectionDistanceM = braid.optional("projection_distance_m", metres)
+    val textileGeometryLongitudinalBraidMinimumContactDepthM = braid.optional("minimum_contact_depth_m", metres)
+    val textileGeometryLongitudinalBraidMaximumContactDepthM = braid.optional("maximum_contact_depth_m", metres)
+    val textileGeometryLongitudinalBraidSupportSurfaceToleranceM = braid.optional("support_surface_tolerance_m", metres)
+    val textileGeometryLongitudinalBraidContactSolveToleranceM = braid.optional("contact_solve_tolerance_m", metres)
+    val textileGeometryLongitudinalBraidMinimumProjectionCosine = braid.optional("minimum_projection_cosine", scalar)
+    val textileGeometryLongitudinalBraidContactSolveIterations = braid.optional("contact_solve_iterations", IntegerType())
+    val textileGeometryLongitudinalBraidSectionSegments = braid.optional("section_segments", IntegerType())
+
+    val textileGeometryTieRopeRadiusM = textile.optional("tie_rope_radius_m", metres)
+    val textileGeometryTieBindingEmbedM = tie.optional("embed_m", metres)
+    val textileGeometryTieBindingMinimumBendRadiusM = tie.optional("minimum_bend_radius_m", metres)
+    val textileGeometryTieBindingSectionPlaneToleranceM = tie.optional("section_plane_tolerance_m", metres)
+    val textileGeometryTieBindingCapSamples = tie.optional("cap_samples", IntegerType())
+    val textileGeometryTieBindingStraightSamples = tie.optional("straight_samples", IntegerType())
+    val textileGeometryTieBindingCurveResolution = tie.optional("curve_resolution", IntegerType())
+    val textileGeometryTieBindingLeadRadiusM = tie.optional("lead_radius_m", metres)
+    val textileGeometryTieBindingLeadSagM = tie.optional("lead_sag_m", metres)
+    val textileGeometryTieBindingLeadMidFraction = tie.optional("lead_mid_fraction", scalar)
+    val textileGeometryTieBindingTasselFrontOffsetM = tie.optional("tassel_front_offset_m", metres)
+    val textileGeometryTieBindingTasselHalfSpanM = tie.optional("tassel_half_span_m", metres)
+    val detailGeometrySupportRosetteFrontOffsetM = optional("values.detail_geometry.support_rosette_front_offset_m", metres)
+    val textileGeometryTieZM = textile.optional("tie_z_m", metres)
+    val rosettePendantAnchorInnerOffsetM = rosettePendant.optional("anchor_inner_offset_m", metres)
+    val rosettePendantHangingDropM = rosettePendant.optional("hanging_drop_m", metres)
+    val rosettePendantGeometry = rosettePendant.optional("geometry", rosetteTasselType)
+    val rosettePendantCordRadiusM = rosetteCord.optional("radius_m", metres)
+    val rosettePendantCordCurveResolution = rosetteCord.optional("curve_resolution", IntegerType())
+    val rosettePendantCordHeadEmbedM = rosetteCord.optional("head_embed_m", metres)
+    val rosettePendantCordForwardBowM = rosetteCord.optional("forward_bow_m", metres)
+    val rosettePendantCordMiddleFraction = rosetteCord.optional("middle_fraction", scalar)
+    val textileGeometryTieTassels = tie.optional("tassel_variants", ListType(
+        tieTasselType, minimum = 2L, maximum = 2L,
+    ))
+    val textileGeometryTieHangingCordRadiusM = hangingCord.optional("radius_m", metres)
+    val textileGeometryTieHangingCordCurveResolution = hangingCord.optional("curve_resolution", IntegerType())
+    val textileGeometryTieHangingCordMiddleFraction = hangingCord.optional("middle_fraction", scalar)
+    val textileGeometryTieHangingCordForwardBowM = hangingCord.optional("forward_bow_m", metres)
+    val textileGeometryTieHangingCordHeadEmbedM = hangingCord.optional("head_embed_m", metres)
+    val textileGeometryTieHangingCordTieEndpointEmbedM = hangingCord.optional("tie_endpoint_embed_m", metres)
 }

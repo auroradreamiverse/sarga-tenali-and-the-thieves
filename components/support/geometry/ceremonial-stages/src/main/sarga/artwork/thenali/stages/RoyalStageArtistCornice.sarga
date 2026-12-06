@@ -1,257 +1,379 @@
 package artwork.thenali.stages
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.MeasuredScallopSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.NativeTextileSamplingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBeadBatchMembers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBeadBatchSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricEllipsoidSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.missingDefaultBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.CountInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Size3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
+/** Builds and poses each Python face repeat after the roof and before the rear and side textiles. */
+internal suspend fun RoyalStageArtist.buildCornice() = Cornice(this).build()
 
+private data class CorniceFace(val name: String, val start: Vec3, val end: Vec3, val yaw: Double)
 
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+/**
+ * The Python builder authors a whole face in its own coordinates and poses it afterward.
+ * This keeps the original unposed mesh, its bevel and the two successive placements on corner jewels.
+ */
+private class Cornice(private val stage: RoyalStageArtist) {
+    private val art = stage.art
+    private val schema = stage.schema
+    private val values = art.measurements
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val local = CoordinateSpaceId("local")
+    private val namespace = values[schema.entityNamespace].value
+    private val gilt = stage.materials.getValue("gilt")
+    private val silk = stage.materials.getValue("crimson_silk")
+    private val rounds = values[schema.resolutionRoundSegments]
+    private val beadSegments = values[schema.resolutionBeadSegments]
+    private val beadRings = values[schema.resolutionBeadRings]
+    private val curveResolution = DescriptorRowAccess.value(values, nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+    private val flame = stage.kind != RoyalStageKind.KING
+    private val gemZ = values[schema.corniceGemCentreZM].value.inMeters()
+    private val gemOffset = values[schema.corniceGemFrontOffsetM].value.inMeters()
+    private val top = values[schema.corniceSwagLowerZM].value.inMeters()
+    private val drop = values[schema.corniceSwagDropM].value.inMeters()
+    private val finialZ = values[schema.roofGeometryCorniceZRangeM].value[1L].inMeters()
 
-import artwork.thenali.geometry.RoyalStageSchemaFragments
-// Source artistic branches and equations;Common owns generic measured geometry,cloth fitting and native lifecycle.
-// [TEN039-13] Every independently measured long/short face repeat retains its own
-// [TEN060-13] Every independently measured long/short face repeat retains its own
-// [TEN059-13] Every independently measured long/short face repeat retains its own
-// corner gem offsets, rigid yaw, finials, ruby fields, literal carvings and textile trim.
-public suspend fun RoyalStageArtist.buildCornice() {
-    val corniceZ = roof.metreScalars("cornice_z_range_m");
-    val positions = j.scalars("face_green_positions_fraction")
-    for (face in faces()) {
-        val a = native(face.start.x, face.start.y, 0.0);
-        val b = native(face.end.x, face.end.y, 0.0);
-        val length = (b - a).length;
-        val along = (b - a).normalized();
-        val outward = along.cross(native(0.0, 0.0, 1.0))
-        val longFace = face.name in listOf("front", "rear");
-        val count = if (longFace) j.count("cornice_green_count") - 1L else j.count("side_swag_count");
-        val origin = (a + b) / 2.0;
-        val before = root.allObjects.toSet()
-        fun station(n: Long) = if (longFace)(length / 2.0 - j.metres("face_inset_m")) * positions[n] else -length /
-        2.0 + j.metres("face_inset_m") + (length - 2.0 * j.metres("face_inset_m")) * n / count
-        fun scaledProfile(scale: Double, flame: Boolean = false) = (
-            if (flame)
-                v.record("cornice_flame_finial").metrePairs("profile_rz_m") else o.metrePairs("small_finial_profile_m")
-            ).mapOwned {
-            MetreVector2(it.x * scale, it.y * scale)
-            }
-        suspend fun flameLeaves(role: String, base: MetreVector3, scale: Double) {
-            val flame = v.record("cornice_flame_finial");
-            val signs = flame.counts("leaf_signs")
-            for (index in 0L until signs.size) {
-                val sign = signs[index];
-                val axis = flame.vector("leaf_axis_abs_xyz");
-                axis.x *= sign.toDouble()
-                g.leaf(
-                    role + ".lotus_leaf_" + sign.toString(),
-                    base + flame.metreVector("leaf_base_xyz_m") * scale,
-                    axis,
-                    flame.metres("leaf_length_m") * scale,
-                    flame.metres("leaf_width_m") * scale,
-                    flame.metres("leaf_depth_m") * scale,
-                    flame.metres("leaf_curl_m") * scale,
-                    "gilt",
-                    r.count("leaf_length_samples"),
-                    r.count("leaf_width_samples")
-                )
-            }
-        }
-
-        for (n in 0L..count) {
-            val u = station(n);
-            val suffix = n.toString().padStart(2, '0')
-            if (longFace || (n != 0L && n != count)) {
-                val gemBefore = root.allObjects.toSet();
-                g.jewel(
-                    "gem_${face.name}_green_$suffix",
-                    zero(),
-                    j.metreVector64("green_radii_m"),
-                    "emerald",
-                    j,
-                    r,
-                    true
-                )
-                val corner = longFace && (n == 0L || n == count);
-                val cornerYaw = if (corner) {
-                    if (n == 0L)
-                        - j.angleDegrees("corner_gem_face_yaw_deg") else j.angleDegrees("corner_gem_face_yaw_deg")
-                } else 0.0
-                val offset = if (corner) j.metres("corner_gem_front_offset_m") else j.metres("gem_front_offset_m");
-                val gemU = if (corner) u + Math.copySign(j.metres("corner_station_along_outset_m"), u) else u
-                g.bakePose(
-                    root.allObjects.toSet() - gemBefore,
-                    native(gemU, -offset, j.metres("gem_centre_z_m")),
-                    cornerYaw
-                )
-                var scale = if (longFace) j.scalars("face_finial_scales")[n] else if (n % 2L == 0L)
-                    j.scalar("major_finial_scale") else j.scalar("minor_finial_scale")
-                if (n == 0L || n == count)
-                    scale = j.scalar("corner_finial_scale")
-                val finialU = if (n == 0L || n == count) u + Math.copySign(j.metres("corner_finial_along_outset_m"), u) else u
-                val role = "finial_${face.name}_$suffix";
-                val base = native(finialU, 0.0, corniceZ[1L]);
-                val flame = kind != RoyalStageKind.KING && n != 0L && n != count
-                g.lathe(role, base, scaledProfile(scale, flame), "gilt", r.count("small_segments"));
-                if (flame)
-                    flameLeaves(role, base, scale)
-            }
-            if (n == count)
-                continue;
-            val u2 = station(n + 1L);
-            val mid = (u + u2) / 2.0
-            g.jewel(
-                "gem_${face.name}_ruby_$suffix",
-                native(mid, -j.metres("gem_front_offset_m"), j.metres("gem_centre_z_m")),
-                j.metreVector64("red_radii_m"),
-                "ruby",
-                j,
-                r,
-                false
-            )
-            val rubyRole = "ruby_finial_${face.name}_$suffix";
-            val rubyBase = native(mid, 0.0, corniceZ[1L]);
-            val rubyScale = j.scalar("ruby_finial_scale")
-            g.lathe(
-                rubyRole,
-                rubyBase,
-                scaledProfile(rubyScale, kind != RoyalStageKind.KING),
-                "gilt",
-                r.count("small_segments")
-            );
-            if (kind != RoyalStageKind.KING)
-                flameLeaves(rubyRole, rubyBase, rubyScale)
-            val relief = v.record("cornice_carving_glyph");
-            val fractions = j.scalars("cornice_relief_positions_fraction");
-            val px = pixels(relief)
-            for (index in 0L until fractions.size) {
-                val width = j.metres("cornice_relief_width_m");
-                val point = u + (u2 - u) * fractions[index]
-                g.maskRelief(
-                    "cornice.${face.name}.flower_${suffix}_" + index.toString().padStart(2, '0'),
-                    native(
-                        point,
-                        -roof.metres("cornice_panel_depth_m") / 2.0 - detail.metres("relief_face_offset_m"),
-                        j.metres("gem_centre_z_m")
-                    ),
-                    px,
-                    runs(relief),
-                    width to width * px.second / px.first,
-                    j.metres("cornice_relief_thickness_m"),
-                    "gilt"
-                )
-            }
-            g.scallop(
-                "swag_${face.name}_$suffix",
-                native(u, 0.0, 0.0),
-                native(u2, 0.0, 0.0),
-                t.metres("swag_lower_z_m"),
-                t.metres("swag_drop_m"),
-                v.scalar("swag_nested_fold_count"),
-                t.metres("fold_amplitude_m"),
-                "crimson_silk",
-                r.count("swag_u"),
-                r.count("swag_v"),
-                v.metres("cloth_thickness_m")
-            )
-            for (
-                (arc, drop) in listOf(t.metres("pearl_valance_sag_m"), t.metres("gold_pearl_sag_m")).withIndex()
-            ) {
-                val z = if (arc == 0) j.metres("gem_centre_z_m") - detail.metres("pearl_arc_top_offset_m") else t
-                    .metres("swag_lower_z_m") - detail.metres("gold_arc_top_offset_m")
-                val beadCount = if (arc == 0) j.count("pearl_valance_count") else j.count("gold_swag_bead_count");
-                val centres = art.values.vector3Builder()
-                for (q in 0L until beadCount)
-                    centres.append(
-                        native(
-                            u + (u2 - u) * q / (beadCount - 1L),
-                            -detail.metres("face_bead_front_offset_m"),
-                            z - drop * sin(PI * q / (beadCount - 1L))
-                        )
-                    )
-                val radius = if (arc == 0) j.metres("pearl_radius_m") else j.metres("gold_swag_bead_radius_m")
-                g.beads(
-                    "pearl_${face.name}_${suffix}_arc$arc",
-                    centres.freeze(),
-                    art.values.doubles(beadCount, radius),
-                    if (arc == 0)
-                        "pearl" else "gilt",
-                        r.count("bead_segments"),
-                        r.count("bead_rings")
-                    )
-            }
-            val edge = art.values.curvePointBuilder()
-            for (q in 0L..r.count("swag_u"))
-                edge.append(
-                    CurvePoint(
-                        native(
-                            u + (u2 - u) * q / r.count("swag_u"),
-                            -detail.metres("cloth_hem_front_offset_m"),
-                            t.metres("swag_lower_z_m") - t.metres("swag_drop_m") * sin(PI * q / r.count("swag_u"))
-                        )
-                    )
-                )
-            g.tube(
-                "swag_${face.name}_$suffix.hem",
-                edge.freeze(),
-                t.metres("gold_swag_rope_radius_m"),
-                "gilt",
-                false,
-                r.count("curve_resolution")
-            )
-            for (k in 0L until t.count("fringe_thread_count_per_swag")) {
-                val s = k.toDouble() / (t.count("fringe_thread_count_per_swag") - 1L);
-                val x = u + (u2 - u) * s;
-                val z = t.metres("swag_lower_z_m") - t.metres("swag_drop_m") * sin(PI * s)
-                g.tube(
-                    "swag_${face.name}_$suffix.fringe_" + k.toString().padStart(2, '0'),
-                    points(
-                        native(x, -detail.metres("cloth_hem_front_offset_m"), z),
-                        native(
-                            x,
-                            -detail.metres("cloth_hem_front_offset_m"),
-                            z - t.metres("fringe_gilt_drop_m")
-                        )
-                    ),
-                    t.metres("fringe_thread_radius_m"),
-                    "gilt",
-                    false,
-                    r.count("curve_resolution")
-                )
-            }
-        }
-        for (n in 0L..count) {
-            if (face.name in listOf("right", "left") && (n == 0L || n == count))
-                continue
-            g.tassel(
-                "tassel_${face.name}_" + n.toString().padStart(2, '0'),
-                native(
-                    station(n),
-                    -detail.metres("tassel_front_offset_m"),
-                    t.metres("swag_lower_z_m") - detail.metres("tassel_top_offset_m")
-                ),
-                t,
-                r
-            )
-        }
-        g.bakePose(
-            root.allObjects.toSet() - before,
-            native(origin.x, origin.y, 0.0),
-            face.yaw
+    suspend fun build() {
+        val widthDepth = values[schema.canopyWidthDepthM].value
+        val x = widthDepth[0L].inMeters() / 2.0
+        val y = values[schema.canopyCentreYM].value.inMeters()
+        val dy = widthDepth[1L].inMeters() / 2.0
+        val near = y - dy
+        val far = y + dy
+        val faces = listOf(
+            CorniceFace("front", Vec3(-x, near, 0.0), Vec3(x, near, 0.0), 0.0),
+            CorniceFace("rear", Vec3(x, far, 0.0), Vec3(-x, far, 0.0), PI),
+            CorniceFace("right", Vec3(x, near, 0.0), Vec3(x, far, 0.0), PI / 2.0),
+            CorniceFace("left", Vec3(-x, far, 0.0), Vec3(-x, near, 0.0), -PI / 2.0),
         )
+        for (face in faces) buildFace(face)
     }
+
+    /** The long faces have measured station fractions. The two short faces subdivide their own span. */
+    private suspend fun buildFace(face: CorniceFace) {
+        val a = native(face.start)
+        val b = native(face.end)
+        // mathutils sums the rounded coordinate squares in double precision before taking the root.
+        val dx = b.x.toFloat() - a.x.toFloat()
+        val dy = b.y.toFloat() - a.y.toFloat()
+        val span = sqrt((dx * dx).toDouble() + (dy * dy).toDouble())
+        val centre = native(native(a + b) / 2.0)
+        val longFace = face.name == "front" || face.name == "rear"
+        val count = if (longFace) values[schema.corniceGreenCount].value - 1L else values[schema.corniceSideSwagCount].value
+        val declared = stage.corniceRoles.faces.getValue(face.name)
+        require(count == declared.spans.size.toLong())
+        val inset = values[schema.corniceFaceInsetM].value.inMeters()
+        val fractions = values[schema.corniceFaceGreenPositions].value
+        fun station(n: Long) = if (longFace) (span / 2.0 - inset) * fractions[n].value
+            else -span / 2.0 + inset + (span - 2.0 * inset) * n / count
+        val green = coordinates(values[schema.jewelleryGeometryGreenRadiiM].value)
+        val ruby = coordinates(values[schema.corniceRedRadiiM].value)
+        val members = ArrayList<ArtworkObject>()
+
+        for (n in 0L..count) {
+            val u = station(n)
+            val index = Math.toIntExact(n)
+            val corner = n == 0L || n == count
+            val mount = declared.stations[index]
+            if (mount != null) {
+                val angle = if (longFace && corner) {
+                    val yaw = values[schema.corniceCornerGemYaw].value.inRadians()
+                    if (n == 0L) -yaw else yaw
+                } else 0.0
+                val offset = if (longFace && corner) values[schema.corniceCornerGemFrontOffsetM].value.inMeters() else gemOffset
+                val gemX = if (longFace && corner) u + Math.copySign(values[schema.corniceCornerStationOutsetM].value.inMeters(), u) else u
+                val jewel = jewel(mount.jewel, Vec3(0.0, 0.0, 0.0), green, green = true)
+                pose(jewel, Vec3(gemX, -offset, gemZ), angle)
+                members.addAll(jewel)
+
+                val scale = when {
+                    corner -> values[schema.corniceCornerFinialScale].value.value
+                    longFace -> values[schema.corniceFaceFinialScales].value[n].value
+                    n % 2L == 0L -> values[schema.corniceMajorFinialScale].value.value
+                    else -> values[schema.corniceMinorFinialScale].value.value
+                }
+                val finialX = if (corner) u + Math.copySign(values[schema.corniceCornerFinialOutsetM].value.inMeters(), u) else u
+                members.addAll(finial(mount.finial, Vec3(finialX, 0.0, finialZ), scale, flame && !corner))
+            }
+
+            if (n == count) continue
+            val pair = declared.spans[index]
+            val u2 = station(n + 1L)
+            val mid = (u + u2) / 2.0
+            members.addAll(jewel(pair.ruby, Vec3(mid, -gemOffset, gemZ), ruby, green = false))
+            members.addAll(finial(pair.finial, Vec3(mid, 0.0, finialZ), values[schema.corniceRubyFinialScale].value.value, flame))
+            members.addAll(trim(face.name, n, pair, u, u2))
+        }
+
+        // All tassels are made after the last span and share its face placement.
+        for ((n, role) in declared.stations) {
+            val anchor = Vec3(station(n.toLong()), -values[schema.corniceTasselFrontOffsetM].value.inMeters(),
+                top - values[schema.corniceTasselTopOffsetM].value.inMeters())
+            members.addAll(tassel(role.tassel, anchor))
+        }
+        pose(members, centre, face.yaw)
+    }
+
+    /** Gilt and pearl mesh batches retain the original child index used by the crown edit. */
+    private suspend fun beads(role: RoleFamily, name: String, centres: List<Vec3>, radius: LengthInput, material: ArtworkMaterial): ArtworkObject {
+        val spec = MetricBeadBatchSpec(
+            LargeSequence.inline(centres.map(::point)), LargeSequence.inline(centres.map { radius }), beadSegments, beadRings,
+        )
+        val members = MetricBeadBatchMembers(
+            NativeName("stable_bead_index"), NativeName("aurora_child_entity_ids_json"), ArtistValues.literal("$namespace.$name."),
+        )
+        return art.forms.metricBeadBatch(spec).use {
+            art.create(it.withMaterial(material), role.at(values, 0L), stage.root, members)
+        }
+    }
+
+    /** Preserve each separate gem, wire bezel, rim bead mesh and the green jewel's pearl and leaf pieces. */
+    private suspend fun jewel(roles: RoyalStageCorniceRoles.Jewel, centre: Vec3, radii: Vec3, green: Boolean): List<ArtworkObject> {
+        val origin = native(centre)
+        val ring = values[schema.jewelleryGeometryGiltBezelTubeM]
+        val bezel = ring.value.inMeters()
+        val members = ArrayList<ArtworkObject>()
+        members += ellipsoid(roles.stone, 0L, origin, radii, rounds, values[schema.resolutionSmallRings],
+            stage.materials.getValue(if (green) "emerald" else "ruby"))
+        val circle = (0L until rounds.value).map { station ->
+            val theta = station * 2.0 * PI / rounds.value
+            add(origin, Vec3((radii.x + bezel) * cos(theta), radii.y * .2, (radii.z + bezel) * sin(theta)))
+        }
+        members += tube(roles.bezel, 0L, circle, ring, closed = true)
+
+        val count = values[schema.jewelleryGeometryGemRimBeadCount].value
+        val points = (0L until count).map { i ->
+            val theta = i * 2.0 * PI / count
+            add(origin, Vec3((radii.x + 2.0 * bezel) * cos(theta), 0.0, (radii.z + 2.0 * bezel) * sin(theta)))
+        }
+        val beadRadius = if (green) DescriptorRowAccess.value(values,
+            missingDefaultBinding(schema.jewelleryGeometryGreenBezelBeadRadiusM, from(schema.jewelleryGeometryBezelBeadRadiusM)))
+            else values[schema.jewelleryGeometryBezelBeadRadiusM]
+        val beadMaterial = if (green) DescriptorRowAccess.value(values,
+            missingDefaultBinding(schema.jewelleryGeometryGreenBezelBeadMaterial, constant("gilt"))).value else "gilt"
+        members += beads(roles.beads, "${roles.base}.bezel_beads", points, beadRadius, stage.materials.getValue(beadMaterial))
+
+        if (green) {
+            val pearlCount = values[schema.jewelleryGeometryGreenLeafPearlCount].value
+            val pearlRadius = values[schema.jewelleryGeometryGreenLeafPearlRadiusM].value.inMeters()
+            val pearlSize = Vec3(pearlRadius, pearlRadius, pearlRadius)
+            val reach = values[schema.jewelleryGeometryGreenOrnamentLeafLengthM]
+            val width = values[schema.jewelleryGeometryGreenOrnamentLeafWidthM]
+            val depth = values[schema.jewelleryGeometryGreenOrnamentLeafDepthM]
+            val extra = reach.value.inMeters() * .55
+            for (i in 0L until pearlCount) {
+                val theta = (i + .5) * 2.0 * PI / pearlCount
+                val pearl = add(origin, Vec3((radii.x + extra) * cos(theta), 0.0, (radii.z + extra) * sin(theta)))
+                members += ellipsoid(requireNotNull(roles.pearls), i, pearl, pearlSize, beadSegments, beadRings, stage.materials.getValue("pearl"))
+            }
+            val leafCount = values[schema.jewelleryGeometryGreenOrnamentLeafCount].value
+            for (i in 0L until leafCount) {
+                val theta = i * 2.0 * PI / leafCount
+                val axis = Vec3(cos(theta), 0.0, sin(theta))
+                val base = add(origin, Vec3((radii.x + 2.0 * bezel) * axis.x, radii.y * .4, (radii.z + 2.0 * bezel) * axis.z))
+                members += leaf(requireNotNull(roles.leaves), i, base, native(axis), reach, width, depth, depth)
+            }
+        }
+        return members
+    }
+
+    /** King repeats the short turned profile. Priest and Queen add the longer flame and its paired leaves. */
+    private suspend fun finial(roles: RoyalStageCorniceRoles.Finial, centre: Vec3, scale: Double, hasFlame: Boolean): List<ArtworkObject> {
+        val profile = values[if (hasFlame) schema.corniceFlameProfile else schema.corniceSmallFinialProfile].value
+        val base = if (flame) native(centre) else centre
+        val stations = profile.mapValues { station -> MetricLatheStationSpec(length(station[0L] * scale), length(station[1L] * scale)) }
+        val members = mutableListOf(lathe(roles.body, base, stations))
+        if (hasFlame) {
+            val axis = values[schema.corniceFlameLeafAxis].value
+            val location = native(coordinates(values[schema.corniceFlameLeafBase].value))
+            val leafBase = native(base + native(location * scale.toFloat().toDouble()))
+            for (sign in values[schema.corniceFlameLeafSigns].value) {
+                val direction = native(Vec3(axis[0L].value * sign, axis[1L].value, axis[2L].value))
+                members += leaf(roles.leaves.getValue(sign), 0L, leafBase, direction,
+                    length(values[schema.corniceFlameLeafLengthM].value * scale),
+                    length(values[schema.corniceFlameLeafWidthM].value * scale),
+                    length(values[schema.corniceFlameLeafDepthM].value * scale),
+                    length(values[schema.corniceFlameLeafCurlM].value * scale))
+            }
+        }
+        return members
+    }
+
+    /**
+     * Source-order trim between consecutive stations. The raster flowers are installed
+     * first, followed by the silk, the two distinct bead arcs, the hem and each fringe tube.
+     */
+    private suspend fun trim(face: String, station: Long, roles: RoyalStageCorniceRoles.Span, left: Double, right: Double): List<ArtworkObject> {
+        val members = ArrayList<ArtworkObject>()
+        val fractions = values[schema.corniceReliefPositions].value
+        if (fractions.count > 0) {
+            val width = values[schema.corniceReliefWidthM].value
+            val pixels = values[schema.corniceGlyphPixels].value
+            val height = Length.meters(width.inMeters() * pixels[1L] / pixels[0L])
+            val depth = values[schema.corniceReliefThicknessM].value
+            val normal = -values[schema.roofGeometryCornicePanelDepthM].value.inMeters() / 2.0 -
+                values[schema.detailGeometryReliefFaceOffsetM].value.inMeters()
+            for (row in 0L until fractions.count) {
+                val centre = Point3.meters(local, left + (right - left) * fractions[row].value, normal, gemZ)
+                val mask = art.royalStageLiteralFlower(
+                    pixels, values[schema.corniceGlyphRuns].value, LargeSequence.of(width, height), depth, centre,
+                )
+                members += art.forms.literalMaskRelief(mask).use {
+                    art.create(it.withMaterial(gilt), roles.reliefs.at(values, row), stage.root)
+                }
+            }
+        }
+
+        val u = values[schema.corniceSwagU]
+        val v = values[schema.corniceSwagV]
+        val cloth = MeasuredScallopSpec(
+            point(Vec3(left, 0.0, 0.0)), point(Vec3(right, 0.0, 0.0)), values[schema.corniceSwagLowerZM],
+            values[schema.corniceSwagDropM], values[schema.corniceSwagFoldAmplitudeM], values[schema.clothThicknessM],
+            ArtistValues.scalar(values[schema.corniceSwagFolds].value.toDouble()), NativeTextileSamplingSpec(u, v),
+        )
+        members += art.textiles.scallop(cloth).use {
+            art.create(it.withMaterial(silk), roles.cloth.at(values, 0L), stage.root)
+        }
+
+        val arcName = "pearl_${face}_${station.toString().padStart(2, '0')}"
+        val offset = -values[schema.corniceBeadFrontOffsetM].value.inMeters()
+        for (arc in 0..1) {
+            val pearl = arc == 0
+            val count = values[if (pearl) schema.cornicePearlCount else schema.corniceGiltBeadCount].value
+            val sag = values[if (pearl) schema.cornicePearlSagM else schema.corniceGoldPearlSagM].value.inMeters()
+            val z = if (pearl) gemZ - values[schema.cornicePearlArcTopOffsetM].value.inMeters()
+                else top - values[schema.corniceGoldArcTopOffsetM].value.inMeters()
+            val points = (0L until count).map { q ->
+                Vec3(left + (right - left) * q / (count - 1L), offset, z - sag * sin(PI * q / (count - 1L)))
+            }
+            val radius = values[if (pearl) schema.cornicePearlRadiusM else schema.corniceGiltBeadRadiusM]
+            members += beads(roles.arcs[arc], "${arcName}_arc$arc", points, radius, if (pearl) stage.materials.getValue("pearl") else gilt)
+        }
+
+        val hemY = -values[schema.corniceHemFrontOffsetM].value.inMeters()
+        val edge = (0L..u.value).map { q ->
+            Vec3(left + (right - left) * q / u.value, hemY, top - drop * sin(PI * q / u.value))
+        }
+        members += tube(roles.hem, 0L, edge, values[schema.corniceHemRadiusM])
+        val fringeCount = values[schema.corniceFringeCount].value
+        val fringeDrop = values[schema.corniceFringeDropM].value.inMeters()
+        val thread = values[schema.corniceFringeRadiusM]
+        for (k in 0L until fringeCount) {
+            val fraction = k.toDouble() / (fringeCount - 1L)
+            val x = left + (right - left) * fraction
+            val z = top - drop * sin(PI * fraction)
+            members += tube(roles.fringe, k, listOf(Vec3(x, hemY, z), Vec3(x, hemY, z - fringeDrop)), thread)
+        }
+        return members
+    }
+
+    /** The turned head and skirt share the same anchor, with the original three-point threads. */
+    private suspend fun tassel(roles: RoyalStageCorniceRoles.Tassel, location: Vec3): List<ArtworkObject> {
+        val origin = native(location)
+        val head = values[schema.corniceTasselHeadProfile].value.mapValues { station ->
+            MetricLatheStationSpec(length(station[0L]), length(station[1L]))
+        }
+        val members = mutableListOf(lathe(roles.head, origin, head))
+        val h = values[schema.corniceTasselDropM].value.inMeters()
+        val r = values[schema.corniceTasselRadiusM].value.inMeters()
+        val skirt = values[schema.corniceTasselSkirtProfile].value.mapValues { station ->
+            MetricLatheStationSpec(length(Length.meters(r * station[0L].value)), length(Length.meters(-h * station[1L].value)))
+        }
+        members += lathe(roles.skirt, origin, skirt)
+
+        val count = values[schema.corniceTasselThreadCount].value
+        val thread = values[schema.corniceTasselThreadRadiusM]
+        for (i in 0L until count) {
+            val theta = i * 2.0 * PI / count
+            val direction = native(native(Vec3(cos(theta), sin(theta), 0.0)) * r.toFloat().toDouble())
+            fun station(radius: Float, z: Double) = add(add(origin, native(direction * radius.toDouble())), Vec3(0.0, 0.0, z))
+            val points = listOf(station(.45f, -h * .35), station(.8f, -h * .55), station(1f, -h))
+            members += tube(roles.threads, i, points, thread)
+        }
+        return members
+    }
+
+    private suspend fun pose(objects: List<ArtworkObject>, origin: Vec3, yaw: Double) {
+        val translation = native(origin)
+        val angle = yaw.toFloat()
+        val c = cos(angle).toDouble()
+        val s = sin(angle).toDouble()
+        for (member in objects) {
+            val basis = member.descriptor.transform.to
+            val matrix = Affine3.rowMajor(basis, basis, listOf(
+                c, -s, 0.0, translation.x,
+                s, c, 0.0, translation.y,
+                0.0, 0.0, 1.0, translation.z,
+                0.0, 0.0, 0.0, 1.0,
+            ))
+            art.placements.apply(member, PlacementSpec.DeclaredMatrix(ArtistValues.literal(matrix, Types.affine3, registry, context)))
+        }
+    }
+
+    private suspend fun tube(role: RoleFamily, index: Long, points: List<Vec3>, radius: LengthInput, closed: Boolean = false): ArtworkObject {
+        val spec = CurveTubeSpec(LargeSequence.inline(points.map { CurveTubePointSpec(point(it)) }), radius, ArtistValues.literal(closed),
+            curveResolution, ArtistValues.literal(NativeTubeSpline.Poly))
+        return art.forms.curveTube(spec).use { art.create(it.withMaterial(gilt), role.at(values, index), stage.root) }
+    }
+
+    private suspend fun lathe(role: RoleFamily, centre: Vec3, stations: LargeSequence<MetricLatheStationSpec>): ArtworkObject =
+        art.forms.metricLathe(MetricLatheSpec(point(centre), stations, values[schema.resolutionSmallSegments])).use {
+            art.create(it.withMaterial(gilt), role.at(values, 0L), stage.root)
+        }
+
+    private suspend fun leaf(role: RoleFamily, index: Long, base: Vec3, axis: Vec3,
+        length: LengthInput, width: LengthInput, depth: LengthInput, curl: LengthInput): ArtworkObject {
+        val direction = ArtistValues.scalarVector3(ArtistValues.scalar(axis.x), ArtistValues.scalar(axis.y), ArtistValues.scalar(axis.z))
+        val spec = SculpturalLeafSpec(point(base), direction, length, width, depth, curl,
+            values[schema.resolutionLeafLengthSamples], values[schema.resolutionLeafWidthSamples])
+        return art.forms.sculpturalLeaf(spec).use { art.create(it.withMaterial(gilt), role.at(values, index), stage.root) }
+    }
+
+    private suspend fun ellipsoid(role: RoleFamily, index: Long, centre: Vec3, radii: Vec3,
+        segments: CountInput, rings: CountInput, material: ArtworkMaterial): ArtworkObject {
+        val size = Size3(Length.meters(radii.x), Length.meters(radii.y), Length.meters(radii.z))
+        val spec = MetricEllipsoidSpec(point(centre), ArtistValues.literal(size, Types.size3, registry, context), segments, rings)
+        return art.forms.metricEllipsoid(spec).use { art.create(it.withMaterial(material), role.at(values, index), stage.root) }
+    }
+
+    private fun coordinates(values: LargeSequence<Length>) = Vec3(values[0L].inMeters(), values[1L].inMeters(), values[2L].inMeters())
+    private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    private fun point(value: Vec3) = ArtistValues.literal(Point3.meters(local, value.x, value.y, value.z), Types.point3, registry, context)
+    private fun add(a: Vec3, b: Vec3) = native(a + native(b))
+    private fun native(v: Vec3) = Vec3(v.x.toFloat().toDouble(), v.y.toFloat().toDouble(), v.z.toFloat().toDouble())
 }

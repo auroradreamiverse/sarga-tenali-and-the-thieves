@@ -1,0 +1,121 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiArguments
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+
+/** Typed calls used by the measured guardian operations while the Blender plan is live. */
+internal open class GuardianNativeCalls(
+    protected val plan: BlenderScriptPlan.Builder,
+    protected val origin: BlenderScriptOrigin,
+) {
+    protected fun qualified(module: BlenderScriptApiModule, vararg path: String) =
+        BlenderScriptApiTarget.Qualified(module, path.map(::BlenderScriptApiName))
+
+    protected fun member(owner: BlenderScriptRef<*>, name: String) =
+        BlenderScriptApiTarget.Member(owner, BlenderScriptApiName(name))
+
+    protected fun read(owner: BlenderScriptRef<*>, name: String) = plan.readApi(origin, member(owner, name))
+
+    protected fun call(owner: BlenderScriptRef<*>, name: String, vararg values: BlenderScriptApiValue,
+        keywords: Map<String, BlenderScriptApiValue> = emptyMap()) =
+        plan.callApi(origin, member(owner, name), arguments(*values, keywords = keywords))
+
+    protected fun arguments(vararg values: BlenderScriptApiValue, keywords: Map<String, BlenderScriptApiValue> = emptyMap()) =
+        BlenderScriptApiArguments(values.toList(), keywords.mapKeys { (key, _) -> BlenderScriptApiName(key) })
+
+    protected fun vector(value: GuardianVector) = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Vector"),
+        arguments(tuple(listOf(number(value.x.toDouble()), number(value.y.toDouble()), number(value.z.toDouble())))))
+
+    protected fun get(owner: BlenderScriptRef<*>, index: Int) = get(owner, integer(index))
+    protected fun get(owner: BlenderScriptRef<*>, key: BlenderScriptApiValue) =
+        plan.readApi(origin, BlenderScriptApiTarget.Item(owner, key))
+
+    protected fun put(owner: BlenderScriptRef<*>, index: Int, value: BlenderScriptRef<*>) =
+        plan.writeApi(origin, BlenderScriptApiTarget.Item(owner, integer(index)), ref(value))
+
+    protected fun mutableList(values: List<BlenderScriptApiValue>) =
+        plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.List), arguments(tuple(values)))
+
+    protected fun write(owner: BlenderScriptRef<*>, name: String, value: BlenderScriptApiValue) =
+        plan.writeApi(origin, member(owner, name), value)
+
+    protected fun putProperty(owner: BlenderScriptRef<*>, name: String, value: BlenderScriptApiValue) =
+        plan.writeApi(origin, BlenderScriptApiTarget.Item(owner, text(name)), value)
+
+    protected fun asList(owner: BlenderScriptRef<*>) =
+        plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.List), arguments(ref(owner)))
+
+    protected fun text(value: String) = BlenderScriptApiValue.Text(value)
+    protected fun bool(value: Boolean) = BlenderScriptApiValue.Bool(value)
+    protected fun integer(value: Long) = BlenderScriptApiValue.Integer(value)
+
+    protected fun ref(value: BlenderScriptRef<*>) = BlenderScriptApiValue.Ref(value)
+    protected fun number(value: Double) = BlenderScriptApiValue.Decimal(value)
+    protected fun integer(value: Int) = BlenderScriptApiValue.Integer(value.toLong())
+    protected fun tuple(values: List<BlenderScriptApiValue>) =
+        BlenderScriptApiValue.Sequence(BlenderScriptApiValue.Sequence.Kind.Tuple, values)
+
+    protected fun plus(a: BlenderScriptRef<*>, b: BlenderScriptRef<*>) = call(a, "__add__", ref(b))
+    protected fun minus(a: BlenderScriptRef<*>, b: BlenderScriptRef<*>) = call(a, "__sub__", ref(b))
+    protected fun multiply(a: BlenderScriptRef<*>, b: Double) = call(a, "__mul__", number(b))
+    protected fun multiply(a: BlenderScriptRef<*>, b: BlenderScriptRef<*>) = call(a, "__mul__", ref(b))
+    protected fun builtin(function: BlenderScriptApiBuiltin, vararg values: BlenderScriptApiValue) =
+        plan.callApi(origin, BlenderScriptApiTarget.Builtin(function), arguments(*values))
+
+    protected fun mapping(vararg entries: Pair<BlenderScriptApiValue, BlenderScriptApiValue>) =
+        plan.callApi(origin, BlenderScriptApiTarget.Result(plan.defineApiCallback(origin, 0) {
+            BlenderScriptApiValue.Dictionary(entries.toList())
+        }))
+
+    protected fun setItem(owner: BlenderScriptRef<*>, key: BlenderScriptRef<*>, value: BlenderScriptRef<*>) =
+        plan.writeApi(origin, BlenderScriptApiTarget.Item(owner, ref(key)), ref(value))
+
+    protected fun nativeWhen(condition: BlenderScriptRef<*>, body: () -> Unit) =
+        plan.whenApi(origin, condition) { body() }
+
+    protected fun each(iterable: BlenderScriptRef<*>, body: (BlenderScriptRef<BlenderScriptValue.Native>) -> Unit) =
+        plan.forEachApi(origin, iterable) { body(it) }
+    /** Preserve dominant-axis tie order X, Y, Z and assign the loop UVs in metres. */
+    protected fun metricUv(mesh: BlenderScriptRef<*>) {
+        val uv = read(read(read(mesh, "uv_layers"), "active"), "data")
+        val loops = read(mesh, "loops")
+        val vertices = read(mesh, "vertices")
+        plan.forEachApi(origin, read(mesh, "polygons")) { polygon ->
+            val normal = read(polygon, "normal")
+            val x = call(get(normal, 0), "__abs__")
+            val y = call(get(normal, 1), "__abs__")
+            val z = call(get(normal, 2), "__abs__")
+            val dropX = call(call(x, "__ge__", ref(y)), "__and__", ref(call(x, "__ge__", ref(z))))
+            val dropY = call(y, "__ge__", ref(z))
+            val uvAxis1 = get(mutableList(listOf(integer(0), integer(1))), ref(dropX))
+            val dropNotZ = call(dropX, "__or__", ref(dropY))
+            val uvAxis2 = get(mutableList(listOf(integer(1), integer(2))), ref(dropNotZ))
+
+            forEachApi(origin, read(polygon, "loop_indices")) { loopIndex ->
+                val loop = get(loops, ref(loopIndex))
+                val co = read(get(vertices, ref(read(loop, "vertex_index"))), "co")
+                val coordinates = tuple(listOf(ref(get(co, ref(uvAxis1))), ref(get(co, ref(uvAxis2)))))
+                writeApi(origin, member(get(uv, ref(loopIndex)), "uv"), coordinates)
+            }
+        }
+    }
+
+
+    protected fun recalculateFaces(mesh: BlenderScriptRef<*>) {
+        plan.withApiBMesh(origin) { bmesh ->
+            call(bmesh, "from_mesh", ref(mesh))
+            plan.callApi(origin, qualified(BlenderScriptApiModule.Bmesh, "ops", "recalc_face_normals"),
+                arguments(ref(bmesh), keywords = mapOf("faces" to ref(asList(read(bmesh, "faces"))))))
+            call(bmesh, "to_mesh", ref(mesh))
+        }
+        call(mesh, "update")
+    }
+}

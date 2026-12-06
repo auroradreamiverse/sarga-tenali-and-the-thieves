@@ -1,0 +1,285 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+private typealias CollarNativeValue = BlenderScriptRef<BlenderScriptValue.Native>
+
+private data class CollarGuide(
+    val points: List<GuardianVector>, val normals: List<GuardianVector>,
+    val samples: Int, val distance: Double, val width: Double, val embed: Double, val proud: Double,
+    val beadStep: Int, val beadVertices: Int, val charmIndices: List<Int>,
+)
+
+/**
+ * The fitted collar, two curve trims, bead strings and three charms retain
+ * their declared object/data identities. The plan fills them from live
+ * intersections on the carved and displaced anatomical body.
+ */
+internal suspend fun BlenderArtwork.buildGuardianCollar(body: ArtworkObject, root: OwnedCollectionRef,
+    roles: RoyalStageGuardianRoles.Guardian, stage: RoyalStageTextileFields, source: ConfigurationRecord,
+    fields: RoyalStageGuardianSculpture, material: ArtworkMaterial, prefix: String): List<ArtworkObject> {
+    val space = CoordinateSpaceId("world")
+    val type = fields.collarFields
+    val band = source.get(fields.collar)
+    val lift = GuardianVector(0.0, 0.0, source.get(fields.plinth)[2L].inMeters())
+    val points = band.get(type.guides).map { point -> GuardianVector(
+        point[0L].inMeters(), point[1L].inMeters(), point[2L].inMeters(),
+    ) }
+    val normals = band.get(type.normals).map { vector -> GuardianVector(vector[0L].value, vector[1L].value, vector[2L].value) }
+    val samples = Math.toIntExact(band.get(type.samples))
+    val stationCount = (points.size - 1) * samples + 1
+    val step = Math.toIntExact(band.get(type.beadStep))
+    val beadCount = (stationCount - 1) / step + 1
+    val beadRadius = band.get(type.beadRadius).inMeters()
+    val bead = guardianEllipsoid(GuardianVector.zero, List(3) { beadRadius },
+        Math.toIntExact(measurements[stage.resolutionBeadSegments].value),
+        Math.toIntExact(measurements[stage.resolutionBeadRings].value))
+    val guide = CollarGuide(points, normals, samples, band.get(type.distance).inMeters(), band.get(type.width).inMeters(),
+        band.get(type.embed).inMeters(), band.get(type.proud).inMeters(), step, bead.vertices.size,
+        band.get(type.charmIndices).map { Math.toIntExact(it) })
+    require(points.size == normals.size && guide.charmIndices.size == roles.charms.size)
+
+    // Declare the complete topology. Only the live fit below supplies the saved coordinates.
+    val bandFaces = buildList {
+        add(listOf(3, 2, 1, 0))
+        for (i in 0 until stationCount - 1) for (side in 0..3) {
+            val next = (side + 1) % 4
+            add(listOf(4 * i + side, 4 * i + next, 4 * (i + 1) + next, 4 * (i + 1) + side))
+        }
+        val end = 4 * (stationCount - 1)
+        add((end until end + 4).toList())
+    }
+    val stripShell = GuardianShell(List(stationCount * 4) { ordinal ->
+        val corner = ordinal % 4
+        val x = if (corner == 1 || corner == 2) guide.width else 0.0
+        val z = if (corner >= 2) guide.embed + guide.proud else 0.0
+        GuardianVector(x, ordinal / 4 * guide.width, z)
+    }, bandFaces)
+    val strip = createMesh(stripShell.mesh(space), space, roles.collar.at(measurements, 0L), root, material)
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val resolution = DescriptorRowAccess.value(measurements, nativeIntegerBindingFromLong(from(stage.resolutionCurveResolution)))
+    val curveRadius = ArtistValues.literal(band.get(type.edgeRadius), Types.length, registry, context)
+    val polyline = LargeSequence.inline(List(stationCount) { index ->
+        CurveTubePointSpec(ArtistValues.literal(GuardianVector(index * guide.width, 0.0, 0.0).point(space),
+            Types.point3, registry, context))
+    })
+    val edges = (0L..1L).map { side ->
+        forms.curveTube(CurveTubeSpec(polyline, curveRadius, ArtistValues.literal(false), resolution,
+            ArtistValues.literal(NativeTubeSpline.Poly))).use {
+            create(it.withMaterial(material), roles.collarEdges.at(measurements, side), root)
+        }
+    }
+
+    val spheres = GuardianShell(List(beadCount) { bead.vertices }.flatten(),
+        (0 until beadCount).flatMap { index ->
+            val start = index * bead.vertices.size
+            bead.faces.map { face -> face.map { start + it } }
+        })
+    val beadIds = List(beadCount) { index -> List(bead.faces.size) { index } }.flatten()
+    val indexAttribute = NativeName("stable_bead_index")
+    val beadMesh = spheres.mesh(space, attributes = listOf(TypedAttribute(indexAttribute, AttributeDomain.FACE,
+        AttributeValues.Ints(LargeSequence.inline(beadIds)), indexAttribute)))
+    val beads = (0L..1L).map { side ->
+        createMesh(beadMesh, space, roles.collarBeads.at(measurements, side), root, material)
+    }
+
+    val charmType = fields.charmFields
+    val charm = source.get(fields.charm)
+    val scale = band.get(type.charmWidth).inMeters()
+    val ratio = scale / charm.get(charmType.length).inMeters()
+    val petals = Math.toIntExact(charm.get(charmType.petals))
+    val radius = charm.get(charmType.centreRadius).inMeters() * ratio
+    val crown = guardianEllipsoid(GuardianVector.zero, List(3) { radius },
+        Math.toIntExact(measurements[stage.resolutionSmallSegments].value),
+        Math.toIntExact(measurements[stage.resolutionSmallRings].value)).mesh(space)
+    val leafSamples = Math.toIntExact(measurements[stage.resolutionLeafLengthSamples].value)
+    val leafWidthSamples = Math.toIntExact(measurements[stage.resolutionLeafWidthSamples].value)
+    val charms = roles.charms.map { role ->
+        val leaves = (0 until petals).map { i ->
+            val angle = i * 2.0 * PI / petals
+            val shell = guardianCharmLeaf(GuardianVector(cos(angle), 0.0, sin(angle)), scale,
+                charm.get(charmType.width).inMeters() * ratio, charm.get(charmType.depth).inMeters() * ratio,
+                charm.get(charmType.curl).inMeters() * ratio, leafSamples, leafWidthSamples)
+            createMesh(shell.mesh(space), space, role.petals.at(measurements, i.toLong()), root, material)
+        }
+        leaves + createMesh(crown, space, role.centre.at(measurements, 0L), root, material)
+    }
+
+    val pieces = listOf(strip) + edges + beads + charms.flatten()
+    val namespace = measurements[stage.entityNamespace].value
+    details.editOwnedGeometry(LargeSequence.inline(listOf(body) + pieces)) { builder, origin, selected, coordinates ->
+        require(coordinates == NativeCoordinatePolicy.Metres)
+        val native = GuardianCollarPlan(builder, origin)
+        native.fit(selected.first(), selected.drop(1), guide, lift, petals + 1, namespace, prefix)
+    }
+    return pieces
+}
+
+/** The approved flower uses the exact closed side walls and raised midrib from the source leaf. */
+private fun guardianCharmLeaf(axis: GuardianVector, length: Double, width: Double, depth: Double,
+    curl: Double, samples: Int, across: Int): GuardianShell {
+    val u = axis.unit()
+    val out = if (abs(u.dot(GuardianVector(0f, -1f, 0f))) > .9f) GuardianVector(0f, 0f, 1f)
+        else GuardianVector(0f, -1f, 0f)
+    val v = u.cross(out).unit()
+    val n = v.cross(u).unit()
+    val vertices = buildList {
+        for (side in listOf(1, -1)) for (j in 0..samples) {
+            val t = j.toDouble() / samples
+            val w = width * sin(PI * t).pow(.85)
+            for (i in 0..across) {
+                val s = -1.0 + 2.0 * i / across
+                add(u * (length * t).toFloat() + v * (w * s / 2.0).toFloat() +
+                    n * (curl * t * t + side * depth * sin(PI * t) * (1.0 - .7 * abs(s))).toFloat())
+            }
+        }
+    }
+    val stride = across + 1
+    val layer = (samples + 1) * stride
+    val faces = buildList {
+        for (side in 0..1) for (j in 0 until samples) for (i in 0 until across) {
+            val a = side * layer + j * stride + i
+            val face = listOf(a, a + 1, a + across + 2, a + across + 1)
+            add(if (side == 0) face else face.reversed())
+        }
+        for (j in 0 until samples) for (i in listOf(0, across)) {
+            val a = j * stride + i
+            val b = a + stride
+            add(listOf(a, b, b + layer, a + layer))
+        }
+    }
+    return GuardianShell(vertices, faces)
+}
+
+/** Replays the source's guide and edge ray queries before fitting the bead and charm details. */
+private class GuardianCollarPlan(plan: BlenderScriptPlan.Builder, origin: BlenderScriptOrigin) :
+    GuardianNativeCalls(plan, origin) {
+
+    fun fit(body: BlenderScriptRef<*>, pieces: List<BlenderScriptRef<*>>, guide: CollarGuide, lift: GuardianVector,
+        charmSize: Int, namespace: String, prefix: String) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        call(read(context, "view_layer"), "update")
+        val strip = pieces[0]
+        val edges = pieces.subList(1, 3)
+        val beads = pieces.subList(3, 5)
+        val charms = pieces.drop(5).chunked(charmSize)
+        val positions = guide.points.map(::vector)
+        val normals = guide.normals.map(::vector)
+        val raised = vector(lift)
+
+        val spine = buildList {
+            for (i in 0 until positions.lastIndex) for (j in 0 until guide.samples) {
+                val t = number(j.toDouble() / guide.samples)
+                val p = plus(call(positions[i], "lerp", ref(positions[i + 1]), t), raised)
+                val n = call(call(normals[i], "lerp", ref(normals[i + 1]), t), "normalized")
+                add(contact(body, p, n, guide.distance, "collar guide ${size + 1}"))
+            }
+            add(contact(body, plus(positions.last(), raised), call(normals.last(), "normalized"),
+                guide.distance, "final collar guide"))
+        }
+        val bandMesh = read(strip, "data")
+        val bandVertices = read(bandMesh, "vertices")
+        val edgePositions = listOf(ArrayList<CollarNativeValue>(), ArrayList())
+        val frames = ArrayList<CollarNativeValue>()
+        for ((i, station) in spine.withIndex()) {
+            val (centre, normal) = station
+            val span = minus(spine[minOf(i + 1, spine.lastIndex)].first, spine[maxOf(i - 1, 0)].first)
+            val along = call(minus(span, multiply(normal, call(span, "dot", ref(normal)))), "normalized")
+            val across = call(call(normal, "cross", ref(along)), "normalized")
+            val (a, an) = contact(body, plus(centre, multiply(multiply(across, -1.0), guide.width / 2.0)),
+                normal, guide.distance, "inner edge ${i + 1}")
+            val (b, bn) = contact(body, plus(centre, multiply(across, guide.width / 2.0)),
+                normal, guide.distance, "outer edge ${i + 1}")
+            val left = plus(a, multiply(an, guide.proud))
+            val right = plus(b, multiply(bn, guide.proud))
+            edgePositions[0] += left
+            edgePositions[1] += right
+            val row = listOf(minus(a, multiply(an, guide.embed)), minus(b, multiply(bn, guide.embed)), right, left)
+            for ((j, coordinate) in row.withIndex()) write(get(bandVertices, 4 * i + j), "co", ref(coordinate))
+            frames += frame(plus(centre, multiply(normal, guide.proud)), along, normal, across)
+        }
+        call(bandMesh, "update")
+        recalculateFaces(bandMesh)
+        metricUv(bandMesh)
+        putProperty(strip, "actual_fitted_band_contact_samples", integer(spine.size * 2))
+
+        for ((side, path) in edgePositions.withIndex()) {
+            val curve = read(edges[side], "data")
+            val points = read(get(read(curve, "splines"), 0), "points")
+            for ((i, coordinate) in path.withIndex()) {
+                write(get(points, i), "co", tuple(listOf(ref(get(coordinate, 0)), ref(get(coordinate, 1)),
+                    ref(get(coordinate, 2)), number(1.0))))
+            }
+            call(curve, "update_tag")
+
+            val beadMesh = read(beads[side], "data")
+            val stations = path.filterIndexed { i, _ -> i % guide.beadStep == 0 }
+            val centres = mutableList(stations.map(::ref))
+            each(read(beadMesh, "vertices")) { vertex ->
+                val ordinal = read(vertex, "index")
+                val index = call(ordinal, "__floordiv__", integer(guide.beadVertices))
+                write(vertex, "co", ref(plus(get(centres, ref(index)), read(vertex, "co"))))
+            }
+            call(beadMesh, "update")
+            recalculateFaces(beadMesh)
+            metricUv(beadMesh)
+            val ids = stations.indices.joinToString(", ", "[", "]") { i ->
+                "\"$namespace.$prefix.ceremonial_collar.beaded_edge_$side.${i.toString().padStart(3, '0')}\""
+            }
+            putProperty(beads[side], "aurora_child_entity_ids_json", text(ids))
+        }
+        for ((i, charm) in charms.withIndex()) {
+            val transform = frames[guide.charmIndices[i]]
+            for (piece in charm) call(read(piece, "data"), "transform", ref(transform))
+        }
+    }
+
+    private fun contact(body: BlenderScriptRef<*>, point: CollarNativeValue, normal: CollarNativeValue,
+        distance: Double, location: String): Pair<CollarNativeValue, CollarNativeValue> {
+        val start = plus(point, multiply(normal, distance / 2.0))
+        val direction = call(normal, "__neg__")
+        val hit = call(body, "ray_cast", ref(start), ref(direction), keywords = mapOf("distance" to number(distance)))
+        plan.requireApi(origin, get(hit, 0), "Guardian $location must contact the actual sculpture")
+        return get(hit, 1) to call(get(hit, 2), "normalized")
+    }
+
+    /** Source frame columns are tangent, negative normal, across and fitted origin. */
+    private fun frame(p: CollarNativeValue, u: CollarNativeValue, normal: CollarNativeValue, v: CollarNativeValue): CollarNativeValue {
+        val n = call(normal, "__neg__")
+        val rows = (0..2).map { i ->
+            tuple(listOf(ref(get(u, i)), ref(get(n, i)), ref(get(v, i)), ref(get(p, i))))
+        } + tuple(listOf(number(0.0), number(0.0), number(0.0), number(1.0)))
+        return plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix"), arguments(tuple(rows)))
+    }
+}

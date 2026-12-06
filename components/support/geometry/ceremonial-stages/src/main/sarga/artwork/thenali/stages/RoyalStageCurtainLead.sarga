@@ -1,0 +1,149 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.operation.providedBlenderArtistProfile
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedRoleSnapshotSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.ClothTieResult
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.ObjectDetails
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.operation.NativeCoordinates
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.operation.AuthoredMeshSurfaceCoordinates
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.sqrt
+
+/**
+ * Connects the fitted cloth tie to the front rosette on the same post. The
+ * existing authored bezel supplies the exact world-space attachment point.
+ * The middle control point retains the measured downward bow of the lead.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageClothTieLead(
+    collection: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    fittedTie: ClothTieResult,
+    index: Long,
+) {
+    val name = index.toString().padStart(2, '0')
+    val entity = measurements[schema.entityNamespace].value
+    val bezelId = "$entity.column_$name.tie_rosette.bezel"
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val coordinates = registry.providedBlenderArtistProfile().coordinates
+    val knot = AuthoredMeshSurfaceCoordinates(coordinates, null).local(fittedTie.knot)
+    val anchor = nearestRoyalStageBezelPoint(collection, bezelId, knot, coordinates)
+
+    val fraction = measurements[schema.textileGeometryTieBindingLeadMidFraction].value.value.toFloat()
+    val sag = NativeCoordinates.writeLength(measurements[schema.textileGeometryTieBindingLeadSagM].value, coordinates).toFloat()
+    fun mix(start: Double, end: Double): Float = start.toFloat() * (1f - fraction) + end.toFloat() * fraction
+    val middle = Vec3(mix(knot.x, anchor.x).toDouble(), mix(knot.y, anchor.y).toDouble(),
+        (mix(knot.z, anchor.z) - sag).toDouble())
+    val world = CoordinateSpaceId("world")
+    val path = LargeSequence.of(knot, middle, anchor).mapValues { point ->
+        Point3(world, NativeCoordinates.readLength(point.x, coordinates),
+            NativeCoordinates.readLength(point.y, coordinates), NativeCoordinates.readLength(point.z, coordinates))
+    }
+
+    val resolution = DescriptorRowAccess.value(measurements,
+        nativeIntegerBindingFromLong(from(schema.textileGeometryTieBindingCurveResolution)))
+    val tieProperty = fittedTie.body.descriptor.properties.properties.single { it.name == "aurora_entity_id" }
+    val tieId = (tieProperty.value as NativeMetadataValue.Text).value
+    val properties = roleProperties(
+        property("start_support_entity_id", NativeMetadataType.Text, constant(tieId)),
+        property("end_support_entity_id", NativeMetadataType.Text, constant(bezelId)),
+    )
+    createRoyalStageCord(collection, role, gilt, path, measurements[schema.textileGeometryTieBindingLeadRadiusM],
+        resolution, properties)
+}
+
+/**
+ * Places the separate Bézier cord between the computed point on the fitted tie
+ * and the tassel head. The curve retains both source entity identifiers.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageTieHangingCord(
+    collection: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    fittedTie: ClothTieResult,
+    tasselHeadId: String,
+    path: LargeSequence<Point3>,
+) {
+    val tieProperty = fittedTie.body.descriptor.properties.properties.single { it.name == "aurora_entity_id" }
+    val tieId = (tieProperty.value as NativeMetadataValue.Text).value
+    val resolution = DescriptorRowAccess.value(measurements,
+        nativeIntegerBindingFromLong(from(schema.textileGeometryTieHangingCordCurveResolution)))
+    val properties = roleProperties(
+        property("hanging_from_entity_id", NativeMetadataType.Text, constant(tieId)),
+        property("supporting_entity_id", NativeMetadataType.Text, constant(tasselHeadId)),
+    )
+    createRoyalStageCord(collection, role, gilt, path, measurements[schema.textileGeometryTieHangingCordRadiusM],
+        resolution, properties)
+}
+
+/**
+ * Selects the observed front bezel by its stage entity identity. The nearest point
+ * uses the ordered native control points, including the bezel's saved world transform.
+ */
+internal suspend fun BlenderArtwork.nearestRoyalStageBezelPoint(
+    collection: OwnedCollectionRef,
+    bezelId: String,
+    origin: Vec3,
+    coordinates: NativeCoordinatePolicy,
+): Vec3 {
+    val identity = MetadataKey.text("aurora_entity_id")
+    val selection = assemblies.objects(collection, OwnedRoleSnapshotSpec(identity, ArtistValues.literal(bezelId)))
+    val bezel = selection.entries.single { it.role == bezelId }.`object`
+    val source = (bezel.descriptor.details as ObjectDetails.CurveTube).source
+    require(source.spline == NativeTubeSpline.Poly && source.cyclic) { "A stage cord requires the post's closed polyline bezel" }
+    val mapping = AuthoredMeshSurfaceCoordinates(coordinates, requireNotNull(bezel.matrixWorld).value)
+
+    return source.points.mapValues { mapping.world(mapping.local(it.position)) }.minBy { point ->
+        val dx = point.x.toFloat() - origin.x.toFloat()
+        val dy = point.y.toFloat() - origin.y.toFloat()
+        val dz = point.z.toFloat() - origin.z.toFloat()
+        sqrt((dx * dx).toDouble() + (dy * dy).toDouble() + (dz * dz).toDouble())
+    }
+}
+
+/** Publishes a three-point open cord with the source's native automatic handles. */
+internal suspend fun BlenderArtwork.createRoyalStageCord(
+    collection: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    gilt: ArtworkMaterial,
+    path: LargeSequence<Point3>,
+    radius: LengthInput,
+    resolution: NativeIntegerInput,
+    properties: RoleProperties,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val points = path.mapValues { CurveTubePointSpec(ArtistValues.literal(it, Types.point3, registry, context)) }
+    val spec = CurveTubeSpec(points, radius, ArtistValues.literal(false), resolution,
+        ArtistValues.literal(NativeTubeSpline.AutoBezier))
+    forms.curveTube(spec).use { create(it.withMaterial(gilt), role, collection, properties) }
+}

@@ -1,0 +1,172 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.SourceNumberUnit
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.binary64
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import kotlin.math.cos
+import kotlin.math.sin
+
+private data class GuardianPose(
+    val centre: List<Double>, val rotation: Double, val plinthRotation: Double,
+    val mirror: Double, val xyGain: Double, val height: Double, val soleHeight: Double,
+    val soleTolerance: Double, val yawDegrees: Double,
+)
+
+/**
+ * Build the King's two measured guardians in source order. The same owned
+ * body stays live through the union, repeated Boolean cuts, sculpted detail,
+ * collar fitting and final normalization. Its editable curves and smaller
+ * meshes remain separate in the existing stage collection.
+ */
+suspend fun BlenderArtwork.buildRoyalStageGuardians(root: OwnedCollectionRef, roles: RoyalStageGuardianRoles,
+    stage: RoyalStageTextileFields, source: ConfigurationRecord, fields: RoyalStageGuardianSculpture,
+    segments: Int, rings: Int, material: ArtworkMaterial) {
+    val centres = measurements[stage.guardianLionLocalCentresXyzM].value
+    val yaws = source.get(fields.yaws)
+    val mirrors = source.get(fields.mirrors)
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    require(centres.count == yaws.count && yaws.count == mirrors.count && centres.count == roles.instances.size.toLong())
+
+    for ((i, role) in roles.instances.withIndex()) {
+        val ordinal = i.toLong()
+        val prefix = "guardian_lion_${i.toString().padStart(2, '0')}"
+        val shape = RoyalStageGuardianConstruction(this, stage, root, role, source, fields, material)
+        val initial = shape.start(prefix, segments, rings)
+        val mane = buildGuardianMane(initial.body, root, role, stage, source, fields, material)
+        val body = shape.carve(mane, prefix, repeat = true)
+        carveGuardianCreases(body, prefix, source, fields)
+        sculptGuardianRelief(body, source, fields)
+        val tail = shape.tail()
+        val collar = buildGuardianCollar(body, root, role, stage, source, fields, material, prefix)
+        val anatomy = listOf(body) + initial.anatomyDetails + tail + collar
+        val pieces = initial.plinths + anatomy
+
+        val centre = centres[ordinal]
+        val yaw = source.sourceNumber(fields.yaws, FieldPath.of(listOf(ordinal.toString()))) as Presence.Present
+        val yawDegrees = yaw.value.binary64(SourceNumberUnit.Degree)
+        val pose = GuardianPose(centre.map { it.inMeters() }, yaws[ordinal].inRadians(),
+            source.get(fields.plinthYaw).inRadians(), mirrors[ordinal].value,
+            source.get(fields.gain).value, source.get(fields.height).inMeters(), source.get(fields.plinth)[2L].inMeters(),
+            source.get(fields.soleTolerance).inMeters(), yawDegrees)
+        details.editOwnedGeometry(LargeSequence.inline(pieces)) { builder, origin, selected, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            GuardianNormalizePlan(builder, origin).normalize(selected, initial.plinths.size, pose)
+        }
+
+        // Source data is normalized in sculpture coordinates. Retain the separately authored
+        // Blender object placements for the sculpture and the plinths.
+        for ((index, piece) in pieces.withIndex()) {
+            val rotation = if (index < initial.plinths.size) pose.plinthRotation else pose.rotation
+            val space = CoordinateSpaceId("world")
+            val c = cos(rotation.toFloat()).toDouble()
+            val s = sin(rotation.toFloat()).toDouble()
+            val matrix = Affine3.rowMajor(space, space, listOf(
+                c, -s, 0.0, pose.centre[0],
+                s, c, 0.0, pose.centre[1],
+                0.0, 0.0, 1.0, pose.centre[2],
+                0.0, 0.0, 0.0, 1.0,
+            ))
+            placements.apply(piece, PlacementSpec.DeclaredMatrix(ArtistValues.literal(matrix, Types.affine3, registry, context)))
+        }
+    }
+}
+
+/**
+ * Normalize from the actual remeshed soles and evaluated bounding boxes. Reflect
+ * left and right native meshes by reversing their faces so cavity winding survives.
+ */
+private class GuardianNormalizePlan(plan: BlenderScriptPlan.Builder, origin: BlenderScriptOrigin) :
+    GuardianNativeCalls(plan, origin) {
+
+    fun normalize(pieces: List<BlenderScriptRef<*>>, plinthCount: Int, pose: GuardianPose) {
+        val body = pieces[plinthCount]
+        val mesh = read(body, "data")
+        val layer = read(plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context")), "view_layer")
+        val bottom = bodyBottom(mesh)
+        val shift = call(call(bottom, "__neg__"), "__add__", number(pose.soleHeight))
+        val translation = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation"),
+            arguments(tuple(listOf(number(0.0), number(0.0), ref(shift)))))
+        for (piece in pieces.drop(plinthCount)) call(read(piece, "data"), "transform", ref(translation))
+
+        val error = call(call(bodyBottom(mesh), "__sub__", number(pose.soleHeight)), "__abs__")
+        plan.requireApi(origin, call(error, "__lt__", number(pose.soleTolerance)), "Guardian soles do not contact the upper plinth")
+        call(layer, "update")
+
+        val heights = mutableList(emptyList())
+        for (piece in pieces) {
+            val world = read(piece, "matrix_world")
+            each(read(piece, "bound_box")) { co ->
+                val corner = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Vector"), arguments(ref(co)))
+                val point = call(world, "__matmul__", ref(corner))
+                call(heights, "append", ref(read(point, "z")))
+            }
+        }
+        val tallest = builtin(BlenderScriptApiBuiltin.Max, ref(heights))
+        val measured = get(mutableList(listOf(number(pose.height))), 0)
+        val scale = call(measured, "__truediv__", ref(tallest))
+        for ((i, piece) in pieces.withIndex()) {
+            val plinth = i < plinthCount
+            val gain = if (plinth) 1.0 else pose.xyGain
+            val sign = if (plinth) 1.0 else pose.mirror
+            val diagonal = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Diagonal"),
+                arguments(tuple(listOf(number(gain * sign), number(gain), ref(scale), number(1.0)))))
+            val data = read(piece, "data")
+            call(data, "transform", ref(diagonal))
+            if (sign < 0.0) {
+                val kind = call(read(piece, "type"), "__eq__", text("MESH"))
+                nativeWhen(kind) {
+                    plan.withApiBMesh(origin) { bmesh ->
+                        call(bmesh, "from_mesh", ref(data))
+                        plan.callApi(origin, qualified(BlenderScriptApiModule.Bmesh, "ops", "reverse_faces"),
+                            arguments(ref(bmesh), keywords = mapOf("faces" to ref(asList(read(bmesh, "faces"))))))
+                        call(bmesh, "to_mesh", ref(data))
+                    }
+                    call(data, "update")
+                }
+            }
+        }
+
+        // Store the exact native measurements that the Python source writes on the body.
+        val properties = mapping(
+            text("plinth_height_before_normalisation_m") to number(pose.soleHeight),
+            text("sole_shift_before_normalisation_m") to ref(shift),
+            text("height_scale") to ref(scale),
+            text("anatomical_xy_gain") to number(pose.xyGain),
+            text("mirror_x") to number(pose.mirror),
+            text("yaw_deg") to number(pose.yawDegrees),
+            text("local_stage_centre_xyz_m") to tuple(pose.centre.map(::number)),
+        )
+        val document = plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.JsonDumps),
+            arguments(ref(properties), keywords = mapOf("sort_keys" to bool(true))))
+        putProperty(body, "guardian_contact_frame_json", ref(document))
+    }
+
+    private fun bodyBottom(mesh: BlenderScriptRef<*>): BlenderScriptRef<*> {
+        val values = mutableList(emptyList())
+        each(read(mesh, "vertices")) { vertex ->
+            call(values, "append", ref(read(read(vertex, "co"), "z")))
+        }
+        return builtin(BlenderScriptApiBuiltin.Min, ref(values))
+    }
+}

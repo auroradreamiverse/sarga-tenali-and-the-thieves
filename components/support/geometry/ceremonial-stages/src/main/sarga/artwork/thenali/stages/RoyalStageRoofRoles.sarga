@@ -3,8 +3,11 @@ package artwork.thenali.stages
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.joinText
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.sequenceCountBinding
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
 
 /** Declares the roof's native object and data names under its stage collection. */
@@ -13,7 +16,8 @@ class RoyalStageRoofRoles(
     componentId: String,
     componentVersion: String,
     edgeCount: ValueBinding<Long>,
-    domeRibCount: ValueBinding<Long>,
+    schema: RoyalStageRoofFields,
+    hasValancePendants: Boolean,
     register: (RoleFamily) -> RoleFamily,
 ) {
     private fun fixed(
@@ -38,10 +42,62 @@ class RoyalStageRoofRoles(
     }
     internal val soffit = fixed("roof.coffered_soffit", namespace, componentId, componentVersion, register)
     internal val raisedHip = fixed("roof.raised_red_hip", namespace, componentId, componentVersion, register, "crimson_silk")
+    private val valanceCount = sequenceCountBinding(from(schema.underDomeValanceStationAnglesRad))
+    private val domeRibCount = from(schema.ornamentGeometryDomeRibCount)
+    private val branchCount = from(schema.domeVineGeometryBranchCount)
+
+    internal val valance = register(roleFamily("roof.valance", valanceCount, indexBindings {
+        val name = indexedName(constant("roof.under_dome_valance_"), indexValue(), minimumDigits = 2L)
+        royalStageGeometryRole(namespace, componentId, componentVersion, name, "crimson_silk")
+    }))
+    internal val valanceHem = register(roleFamily("roof.valance-hem", valanceCount, indexBindings {
+        val section = indexedName(constant("roof.under_dome_valance_"), indexValue(), minimumDigits = 2L)
+        val name = joinText(constant("."), section, constant("gold_hem"))
+        royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", dataSuffix = "curve")
+    }))
+    internal val valancePendant = if (hasValancePendants) register(roleFamily("roof.valance-pendant", valanceCount, indexBindings {
+        val name = indexedName(constant("roof.under_dome_pendant_"), indexValue(), minimumDigits = 2L)
+        royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt")
+    })) else null
+
     internal val dome = fixed("dome.lotus_shell", namespace, componentId, componentVersion, register)
     internal val domeRibs = register(roleFamily("dome.carved_rib", domeRibCount, indexBindings {
         val name = indexedName(constant("dome.carved_rib_"), indexValue(), minimumDigits = 2L)
         royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", dataSuffix = "curve")
     }))
+    internal val domeCarvings = (0..1).map { row ->
+        register(roleFamily("dome.carving-$row", domeRibCount, indexBindings {
+            val rib = indexedName(constant("dome.lotus_"), indexValue(), minimumDigits = 2L)
+            val name = joinText(constant("_"), rib, constant(row.toString().padStart(2, '0')))
+            royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt")
+        }))
+    }
+
+    internal val vineStem = register(roleFamily("dome.vine-stem", branchCount, indexBindings {
+        val branch = indexedName(constant("dome.vine_"), indexValue(), minimumDigits = 2L)
+        val name = joinText(constant("."), branch, constant("stem"))
+        royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", dataSuffix = "curve")
+    }))
+    internal val vineTwigs = listOf(-1, 1).associateWith { sign ->
+        (0..2).map { row -> vinePart("twig", row, sign, "curve", namespace, componentId, componentVersion, register) }
+    }
+    internal val vineLeaves = listOf(-1, 1).associateWith { sign ->
+        (0..2).map { row -> vinePart("leaf", row, sign, "mesh", namespace, componentId, componentVersion, register) }
+    }
     internal val finial = fixed("finial.apex", namespace, componentId, componentVersion, register)
+
+    private fun vinePart(
+        part: String,
+        row: Int,
+        sign: Int,
+        dataSuffix: String,
+        namespace: ValueBinding<String>,
+        componentId: String,
+        componentVersion: String,
+        register: (RoleFamily) -> RoleFamily,
+    ): RoleFamily = register(roleFamily("dome.vine-$part-$row-$sign", branchCount, indexBindings {
+        val branch = indexedName(constant("dome.vine_"), indexValue(), minimumDigits = 2L)
+        val name = joinText(constant("."), branch, constant("${part}_${row.toString().padStart(2, '0')}_$sign"))
+        royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", dataSuffix)
+    }))
 }

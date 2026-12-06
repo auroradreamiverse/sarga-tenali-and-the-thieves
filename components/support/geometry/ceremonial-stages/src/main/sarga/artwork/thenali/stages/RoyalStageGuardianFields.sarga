@@ -1,0 +1,228 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+/** Exact types of the guardian sculpture's measured coordinates and controls. */
+abstract class RoyalStageGuardianRecord : ConfigurationSchema() {
+    protected val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+    protected val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+    protected val degrees = AngleType(AngleUnit.DEGREE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+    protected val xyz = ListType(metres, minimum = 3L, maximum = 3L)
+    protected val vector = ListType(scalar, minimum = 3L, maximum = 3L)
+    protected val profile = ListType(ListType(metres, minimum = 2L, maximum = 2L))
+}
+
+/** One ellipsoid or an anatomical loft with an optional rotation about its own centre. */
+class RoyalStageGuardianVolume : RoyalStageGuardianRecord() {
+    val name = required("name", StringType())
+    val centre = required("centre", xyz)
+    val radii = optional("radii", xyz)
+    val rotation = optional("rotation_xyz_deg", ListType(degrees, minimum = 3L, maximum = 3L))
+    val sections = optional("sections_y_radius_zbottom_ztop_m", ListType(ListType(metres, minimum = 4L, maximum = 4L)))
+    val power = optional("section_power", scalar)
+    val samples = optional("section_samples_per_interval", IntegerType())
+}
+
+/** One closed ellipsoid cutter and its stable name in the sculpting sequence. */
+class RoyalStageGuardianCarving : RoyalStageGuardianRecord() {
+    val name = required("name", StringType())
+    val centre = required("centre", xyz)
+    val radii = required("radii", xyz)
+}
+
+/** One fang's native placement and turned profile. */
+class RoyalStageGuardianFang : RoyalStageGuardianRecord() {
+    val centre = required("centre", xyz)
+    val stations = required("profile", profile)
+}
+
+/** A swept lock sampled along an ordered path with a width at each station. */
+class RoyalStageGuardianMane : RoyalStageGuardianRecord() {
+    val path = required("path", ListType(xyz))
+    val widths = required("widths", ListType(metres))
+    val normal = required("normal", vector)
+    val depth = required("depth", metres)
+}
+
+/** A ray-projected variable-radius crease and the native cutter controls. */
+class RoyalStageGuardianCrease : RoyalStageGuardianRecord() {
+    val points = required("points_xyz_m", ListType(xyz))
+    val outward = required("outward_normal_xyz", vector)
+    val radius = required("radius_m", metres)
+    val factors = required("radius_factors", ListType(scalar))
+    val inset = required("inset_radius_fraction", scalar)
+    val projection = required("projection_distance_m", metres)
+    val resolution = required("curve_resolution", IntegerType())
+    val solver = required("boolean_solver", StringType())
+    val topologyTolerance = required("topology_tolerance_m", metres)
+}
+
+/** The collar's paired guide axes, depth, and attachment stations on the final sculpture. */
+class RoyalStageGuardianCollar : RoyalStageGuardianRecord() {
+    val guides = required("guide_points_xyz_m", ListType(xyz))
+    val normals = required("outward_normals_xyz", ListType(vector))
+    val width = required("width_m", metres)
+    val embed = required("embed_m", metres)
+    val proud = required("proud_m", metres)
+    val distance = required("projection_distance_m", metres)
+    val samples = required("samples_per_interval", IntegerType())
+    val edgeRadius = required("edge_radius_m", metres)
+    val beadRadius = required("bead_radius_m", metres)
+    val beadStep = required("bead_station_step", IntegerType())
+    val charmIndices = required("charm_indices", ListType(IntegerType()))
+    val charmWidth = required("charm_width_m", metres)
+}
+
+/** The sculpted petals and centre of each fitted collar charm. */
+class RoyalStageGuardianCharm : RoyalStageGuardianRecord() {
+    val petals = required("flower_petals", IntegerType())
+    val length = required("leaf_length_m", metres)
+    val width = required("leaf_width_m", metres)
+    val depth = required("leaf_depth_m", metres)
+    val curl = required("leaf_curl_m", metres)
+    val centreRadius = required("flower_centre_radius_m", metres)
+
+    init {
+        metadata(
+            "bracket_scroll_radius_m",
+            "capital_flute_count",
+            "capital_flute_radius_m",
+            "capital_leaf_count",
+            "cornice_flower_pitch_m",
+            "dome_flower_rows",
+            "dome_flower_scale_m",
+            "dome_rib_count",
+            "dome_rib_radius_m",
+            "rosette_leaf_depth_m",
+            "rosette_leaf_length_m",
+            "rosette_leaf_width_m",
+            "rosette_radius_m",
+            "small_finial_profile_m",
+            "stem_radius_m",
+        )
+    }
+}
+
+/** A raised mane path and its cross-section, taper and anatomical direction filter. */
+class RoyalStageGuardianReliefLock : RoyalStageGuardianRecord() {
+    val name = required("name", StringType())
+    val points = required("guide_points_xyz_m", ListType(xyz))
+    val normals = required("guide_normals_xyz", ListType(vector))
+    val width = required("full_width_m", metres)
+    val height = required("relief_height_m", metres)
+    val channel = required("central_channel_fraction", scalar)
+    val channelWidth = required("central_channel_width_fraction", scalar)
+    val exponent = required("profile_exponent", scalar)
+    val taper = required("end_taper_fraction", scalar)
+    val minNormalDot = required("minimum_surface_normal_dot", scalar)
+
+    init {
+        metadata(
+            "source_native_path_px",
+        )
+    }
+}
+
+/** The relief pass bounds displacement and preserves orientation at the previously carved surfaces. */
+class RoyalStageGuardianRelief : RoyalStageGuardianRecord() {
+    private val lockType = RecordType(RoyalStageGuardianReliefLock::class)
+    internal val lock = lockType.schema
+    val locks = required("locks", ListType(lockType))
+    val minDisplacement = required("minimum_displacement_m", metres)
+    val minVertices = required("minimum_vertices_per_lock", IntegerType())
+    val boundsTolerance = required("bounds_preservation_tolerance_m", metres)
+    val orientationArea = required("orientation_area_epsilon_m2", scalar)
+    val minFaceDot = required("minimum_face_normal_dot", scalar)
+    val iterations = required("orientation_backtracking_iterations", IntegerType())
+    val factor = required("orientation_backtracking_factor", scalar)
+
+    init {
+        metadata(
+            "source_reference",
+        )
+    }
+}
+
+/** Source order begins with anatomical volumes and ends with measured contact and the collar. */
+class RoyalStageGuardianSculpture : RoyalStageGuardianRecord() {
+    private val volumeType = RecordType(RoyalStageGuardianVolume::class)
+    private val carvingType = RecordType(RoyalStageGuardianCarving::class)
+    private val fangType = RecordType(RoyalStageGuardianFang::class)
+    internal val volume = volumeType.schema
+    internal val carving = carvingType.schema
+    internal val fang = fangType.schema
+    val height = required("height_m", metres)
+    val plinth = required("plinth_dimensions_m", xyz)
+    val plinthInset = required("plinth_upper_inset_m", metres)
+    val plinthLower = required("plinth_lower_fraction", scalar)
+    val plinthBevel = required("plinth_bevel_m", metres)
+    val plinthYaw = required("plinth_yaw_deg", degrees)
+    val voxel = required("voxel_m", metres)
+    val smooth = required("smooth_factor", scalar)
+    val smoothIterations = required("smooth_iterations", IntegerType())
+    val material = required("material", StringType())
+    val volumes = required("volumes", ListType(volumeType))
+    val carvings = required("carvings", ListType(carvingType))
+    val eyes = required("eyes", ListType(xyz))
+    val eyeRadii = required("eye_globe_radii_m", xyz)
+    val eyeYaw = required("eye_yaws_deg", ListType(degrees))
+    val iris = required("iris_channel_m", metres)
+    val fangs = required("fangs", ListType(fangType))
+    private val maneType = RecordType(RoyalStageGuardianMane::class)
+    internal val mane = maneType.schema
+    val locks = required("curved_mane_locks", ListType(maneType))
+    val maneDistance = required("mane_surface_projection_distance_m", metres)
+    val maneLimit = required("mane_surface_projection_limit_m", metres)
+    val maneOffset = required("mane_surface_offset_m", metres)
+    val maneVoxel = required("mane_union_voxel_m", metres)
+    val maneSmooth = required("mane_union_smooth_factor", scalar)
+    val maneSmoothIterations = required("mane_union_smooth_iterations", IntegerType())
+    val repeatedCarvings = required("post_mane_feature_carvings", ListType(StringType()))
+    private val creaseType = RecordType(RoyalStageGuardianCrease::class)
+    internal val crease = creaseType.schema
+    val thighCreases = required("sculptural_crease_paths", ListType(creaseType))
+    val crownCreases = required("crown_carving_paths", ListType(creaseType))
+    private val reliefType = RecordType(RoyalStageGuardianRelief::class)
+    internal val reliefFields = reliefType.schema
+    val relief = optional("sculpted_mane_relief", reliefType)
+    val tail = required("tail_points", ListType(xyz))
+    val tailRadius = required("tail_radius_m", metres)
+    private val collarType = RecordType(RoyalStageGuardianCollar::class)
+    private val charmType = RecordType(RoyalStageGuardianCharm::class)
+    internal val collarFields = collarType.schema
+    internal val charmFields = charmType.schema
+    val collar = required("collar_band", collarType)
+    val charm = required("collar_motif_cfg", charmType)
+    val soleTolerance = required("sole_contact_tolerance_m", metres)
+    val gain = required("anatomical_xy_gain", scalar)
+    val yaws = required("yaws_deg", ListType(degrees))
+    val mirrors = required("mirror_x_by_instance", ListType(scalar))
+
+    init {
+        metadata(
+            "canine_reference",
+            "collar_bead_centres",
+            "collar_bead_radius_m",
+            "collar_charm_centres",
+            "collar_charm_scale_m",
+            "collar_points",
+            "collar_radius_m",
+            "crown_carving_reference",
+            "mane_locks",
+            "paw_contact_tolerance_m",
+            "toe_channel_m",
+            "toe_channels",
+        )
+    }
+}

@@ -1,0 +1,251 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBeadBatchSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBeadBatchMembers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricEllipsoidSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.NullableValue
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.joinText
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.missingDefaultBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.optionalBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Size3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Declares the individual parts of each directional mount and its optional ruby satellites. */
+internal class RoyalStageColumnRosetteRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    schema: RoyalStageColumnFields,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    class Jewel(val stone: RoleFamily, val bezel: RoleFamily, val beads: RoleFamily)
+    class Mount(val name: String, val main: Jewel, val pearls: RoleFamily, val leaves: RoleFamily, val satellites: Jewel)
+
+    private val beadMaterial = missingDefaultBinding(schema.jewelleryGeometryGreenBezelBeadMaterial, constant("gilt"))
+    private val satelliteCount = missingDefaultBinding(schema.columnRosetteJewelleryGreenSatelliteRubyCount, constant(0L))
+
+    private val mountNames = listOf("tie_rosette", "tie_rosette_rear", "tie_rosette_side_-1", "tie_rosette_side_1")
+    val posts = (0..3).map { post ->
+        mountNames.map { mount ->
+            val name = "column_0$post.$mount"
+            fun member(
+                stem: String, suffix: String, count: ValueBinding<Long>, indexed: Boolean,
+                material: ValueBinding<String>, data: String = "mesh",
+            ) = register(roleFamily(listOf(name, stem, suffix).filter(String::isNotEmpty).joinToString("."), count, indexBindings {
+                val part = if (indexed) indexedName(constant("$name.$stem"), indexValue(), minimumDigits = 2L)
+                    else constant("$name.$stem")
+                val role = if (suffix.isEmpty()) part else joinText(constant("."), part, constant(suffix))
+                royalStageGeometryRole(namespace, componentId, componentVersion, role, material, data)
+            }))
+
+            fun jewel(stem: String, count: ValueBinding<Long>, indexed: Boolean, stone: String, bead: ValueBinding<String>) =
+                Jewel(member(stem, "stone", count, indexed, constant(stone)),
+                    member(stem, "bezel", count, indexed, constant("gilt"), "curve"),
+                    member(stem, "bezel_beads", count, indexed, bead))
+
+            val main = Jewel(
+                member("stone", "", constant(1L), false, constant("emerald")),
+                member("bezel", "", constant(1L), false, constant("gilt"), "curve"),
+                member("bezel_beads", "", constant(1L), false, beadMaterial),
+            )
+            Mount(
+                name,
+                main,
+                member("leaf_pearl_", "", from(schema.jewelleryGeometryGreenLeafPearlCount), true, constant("pearl")),
+                member("carved_leaf_", "", from(schema.jewelleryGeometryGreenOrnamentLeafCount), true, constant("gilt")),
+                jewel("satellite_ruby_", satelliteCount, true, "ruby", constant("gilt")),
+            )
+        }
+    }
+}
+
+/**
+ * Builds the four measured mounting directions on a column. Front parts
+ * retain their original world coordinates. Rear and side parts are authored
+ * at their source-local origin and then placed with the measured yaw.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageColumnRosettes(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageColumnRosetteRoles,
+    schema: RoyalStageTextileFields,
+    index: Long,
+    material: (String) -> ArtworkMaterial,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val namespace = measurements[schema.entityNamespace].value
+    fun <T : Any> optional(field: SchemaField<T>): T? =
+        when (val input = DescriptorRowAccess.value(measurements, optionalBinding(field)).value) {
+            NullableValue.Null -> null
+            is NullableValue.Value -> input.value
+        }
+
+    val local = CoordinateSpaceId("local")
+    val xy = measurements[schema.columnCentresXyM].value[index]
+    val x = xy[0L].inMeters()
+    val y = xy[1L].inMeters()
+    val height = measurements[schema.textileGeometryTieZM].value.inMeters()
+    val offset = measurements[schema.detailGeometrySupportRosetteFrontOffsetM].value.inMeters()
+    val front = rosetteFloat(Vec3(x, y - offset, height))
+    val rawRadii = measurements[schema.jewelleryGeometryGreenRadiiM].value
+    val scale = measurements[schema.detailGeometrySupportRosetteScale].value.value
+    val radii = Vec3(rawRadii[0L].inMeters() * scale, rawRadii[1L].inMeters() * scale, rawRadii[2L].inMeters() * scale)
+    val ring = measurements[schema.jewelleryGeometryGiltBezelTubeM]
+    val bezel = ring.value.inMeters()
+    val standardBeadRadius = measurements[schema.jewelleryGeometryBezelBeadRadiusM]
+    val greenBeadRadius = DescriptorRowAccess.value(measurements,
+        missingDefaultBinding(schema.jewelleryGeometryGreenBezelBeadRadiusM, from(schema.jewelleryGeometryBezelBeadRadiusM)))
+    val beadMaterial = optional(schema.jewelleryGeometryGreenBezelBeadMaterial) ?: "gilt"
+    val rounds = measurements[schema.resolutionRoundSegments]
+    val stoneRings = measurements[schema.resolutionSmallRings]
+    val beadSegments = measurements[schema.resolutionBeadSegments]
+    val beadRings = measurements[schema.resolutionBeadRings]
+    val tubeResolution = DescriptorRowAccess.value(measurements,
+        nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+    val beadCount = measurements[schema.jewelleryGeometryGemRimBeadCount].value
+    val pearlCount = measurements[schema.jewelleryGeometryGreenLeafPearlCount].value
+    val leafCount = measurements[schema.jewelleryGeometryGreenOrnamentLeafCount].value
+    val satelliteCount = optional(schema.columnRosetteJewelleryGreenSatelliteRubyCount) ?: 0L
+    val pearlRadius = measurements[schema.jewelleryGeometryGreenLeafPearlRadiusM].value.inMeters()
+    val leafLength = DescriptorRowAccess.value(measurements,
+        missingDefaultBinding(schema.columnRosetteJewelleryGreenOrnamentLeafLengthM, from(schema.jewelleryGeometryGreenOrnamentLeafLengthM)))
+    val leafWidth = DescriptorRowAccess.value(measurements,
+        missingDefaultBinding(schema.columnRosetteJewelleryGreenOrnamentLeafWidthM, from(schema.jewelleryGeometryGreenOrnamentLeafWidthM)))
+    val leafDepth = DescriptorRowAccess.value(measurements,
+        missingDefaultBinding(schema.columnRosetteJewelleryGreenOrnamentLeafDepthM, from(schema.jewelleryGeometryGreenOrnamentLeafDepthM)))
+
+    fun point(value: Vec3) = ArtistValues.literal(Point3.meters(local, value.x, value.y, value.z), Types.point3, registry, context)
+    fun size(value: Vec3) = ArtistValues.literal(Size3(Length.meters(value.x), Length.meters(value.y), Length.meters(value.z)),
+        Types.size3, registry, context)
+    fun sum(centre: Vec3, delta: Vec3) = rosetteFloat(centre + rosetteFloat(delta))
+
+    for ((slot, mount) in roles.posts[index.toInt()].withIndex()) {
+        val faceCount = measurements[schema.jewelleryGeometryColumnBeltFaceCount].value
+        if (slot == 1 && faceCount < 2L || slot > 1 && faceCount != 4L) continue
+        val centre = if (slot == 0) front else Vec3(0.0, 0.0, 0.0)
+        val members = ArrayList<ArtworkObject>()
+        val gilt = material("gilt")
+
+        /** Creates the source gem, its separate wire ring and one editable mesh of rim beads. */
+        suspend fun jewel(
+            family: RoyalStageColumnRosetteRoles.Jewel, ordinal: Long, origin: Vec3, shape: Vec3,
+            gem: String, rim: String, logicalName: String,
+        ) {
+            val radius = if (gem == "emerald") greenBeadRadius else standardBeadRadius
+            forms.metricEllipsoid(MetricEllipsoidSpec(point(origin), size(shape), rounds, stoneRings)).use {
+                members += create(it.withMaterial(material(gem)), family.stone.at(measurements, ordinal), collection)
+            }
+
+            val circle = LargeSequence.borrowed(rounds.value, {}) { station ->
+                val theta = station * 2.0 * PI / rounds.value
+                CurveTubePointSpec(point(sum(origin, Vec3((shape.x + bezel) * cos(theta), shape.y * .2,
+                    (shape.z + bezel) * sin(theta)))))
+            }
+            val tube = CurveTubeSpec(circle, ring, ArtistValues.literal(true), tubeResolution, ArtistValues.literal(NativeTubeSpline.Poly))
+            forms.curveTube(tube).use {
+                members += create(it.withMaterial(gilt), family.bezel.at(measurements, ordinal), collection)
+            }
+
+            val beads = (0L until beadCount).map { number ->
+                val theta = number * 2.0 * PI / beadCount
+                point(sum(origin, Vec3((shape.x + 2.0 * bezel) * cos(theta), 0.0, (shape.z + 2.0 * bezel) * sin(theta))))
+            }
+            val beadSpec = MetricBeadBatchSpec(SpecList.inline(beads), SpecList.inline(beads.map { radius }), beadSegments, beadRings)
+            val membership = MetricBeadBatchMembers(NativeName("stable_bead_index"), NativeName("aurora_child_entity_ids_json"),
+                ArtistValues.literal("$namespace.$logicalName.bezel_beads."))
+            forms.metricBeadBatch(beadSpec).use {
+                members += create(it.withMaterial(material(rim)), family.beads.at(measurements, ordinal), collection, membership)
+            }
+        }
+
+        jewel(mount.main, 0L, centre, radii, "emerald", beadMaterial, mount.name)
+        val pearlSize = size(Vec3(pearlRadius, pearlRadius, pearlRadius))
+        for (number in 0L until pearlCount) {
+            val theta = (number + .5) * 2.0 * PI / pearlCount
+            val space = leafLength.value.inMeters() * .55
+            val origin = sum(centre, Vec3((radii.x + space) * cos(theta), 0.0, (radii.z + space) * sin(theta)))
+            forms.metricEllipsoid(MetricEllipsoidSpec(point(origin), pearlSize, beadSegments, beadRings)).use {
+                members += create(it.withMaterial(material("pearl")), mount.pearls.at(measurements, number), collection)
+            }
+        }
+        for (number in 0L until leafCount) {
+            val theta = number * 2.0 * PI / leafCount
+            val axis = rosetteFloat(Vec3(cos(theta), 0.0, sin(theta)))
+            val base = sum(centre, Vec3((radii.x + 2.0 * bezel) * axis.x, radii.y * .4, (radii.z + 2.0 * bezel) * axis.z))
+            val direction = ArtistValues.scalarVector3(ArtistValues.scalar(axis.x), ArtistValues.scalar(axis.y), ArtistValues.scalar(axis.z))
+            val leaf = SculpturalLeafSpec(point(base), direction, leafLength, leafWidth, leafDepth, leafDepth,
+                measurements[schema.resolutionLeafLengthSamples], measurements[schema.resolutionLeafWidthSamples])
+            forms.sculpturalLeaf(leaf).use {
+                members += create(it.withMaterial(gilt), mount.leaves.at(measurements, number), collection)
+            }
+        }
+        if (satelliteCount > 0) {
+            val radial = measurements[schema.columnRosetteJewelleryGreenSatelliteRadiusM].value.inMeters()
+            val raw = measurements[schema.columnRosetteJewelleryGreenSatelliteRubyRadiiM].value
+            val shape = Vec3(raw[0L].inMeters(), raw[1L].inMeters(), raw[2L].inMeters())
+            for (number in 0L until satelliteCount) {
+                val theta = number * 2.0 * PI / satelliteCount
+                val name = "${mount.name}.satellite_ruby_${number.toString().padStart(2, '0')}"
+                jewel(mount.satellites, number, sum(centre, Vec3(radial * cos(theta), 0.0, radial * sin(theta))),
+                    shape, "ruby", "gilt", name)
+            }
+        }
+        if (slot != 0) {
+            val translation = rosetteFloat(when (slot) {
+                1 -> Vec3(x, y + offset, height)
+                2 -> Vec3(x - offset, y, height)
+                else -> Vec3(x + offset, y, height)
+            })
+            val angle = when (slot) {
+                1 -> PI
+                2 -> -PI / 2.0
+                else -> PI / 2.0
+            }.toFloat()
+            for (member in members) {
+                val space = member.descriptor.transform.to
+                val transform = Affine3.rowMajor(space, space, listOf(
+                    cos(angle).toDouble(), -sin(angle).toDouble(), 0.0, translation.x,
+                    sin(angle).toDouble(), cos(angle).toDouble(), 0.0, translation.y,
+                    0.0, 0.0, 1.0, translation.z,
+                    0.0, 0.0, 0.0, 1.0,
+                ))
+                placements.apply(member, PlacementSpec.DeclaredMatrix(ArtistValues.literal(transform, Types.affine3, registry, context)))
+            }
+        }
+    }
+}
+
+private fun rosetteFloat(value: Vec3) =
+    Vec3(value.x.toFloat().toDouble(), value.y.toFloat().toDouble(), value.z.toFloat().toDouble())

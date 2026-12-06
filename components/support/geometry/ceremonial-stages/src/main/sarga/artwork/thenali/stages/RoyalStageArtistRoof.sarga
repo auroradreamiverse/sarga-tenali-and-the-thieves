@@ -1,251 +1,286 @@
 package artwork.thenali.stages
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.EllipticProjectionDirection
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.EllipticSurfaceFitSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.EvaluatedWorldSurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FittedLeafSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FittedMaskSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FittedScallopSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.SurfaceProjectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.ArtistValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Size2
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
-
-
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-
-import artwork.thenali.geometry.RoyalStageSchemaFragments
-// Source artistic branches and equations;Common owns generic measured geometry,cloth fitting and native lifecycle.
-data class StageFace(val name: String, val start: MetreVector2, val end: MetreVector2, val yaw: Double)
-public fun RoyalStageArtist.faces() = listOf(
-    StageFace(
-        "front",
-        MetreVector2(-cw / 2.0, c - cd / 2.0),
-        MetreVector2(cw / 2.0, c - cd / 2.0),
-        0.0
-    ),
-    StageFace(
-        "rear",
-        MetreVector2(cw / 2.0, c + cd / 2.0),
-        MetreVector2(-cw / 2.0, c + cd / 2.0),
-        180.0
-    ),
-    StageFace(
-        "right",
-        MetreVector2(cw / 2.0, c - cd / 2.0),
-        MetreVector2(cw / 2.0, c + cd / 2.0),
-        90.0
-    ),
-    StageFace(
-        "left",
-        MetreVector2(-cw / 2.0, c + cd / 2.0),
-        MetreVector2(-cw / 2.0, c - cd / 2.0),
-        -90.0
-    )
-)
-
-// [TEN039-10] All four shallow cornice rails and gilt edge mouldings retain source frames.
-// [TEN060-10] All four shallow cornice rails and gilt edge mouldings retain source frames.
-// [TEN059-10] All four shallow cornice rails and gilt edge mouldings retain source frames.
-public suspend fun RoyalStageArtist.buildRoof() {
+/**
+ * Builds the structural roof, fitted silk, gilt dome, botanical decoration and apex in source order.
+ * The crown of each hip guides the valance. Each rib precedes the small carvings on its station.
+ */
+internal suspend fun RoyalStageArtist.buildRoof() {
     val gilt = materials.getValue("gilt")
+    val silk = materials.getValue("crimson_silk")
     art.buildRoyalStageCorniceAndSoffit(root, roofRoles, gilt, schema)
 
-    // [TEN039-11] Raised red hip, actual fitted upper scallops/pendants, true profiled
-    // [TEN060-11] Raised red hip, actual fitted upper scallops/pendants, true profiled
-    // [TEN059-11] Raised red hip, actual fitted upper scallops/pendants, true profiled
-    // dome, carved ribs and literal measured motifs preserve every physical surface fit.
-    val hip = art.buildRoyalStageRaisedHip(root, roofRoles, materials.getValue("crimson_silk"), schema)
-    val profileRows = art.measurements[schema.roofGeometryClothHipRadiiXyZM].value
-    val last = profileRows[profileRows.count - 1L]
-    val upperZ = last[2L].inMeters()
-    val skirt = v.record("under_dome_valance");
-    val angles = skirt.angles("station_angles_rad");
-    val radii = last[0L].inMeters() to last[1L].inMeters()
-    val top = upperZ - skirt.metres("top_below_dome_contact_m")
-    for (index in 0L until angles.size) {
-        val theta0 = angles[index].inUnit(AngleUnit.RADIAN);
-        val theta1 = if (index + 1L<angles.size) angles[index + 1L].inUnit(AngleUnit.RADIAN) else angles[0L].inUnit(AngleUnit
-            .RADIAN) + 2.0 * PI;
-        val suffix = index.toString().padStart(2, '0')
-        val(cloth, hem) = g.curvedSurfaceScallop(
-            "roof.under_dome_valance_$suffix",
-            hip,
-            native(0.0, c, 0.0),
-            radii,
-            theta0,
-            theta1,
-            top,
-            skirt,
-            "crimson_silk",
-            v.metres("cloth_thickness_m")
-        )
-        g.tube(
-            "roof.under_dome_valance_$suffix.gold_hem",
-            hem.mapOwned {
-                CurvePoint(it)
-            },
-            skirt.metres("gold_hem_radius_m"),
-            "gilt",
-            false,
-            r.count("curve_resolution")
-        )
-        if (kind != RoyalStageKind.PRIEST || skirt.flag("include_pendants"))
-            g.curvedSurfaceMask(
-                "roof.under_dome_pendant_$suffix",
-                hip,
-                native(0.0, c, 0.0),
-                radii,
-                theta0,
-                upperZ - skirt.metres("pendant_centre_below_dome_contact_m"),
-                pixels(skirt, "source_pendant_mask_width_height_px"),
-                runs(skirt, "source_pendant_mask_row_runs"),
-                pair(skirt, "pendant_width_height_m"),
-                skirt.metres("pendant_depth_m"),
-                skirt.metres("pendant_surface_embed_m"),
-                skirt.metres("projection_distance_m"),
-                skirt.metres("surface_distance_tolerance_m"),
-                skirt.count("surface_distance_iterations"),
-                "gilt"
-            )
-    }
-    val profile = v.metrePairs("dome_radial_profile_rz_m");
-    val ratio = v.scalar("dome_depth_to_width_ratio")
+    val hip = art.buildRoyalStageRaisedHip(root, roofRoles, silk, schema)
+    val fittings = RoyalStageRoofFittings(art, schema, root, roofRoles, gilt)
+    fittings.valance(hip, silk, kind == RoyalStageKind.PRIEST)
+
     val dome = art.buildRoyalStageDome(root, roofRoles, gilt, schema)
-    for (nr in 0L until o.count("dome_rib_count")) {
-        val theta = nr * 2.0 * PI / o.count("dome_rib_count");
-        art.buildRoyalStageDomeRib(root, roofRoles, gilt, schema, nr)
-        val motif = v.record("dome_carving_glyph");
-        val indices = motif.counts("profile_indices");
-        val widths = motif.metreScalars("physical_widths_m");
-        val px = pixels(motif)
-        for (row in 0L until min(indices.size, widths.size)) {
-            val station = profile[indices[row]];
-            val width = widths[row]
-            g.curvedSurfaceMask(
-                "dome.lotus_" + nr.toString().padStart(2, '0') + "_" + row.toString().padStart(2, '0'),
-                dome,
-                native(0.0, c, 0.0),
-                station.x to station.x * ratio,
-                theta,
-                station.y,
-                px,
-                runs(motif),
-                width to width * px.second / px.first,
-                motif.metres("thickness_m"),
-                motif.metres("surface_embed_m"),
-                motif.metres("projection_distance_m"),
-                motif.metres("surface_distance_tolerance_m"),
-                motif.count("surface_distance_iterations"),
-                "gilt",
-                motif.text("projection_mode")
+    fittings.decorateDome(dome)
+    art.buildRoyalStageApexFinial(root, roofRoles, gilt, schema)
+}
+
+/**
+ * Ports the fitted roof details from the three stage builders. The guides and repeat layout
+ * come from the component measurements. The existing surface recipes perform the native fits.
+ */
+private class RoyalStageRoofFittings(
+    private val art: BlenderArtwork,
+    private val schema: RoyalStageTextileFields,
+    private val root: OwnedCollectionRef,
+    private val roles: RoyalStageRoofRoles,
+    private val gilt: ArtworkMaterial,
+) {
+    private val values = art.measurements
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val world = CoordinateSpaceId("world")
+    private val canopyY = values[schema.canopyCentreYM].value.inMeters()
+    private val centre = point(Point3.meters(world, 0.0, canopyY, 0.0))
+    private val origin = Point3.meters(world, 0.0, 0.0, 0.0)
+    private val curveResolution = DescriptorRowAccess.value(values, nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+
+    /**
+     * Wrap each scallop from its measured station to the next, including the angular seam.
+     * Its hem follows the fitted cloth's returned points. King and Queen carry the measured
+     * pendant raster and Priest uses the authored include-pendants flag.
+     */
+    suspend fun valance(hip: ArtworkObject, silk: ArtworkMaterial, priest: Boolean) {
+        val profile = values[schema.roofGeometryClothHipRadiiXyZM].value
+        val last = profile[profile.count - 1L]
+        val radii = size(last[0L], last[1L])
+        val upper = last[2L]
+        val top = upper - values[schema.underDomeValanceTopBelowDomeContactM].value
+        val stations = values[schema.underDomeValanceStationAnglesRad].value
+        val distance = values[schema.underDomeValanceProjectionDistanceM]
+        val includePendants = !priest || values[schema.underDomeValanceIncludePendants].value
+        for (index in 0L until stations.count) {
+            val first = stations[index]
+            val lastAngle = if (index + 1L < stations.count) stations[index + 1L]
+                else Angle.radians(stations[0L].inRadians() + 2.0 * PI)
+            val cloth = FittedScallopSpec(
+                centre, radii, angle(first), angle(lastAngle), length(top), values[schema.underDomeValanceDropM],
+                values[schema.underDomeValanceFoldAmplitudeM], values[schema.underDomeValanceSeamSurfaceOffsetM],
+                distance, values[schema.clothThicknessM],
+                ArtistValues.scalar(values[schema.underDomeValanceNestedFoldCount].value.toDouble()),
+                values[schema.underDomeValanceResolutionU], values[schema.underDomeValanceResolutionV],
             )
+            val fitted = art.textiles.fittedScallop(hip, cloth, roles.valance.at(values, index), root, silk)
+            tube(fitted.hem.points, values[schema.underDomeValanceGoldHemRadiusM], roles.valanceHem.at(values, index))
+
+            if (includePendants) {
+                val role = requireNotNull(roles.valancePendant)
+                val mask = art.royalStageLiteralFlower(
+                    values[schema.underDomeValanceSourcePendantMaskWidthHeightPx].value,
+                    values[schema.underDomeValanceSourcePendantMaskRowRuns].value,
+                    values[schema.underDomeValancePendantWidthHeightM].value,
+                    values[schema.underDomeValancePendantDepthM].value,
+                    origin,
+                )
+                val fit = EllipticSurfaceFitSpec(
+                    centre, radii, angle(first), length(upper - values[schema.underDomeValancePendantCentreBelowDomeContactM].value),
+                    values[schema.underDomeValancePendantSurfaceEmbedM], distance,
+                    values[schema.underDomeValanceSurfaceDistanceToleranceM], values[schema.underDomeValanceSurfaceDistanceIterations],
+                    ArtistValues.literal(EllipticProjectionDirection.SurfaceNormal),
+                )
+                art.details.fitMask(hip, FittedMaskSpec(mask, fit), role.at(values, index), root, gilt)
+            }
         }
     }
-    // [TEN039-12] Each vine point/leaf wraps the actual dome using the original
-    // [TEN060-12] Each vine point/leaf wraps the actual dome using the original
-    // [TEN059-12] Each vine point/leaf wraps the actual dome using the original
-    // piecewise linear section/tangent construction and directed native surface query.
-    val vine = v.record("dome_vine_geometry")
-    data class DomeSection(val radius: Double, val z: Double, val dr: Double, val dz: Double)
-    fun section(t: Double): DomeSection {
-        val pos = t * (profile.size - 1L);
-        val i = min(profile.size - 2L, pos.toLong());
-        val f = pos - i;
-        val a = profile[i];
-        val b = profile[i + 1L]
-        return DomeSection(
-            a.x * (1.0 - f) + b.x * f,
-            a.y * (1.0 - f) + b.y * f,
-            b.x - a.x,
-            b.y - a.y
-        )
-    }
-    suspend fun at(t: Double, theta: Double): MetreVector3 {
-        val s = section(t);
-        val u = native(-sin(theta), ratio * cos(theta), 0.0).normalized();
-        var up = native(s.dr * cos(theta), ratio * s.dr * sin(theta), s.dz);
-        up = (up - u * u.dot(up)).normalized();
-        val normal = u.cross(up).normalized()
-        val guide = native(s.radius * cos(theta), c + ratio * s.radius * sin(theta), s.z);
-        val(point, n) = g.surfaceProject(g.actualSurfaceTree(dome), guide, normal, vine.metres("projection_distance_m"));
-        return point + n * vine.metres("surface_standoff_m")
-    }
-    val range = vine.scalars("stem_t_range");
-    val branchStations = vine.scalars("branch_stations_t")
-    for (branch in 0L until vine.count("branch_count")) {
-        val theta = (branch + vine.scalar("theta_phase_fraction")) * 2.0 * PI / vine.count("branch_count");
-        val stem = art.values.curvePointBuilder()
-        for (k in 0L until vine.count("stem_samples"))
-            stem.append(
-                CurvePoint(
-                    at(
-                        range[0L] + (range[1L] - range[0L]) * k / (vine.count("stem_samples") - 1L),
-                        theta
-                    )
+
+    /**
+     * Follow the dome's radial profile with ordered ribs, then fit each glyph at its authored
+     * profile index and width. Its height follows the original raster aspect ratio.
+     */
+    suspend fun decorateDome(dome: ArtworkObject) {
+        val profile = values[schema.domeRadialProfileRzM].value
+        val ratio = values[schema.domeDepthToWidthRatio].value.value
+        val ribCount = values[schema.ornamentGeometryDomeRibCount].value
+        val indices = values[schema.domeCarvingGlyphProfileIndices].value
+        val widths = values[schema.domeCarvingGlyphPhysicalWidthsM].value
+        val pixels = values[schema.domeCarvingGlyphMaskWidthHeightPx].value
+        val runs = values[schema.domeCarvingGlyphMaskRowRuns].value
+        val projection = projection(values[schema.domeCarvingGlyphProjectionMode].value)
+        for (rib in 0L until ribCount) {
+            val theta = angle(Angle.radians(rib * 2.0 * PI / ribCount))
+            art.buildRoyalStageDomeRib(root, roles, gilt, schema, rib)
+            for (row in 0L until minOf(indices.count, widths.count)) {
+                val station = profile[indices[row]]
+                val radius = station[0L]
+                val width = widths[row]
+                val height = Length.meters(width.inMeters() * pixels[1L] / pixels[0L])
+                val mask = art.royalStageLiteralFlower(
+                    pixels, runs, LargeSequence.of(width, height), values[schema.domeCarvingGlyphThicknessM].value, origin,
                 )
-            )
-        g.tube(
-            "dome.vine_" + branch.toString().padStart(2, '0') + ".stem",
-            stem.freeze(),
-            vine.metres("stem_radius_m"),
-            "gilt",
-            false,
-            r.count("curve_resolution")
-        )
-        for (row in 0L until branchStations.size)
-            for (sign in listOf(-1, 1)) {
-            val station = branchStations[row];
-            val twig = art.values.curvePointBuilder()
-            for (k in 0L until vine.count("branch_curve_samples")) {
-                val t = station + vine.scalar("branch_tip_t_offset") * k / (vine.count("branch_curve_samples") -
-                    1L)
-                val angle = theta + sign * vine.angleRadians("branch_angular_span_rad") * sin(PI / 2.0 * k / (vine
-                    .count("branch_curve_samples") - 1L));
-                twig.append(CurvePoint(at(t, angle)))
+                val fit = EllipticSurfaceFitSpec(
+                    centre, size(radius, radius * ratio), theta, length(station[1L]),
+                    values[schema.domeCarvingGlyphSurfaceEmbedM], values[schema.domeCarvingGlyphProjectionDistanceM],
+                    values[schema.domeCarvingGlyphSurfaceDistanceToleranceM], values[schema.domeCarvingGlyphSurfaceDistanceIterations],
+                    projection,
+                )
+                art.details.fitMask(dome, FittedMaskSpec(mask, fit), roles.domeCarvings[Math.toIntExact(row)].at(values, rib), root, gilt)
             }
-            val role = "dome.vine_" + branch.toString().padStart(2, '0');
-            g.tube(
-                role + ".twig_" + row.toString().padStart(2, '0') + "_$sign",
-                twig.freeze(),
-                vine.metres("stem_radius_m"),
-                "gilt",
-                false,
-                r.count("curve_resolution")
-            )
-            val s = section(station + vine.scalar("branch_tip_t_offset"));
-            val angle = theta + sign * vine.angleRadians("branch_angular_span_rad")
-            g.curvedSurfaceLeaf(
-                role + ".leaf_" + row.toString().padStart(2, '0') + "_$sign",
-                dome,
-                native(0.0, c, 0.0),
-                s.radius to s.radius * ratio,
-                angle,
-                s.z,
-                native(sign * 0.7, 0.0, 1.0),
-                vine.metres("leaf_length_m"),
-                vine.metres("leaf_width_m"),
-                vine.metres("leaf_depth_m"),
-                vine.metres("leaf_curl_m"),
-                vine.metres("surface_embed_m"),
-                vine.metres("projection_distance_m"),
-                vine.metres("surface_distance_tolerance_m"),
-                vine.count("surface_distance_iterations"),
-                "gilt",
-                r.count("leaf_length_samples"),
-                r.count("leaf_width_samples"),
-                vine.text("projection_mode")
-            )
-            }
+        }
+        vines(dome, profile, ratio)
     }
-    art.buildRoyalStageApexFinial(root, roofRoles, gilt, schema)
+
+    /**
+     * Project every source stem and twig guide with the same piecewise radial section and outward
+     * normal as the Python builder. The supporting dome is fixed throughout these fits, so the
+     * ordered points can share its existing evaluated surface before the final apex is created.
+     */
+    private suspend fun vines(dome: ArtworkObject, profile: LargeSequence<LargeSequence<Length>>, ratio: Double) {
+        val surface = art.surfaces.evaluate(dome, EvaluatedWorldSurfaceSpec())
+        val branchCount = values[schema.domeVineGeometryBranchCount].value
+        val phase = values[schema.domeVineGeometryThetaPhaseFraction].value.value
+        val standoff = values[schema.domeVineGeometrySurfaceStandoffM].value.inMeters().toFloat()
+        val radius = values[schema.domeVineGeometryStemRadiusM]
+        val distance = values[schema.domeVineGeometryProjectionDistanceM]
+        val ray = SurfaceProjectionSpec(distance)
+        val range = values[schema.domeVineGeometryStemTRange].value
+        val lo = range[0L].value
+        val hi = range[1L].value
+        val stemSamples = values[schema.domeVineGeometryStemSamples].value
+        val branchStations = values[schema.domeVineGeometryBranchStationsT].value
+        val tip = values[schema.domeVineGeometryBranchTipTOffset].value.value
+        val span = values[schema.domeVineGeometryBranchAngularSpanRad].value.inRadians()
+        val twigSamples = values[schema.domeVineGeometryBranchCurveSamples].value
+        val projection = projection(values[schema.domeVineGeometryProjectionMode].value)
+
+        fun section(t: Double): DomeSection {
+            val position = t * (profile.count - 1L)
+            val index = minOf(profile.count - 2L, position.toLong())
+            val fraction = position - index
+            val first = profile[index]
+            val next = profile[index + 1L]
+            val a = first[0L].inMeters()
+            val b = next[0L].inMeters()
+            val z0 = first[1L].inMeters()
+            val z1 = next[1L].inMeters()
+            return DomeSection(a * (1.0 - fraction) + b * fraction, z0 * (1.0 - fraction) + z1 * fraction, b - a, z1 - z0)
+        }
+
+        suspend fun onDome(t: Double, theta: Double): Point3 {
+            val station = section(t)
+            val sinTheta = sin(theta)
+            val cosTheta = cos(theta)
+            val tangent = DomeVector(-sinTheta, ratio * cosTheta, 0.0).normalized()
+            val slope = DomeVector(station.dr * cosTheta, ratio * station.dr * sinTheta, station.dz)
+            val up = (slope - tangent * tangent.dot(slope)).normalized()
+            val outward = tangent.cross(up).normalized()
+            val guide = Point3.meters(
+                world, (station.radius * cosTheta).toFloat().toDouble(),
+                (canopyY + ratio * station.radius * sinTheta).toFloat().toDouble(), station.z.toFloat().toDouble(),
+            )
+            val hit = art.surfaces.project(surface, point(guide), direction(outward), ray)
+            val p = hit.hitPoint
+            val normal = hit.normal
+            val n = DomeVector(normal.x, normal.y, normal.z).normalized()
+            val offset = DomeVector(p.x.inMeters(), p.y.inMeters(), p.z.inMeters()) + n * standoff
+            return Point3.meters(world, offset.x.toDouble(), offset.y.toDouble(), offset.z.toDouble())
+        }
+
+        for (branch in 0L until branchCount) {
+            val theta = (branch + phase) * 2.0 * PI / branchCount
+            val stem = (0L until stemSamples).map { k ->
+                onDome(lo + (hi - lo) * k / (stemSamples - 1L), theta)
+            }
+            tube(LargeSequence.inline(stem), radius, roles.vineStem.at(values, branch))
+
+            for (row in 0L until branchStations.count) {
+                val t = branchStations[row].value
+                val ordinal = Math.toIntExact(row)
+                for (sign in listOf(-1, 1)) {
+                    val twig = (0L until twigSamples).map { k ->
+                        val v = t + tip * k / (twigSamples - 1L)
+                        val a = theta + sign * span * sin(PI / 2.0 * k / (twigSamples - 1L))
+                        onDome(v, a)
+                    }
+                    tube(LargeSequence.inline(twig), radius, roles.vineTwigs.getValue(sign)[ordinal].at(values, branch))
+
+                    val leafSection = section(t + tip)
+                    val leaf = SculpturalLeafSpec(
+                        point(origin), direction(DomeVector(sign * 0.7, 0.0, 1.0)),
+                        values[schema.domeVineGeometryLeafLengthM], values[schema.domeVineGeometryLeafWidthM],
+                        values[schema.domeVineGeometryLeafDepthM], values[schema.domeVineGeometryLeafCurlM],
+                        values[schema.resolutionLeafLengthSamples], values[schema.resolutionLeafWidthSamples],
+                    )
+                    val fit = EllipticSurfaceFitSpec(
+                        centre, size(Length.meters(leafSection.radius), Length.meters(leafSection.radius * ratio)),
+                        angle(Angle.radians(theta + sign * span)), length(Length.meters(leafSection.z)),
+                        values[schema.domeVineGeometrySurfaceEmbedM], distance,
+                        values[schema.domeVineGeometrySurfaceDistanceToleranceM], values[schema.domeVineGeometrySurfaceDistanceIterations],
+                        projection,
+                    )
+                    art.details.fitLeaf(dome, FittedLeafSpec(leaf, fit), roles.vineLeaves.getValue(sign)[ordinal].at(values, branch), root, gilt)
+                }
+            }
+        }
+    }
+
+    private suspend fun tube(points: LargeSequence<Point3>, radius: LengthInput, role: CollectionFamilyRole) {
+        val tube = CurveTubeSpec(
+            points.mapValues { CurveTubePointSpec(point(it)) }, radius, ArtistValues.literal(false),
+            curveResolution, ArtistValues.literal(NativeTubeSpline.Poly),
+        )
+        art.forms.curveTube(tube).use { art.create(it.withMaterial(gilt), role, root) }
+    }
+
+    private fun projection(source: String): ArtistValue<EllipticProjectionDirection> =
+        ArtistValues.literal(EllipticProjectionDirection.entries.single { it.sourceName == source })
+
+    private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    private fun angle(value: Angle) = ArtistValues.literal(value, Types.angle, registry, context)
+    private fun point(value: Point3) = ArtistValues.literal(value, Types.point3, registry, context)
+    private fun size(x: Length, y: Length) = ArtistValues.literal(Size2(x, y), Types.size2, registry, context)
+    private fun direction(v: DomeVector) = ArtistValues.scalarVector3(
+        ArtistValues.scalar(v.x.toDouble()), ArtistValues.scalar(v.y.toDouble()), ArtistValues.scalar(v.z.toDouble()),
+    )
+}
+
+private data class DomeSection(val radius: Double, val z: Double, val dr: Double, val dz: Double)
+
+/** Match Blender mathutils vector arithmetic at the vine ray and offset boundaries. */
+private data class DomeVector(val x: Float, val y: Float, val z: Float) {
+    constructor(x: Double, y: Double, z: Double) : this(x.toFloat(), y.toFloat(), z.toFloat())
+
+    operator fun plus(v: DomeVector) = DomeVector(x + v.x, y + v.y, z + v.z)
+    operator fun minus(v: DomeVector) = DomeVector(x - v.x, y - v.y, z - v.z)
+    operator fun times(scale: Float) = DomeVector(x * scale, y * scale, z * scale)
+    fun dot(v: DomeVector) = (x * v.x + y * v.y) + z * v.z
+    fun cross(v: DomeVector) = DomeVector(y * v.z - z * v.y, z * v.x - x * v.z, x * v.y - y * v.x)
+    fun normalized() = this * (1.0f / sqrt(dot(this)))
 }

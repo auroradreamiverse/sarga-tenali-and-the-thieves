@@ -85,6 +85,11 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-mural-panel", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-shell", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-window-screen", "components"))
+        val stageArtwork = GradleLibraries.project(":components:support:geometry:ceremonial-stages", "stage-components")
+        apiLibraries.add(stageArtwork)
+        extensions.add(GradleExtensions.library(stageArtwork,
+            "artwork.thenali.stages.CeremonialStageArtworkLibrary", "artwork.thenali.ceremonial-stage-artwork", "1.0.0",
+        ))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:ceremonial-stages:king-stage", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:ceremonial-stages:priest-stage", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:ceremonial-stages:queen-stage", "components"))

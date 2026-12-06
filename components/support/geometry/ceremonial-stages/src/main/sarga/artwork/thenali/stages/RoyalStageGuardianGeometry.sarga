@@ -1,0 +1,216 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** Model-local binary32 vectors for the original mathutils calculations. */
+internal data class GuardianVector(val x: Float, val y: Float, val z: Float) {
+    constructor(x: Double, y: Double, z: Double) : this(x.toFloat(), y.toFloat(), z.toFloat())
+
+    operator fun plus(other: GuardianVector) = GuardianVector(x + other.x, y + other.y, z + other.z)
+    operator fun minus(other: GuardianVector) = GuardianVector(x - other.x, y - other.y, z - other.z)
+    operator fun times(scalar: Float) = GuardianVector(x * scalar, y * scalar, z * scalar)
+    fun dot(other: GuardianVector) = (x * other.x + y * other.y) + z * other.z
+    fun cross(other: GuardianVector) = GuardianVector(
+        y * other.z - z * other.y, z * other.x - x * other.z, x * other.y - y * other.x,
+    )
+    fun length() = kotlin.math.sqrt(dot(this))
+    fun unit() = this * (1f / length())
+    fun lerp(other: GuardianVector, t: Float) = this * (1f - t) + other * t
+    fun point(space: CoordinateSpaceId) = Point3.meters(space, x.toDouble(), y.toDouble(), z.toDouble())
+
+    companion object {
+        val zero = GuardianVector(0f, 0f, 0f)
+    }
+}
+
+internal data class GuardianSection(val y: Double, val halfWidth: Double, val lower: Double, val upper: Double)
+
+/** Polygon shell with the native mesh's original positions and loop order. */
+internal class GuardianShell(val vertices: List<GuardianVector>, val faces: List<List<Int>>) {
+    /**
+     * The Python builder sets the dominant-plane UV before the optional mesh-space rotation.
+     * Each part retains this original UV when all parts are joined for the first remesh.
+     */
+    fun metricUv(): List<UV2> = faces.flatMap { face ->
+        var normal = GuardianVector.zero
+        for ((i, current) in face.withIndex()) {
+            val a = vertices[current]
+            val b = vertices[face[(i + 1) % face.size]]
+            normal += GuardianVector((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y))
+        }
+        val ax = abs(normal.x)
+        val ay = abs(normal.y)
+        val az = abs(normal.z)
+        face.map { index ->
+            val p = vertices[index]
+            when {
+                ax >= ay && ax >= az -> UV2(p.y.toDouble(), p.z.toDouble())
+                ay >= az -> UV2(p.x.toDouble(), p.z.toDouble())
+                else -> UV2(p.x.toDouble(), p.y.toDouble())
+            }
+        }
+    }
+
+    /** Encode each closed piece before Blender joins and remeshes the source volumes. */
+    fun mesh(space: CoordinateSpaceId, placed: List<GuardianVector> = vertices,
+        smooth: Boolean = true, loopUv: List<UV2> = metricUv(), attributes: List<TypedAttribute> = emptyList()): MeshData = MeshData(
+        placed.map { it.point(space) }, emptyList(), faces.map { Face(it, 0, if (smooth) FaceShade.Smooth else FaceShade.Flat) },
+        listOf(UVMap(NativeId("guardian-metric-uv"), LargeSequence.inline(loopUv), NativeName("metric UV metres"))),
+        emptyList(), attributes,
+    )
+}
+
+/**
+ * Sample the three longitudinal channels independently. The source uses a monotone Hermite
+ * tangent for half-width and both Z limits, while Y advances linearly from station to station.
+ */
+internal fun guardianLoft(centre: GuardianVector, sections: List<GuardianSection>, power: Double,
+    segments: Int, samplesPerInterval: Int): GuardianShell {
+    require(sections.size >= 2 && samplesPerInterval >= 1)
+    val times = sections.map { -it.y }
+    val spans = times.zipWithNext { a, b -> b - a }
+    require(spans.all { it > 0.0 })
+
+    fun tangents(values: List<Double>): List<Double> {
+        val slopes = values.zipWithNext { a, b -> b - a }.mapIndexed { index, delta -> delta / spans[index] }
+        return slopes.take(1) + (1 until values.lastIndex).map { i ->
+            val left = slopes[i - 1]
+            val right = slopes[i]
+            if (left * right <= 0.0) 0.0 else {
+                val w1 = 2.0 * spans[i] + spans[i - 1]
+                val w2 = spans[i] + 2.0 * spans[i - 1]
+                (w1 + w2) / (w1 / left + w2 / right)
+            }
+        } + slopes.takeLast(1)
+    }
+
+    val channels = listOf(sections.map { it.halfWidth }, sections.map { it.lower }, sections.map { it.upper })
+        .map { it to tangents(it) }
+    fun sample(i: Int, t: Double): GuardianSection {
+        val dt = spans[i]
+        val t2 = t * t
+        val t3 = t.pow(3)
+        val result = channels.map { (values, slopes) ->
+            (2.0 * t3 - 3.0 * t2 + 1.0) * values[i] + (t3 - 2.0 * t2 + t) * dt * slopes[i] +
+                (-2.0 * t3 + 3.0 * t2) * values[i + 1] + (t3 - t2) * dt * slopes[i + 1]
+        }
+        require(result[0] > 0.0 && result[2] > result[1])
+        return GuardianSection(-(times[i] + dt * t), result[0], result[1], result[2])
+    }
+
+    val stations = (0 until sections.lastIndex).flatMap { i ->
+        (0 until samplesPerInterval).map { step -> sample(i, step.toDouble() / samplesPerInterval) }
+    } + sections.last()
+    val vertices = stations.flatMap { station ->
+        val centreZ = (station.lower + station.upper) / 2.0
+        val halfHeight = (station.upper - station.lower) / 2.0
+        (0 until segments).map { k ->
+            val theta = 2.0 * PI * k / segments
+            val c = cos(theta)
+            val s = sin(theta)
+            centre + GuardianVector(
+                station.halfWidth * Math.copySign(abs(c).pow(power), c),
+                station.y,
+                centreZ + halfHeight * Math.copySign(abs(s).pow(power), s),
+            )
+        }
+    }
+    val faces = buildList {
+        for (row in 0 until stations.lastIndex) for (i in 0 until segments) {
+            val a = row * segments + i
+            val b = row * segments + (i + 1) % segments
+            add(listOf(a, b, b + segments, a + segments))
+        }
+        add((0 until segments).reversed().toList())
+        add((0 until segments).map { stations.lastIndex * segments + it })
+    }
+    return GuardianShell(vertices, faces)
+}
+
+/** The Python ellipsoid has two shared poles and no duplicate seam. */
+internal fun guardianEllipsoid(centre: GuardianVector, radii: List<Double>, segments: Int, rings: Int): GuardianShell {
+    val vertices = buildList {
+        add(centre + GuardianVector(0.0, 0.0, radii[2]))
+        for (row in 1 until rings) {
+            val phi = PI * row / rings
+            for (i in 0 until segments) {
+                val theta = 2.0 * PI * i / segments
+                add(centre + GuardianVector(
+                    radii[0] * sin(phi) * cos(theta), radii[1] * sin(phi) * sin(theta), radii[2] * cos(phi),
+                ))
+            }
+        }
+        add(centre + GuardianVector(0.0, 0.0, -radii[2]))
+    }
+    val faces = buildList {
+        for (i in 0 until segments) add(listOf(0, 1 + i, 1 + (i + 1) % segments))
+        for (row in 0 until rings - 2) for (i in 0 until segments) {
+            val a = 1 + row * segments + i
+            val b = 1 + row * segments + (i + 1) % segments
+            add(listOf(a, a + segments, b + segments, b))
+        }
+        for (i in 0 until segments) {
+            val last = 1 + (rings - 2) * segments
+            add(listOf(last + i, vertices.lastIndex, last + (i + 1) % segments))
+        }
+    }
+    return GuardianShell(vertices, faces)
+}
+
+/** Match the plinth's eight source vertices and six planar faces before the editable finish. */
+internal fun guardianPlinth(z: Double, width: Double, depth: Double, height: Double): GuardianShell {
+    val sides = listOf(-1.0, 1.0)
+    val vertices = buildList {
+        for (sz in sides) for (sy in sides) for (sx in sides) {
+            add(GuardianVector(sx * width / 2.0, sy * depth / 2.0, z + sz * height / 2.0))
+        }
+    }
+    val faces = listOf(
+        listOf(0, 2, 3, 1), listOf(4, 5, 7, 6), listOf(0, 1, 5, 4),
+        listOf(2, 6, 7, 3), listOf(0, 4, 6, 2), listOf(1, 3, 7, 5),
+    )
+    return GuardianShell(vertices, faces)
+}
+
+/**
+ * Turn the measured fang from the authored profile. The source repeats its seam for
+ * the metric U wrap, and each cap deliberately excludes the duplicated endpoint.
+ */
+internal fun guardianFang(centre: GuardianVector, profile: List<Pair<Double, Double>>,
+    segments: Int, space: CoordinateSpaceId): MeshData {
+    val stride = segments + 1
+    val vertexUv = ArrayList<UV2>()
+    val vertices = buildList {
+        for ((radius, z) in profile) for (i in 0..segments) {
+            val fraction = i.toDouble() / segments - .5
+            val theta = fraction * 2.0 * PI
+            add(centre + GuardianVector(radius * cos(theta), radius * sin(theta), z))
+            vertexUv += UV2(fraction * 2.0 * PI * radius, z)
+        }
+    }
+    val faces = buildList {
+        for (row in 0 until profile.lastIndex) for (i in 0 until segments) {
+            val a = row * stride + i
+            val b = a + stride
+            add(listOf(a, a + 1, b + 1, b))
+        }
+        add((0 until segments).reversed().toList())
+        add((0 until segments).map { profile.lastIndex * stride + it })
+    }
+    return GuardianShell(vertices, faces).mesh(space, loopUv = faces.flatMap { it.map(vertexUv::get) })
+}

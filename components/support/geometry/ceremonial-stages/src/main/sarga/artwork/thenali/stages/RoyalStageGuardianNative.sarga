@@ -1,0 +1,370 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiArguments
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+
+/** Measurements for one closed swept lock, in the source's anatomical coordinate frame. */
+private data class ManeGuide(
+    val points: List<GuardianVector>,
+    val widths: List<Double>,
+    val normal: GuardianVector,
+    val depth: Double,
+)
+
+/**
+ * The order follows the Python guardian builder. The live post-carve mesh supplies ray hits,
+ * the swept shells join into the existing body, and Blender fairs the resulting volume.
+ */
+internal suspend fun BlenderArtwork.buildGuardianMane(
+    body: ArtworkObject,
+    root: OwnedCollectionRef,
+    roles: RoyalStageGuardianRoles.Guardian,
+    stage: RoyalStageTextileFields,
+    source: ConfigurationRecord,
+    fields: RoyalStageGuardianSculpture,
+    material: ArtworkMaterial,
+): ArtworkObject {
+    val space = CoordinateSpaceId("world")
+    val type = fields.mane
+    val height = source.get(fields.plinth)[2L].inMeters()
+    val lift = GuardianVector(0.0, 0.0, height)
+    val across = Math.toIntExact(measurements[stage.resolutionLeafWidthSamples].value)
+    val guides = source.get(fields.locks).map { lock ->
+        val normal = lock.get(type.normal)
+        ManeGuide(
+            lock.get(type.path).map { point -> GuardianVector(
+                point[0L].inMeters(), point[1L].inMeters(), point[2L].inMeters(),
+            ) + lift },
+            lock.get(type.widths).map(Length::inMeters),
+            GuardianVector(normal[0L].value, normal[1L].value, normal[2L].value),
+            lock.get(type.depth).inMeters(),
+        )
+    }
+
+    // The closed shell fixes native vertex and face order. The plan below derives its final
+    // positions and metric UVs from the actual body before the shell participates in the union.
+    val locks = guides.mapIndexed { index, guide ->
+        val shell = guardianSweptLock(guide.points, guide.widths.map(Double::toFloat), guide.normal, guide.depth, across)
+        createMesh(shell.mesh(space), space, roles.mane.at(measurements, index.toLong()), root, material)
+    }
+    val distance = source.get(fields.maneDistance).inMeters()
+    val limit = source.get(fields.maneLimit).inMeters()
+    val offset = source.get(fields.maneOffset).inMeters()
+    details.editOwnedGeometry(LargeSequence.inline(listOf(body) + locks)) { builder, origin, targets, coordinates ->
+        require(coordinates == NativeCoordinatePolicy.Metres)
+        val native = GuardianNativeGeometry(builder, origin)
+        native.project(targets.first(), targets.drop(1), guides, across, distance, limit, offset)
+    }
+
+    val joined = details.joinMeshes(body, LargeSequence.inline(locks))
+    return details.applyMeshSurfaceModifiers(joined, guardianSurfaceModifiers(
+        "Integrated carved mane volume", source.get(fields.maneVoxel),
+        "Fair attached mane surfaces", source.get(fields.maneSmooth).value,
+        source.get(fields.maneSmoothIterations),
+    ))
+}
+
+/** Immutable ray, curve and Boolean controls for one measured crease. */
+private data class CreaseGuide(
+    val name: String,
+    val points: List<GuardianVector>,
+    val factors: List<Double>,
+    val normal: GuardianVector,
+    val distance: Double,
+    val radius: Double,
+    val inset: Double,
+    val resolution: Long,
+    val mergeDistance: Double,
+    val solver: String,
+)
+
+/**
+ * The same body stays live through the thigh creases and then the crown creases.
+ * Each temporary curve becomes a native mesh cutter and is removed once consumed.
+ */
+internal suspend fun BlenderArtwork.carveGuardianCreases(body: ArtworkObject, prefix: String,
+    source: ConfigurationRecord, fields: RoyalStageGuardianSculpture) {
+    val type = fields.crease
+    val lift = GuardianVector(0.0, 0.0, source.get(fields.plinth)[2L].inMeters())
+    fun read(rows: LargeSequence<ConfigurationRecord>, suffix: String) = rows.mapIndexed { index, row ->
+        val normal = row.get(type.outward)
+        val points = row.get(type.points).map { point -> GuardianVector(
+            point[0L].inMeters(), point[1L].inMeters(), point[2L].inMeters(),
+        ) + lift }
+        val factors = row.get(type.factors).map { it.value }
+        require(points.size == factors.size)
+        CreaseGuide("$prefix.${suffix}_crease_${index.toString().padStart(2, '0')}", points, factors,
+            GuardianVector(normal[0L].value, normal[1L].value, normal[2L].value),
+            row.get(type.projection).inMeters(), row.get(type.radius).inMeters(), row.get(type.inset).value,
+            row.get(type.resolution), row.get(type.topologyTolerance).inMeters(), row.get(type.solver))
+    }
+
+    val thigh = read(source.get(fields.thighCreases), "thigh")
+    val crown = read(source.get(fields.crownCreases), "crown")
+    details.editOwnedGeometry(LargeSequence.of(body)) { builder, origin, selected, coordinates ->
+        require(coordinates == NativeCoordinatePolicy.Metres)
+        val native = GuardianNativeGeometry(builder, origin)
+        native.carveCreases(selected.single(), thigh, crown)
+    }
+}
+
+/**
+ * Emits typed Blender operations inside one plan. Kotlin determines the authored grid topology
+ * and weights. Blender supplies positions and normals after the preceding native modifiers.
+ */
+private class GuardianNativeGeometry(plan: BlenderScriptPlan.Builder, origin: BlenderScriptOrigin) :
+    GuardianNativeCalls(plan, origin) {
+    fun project(body: BlenderScriptRef<BlenderScriptValue.Object>, locks: List<BlenderScriptRef<BlenderScriptValue.Object>>,
+        guides: List<ManeGuide>, across: Int, distance: Double, limit: Double, offset: Double) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        call(read(context, "view_layer"), "update")
+
+        val count = mutableList(listOf(integer(0)))
+        val writeLock = sweepWriter(across)
+        for ((index, guide) in guides.withIndex()) {
+            val normal = call(vector(guide.normal), "normalized")
+            val points = mutableList(emptyList())
+            for (p in guide.points) {
+                val point = vector(p)
+                val from = plus(point, multiply(normal, distance / 2.0))
+                val direction = call(normal, "__neg__")
+                val ray = call(body, "ray_cast", ref(from), ref(direction), keywords = mapOf("distance" to number(distance)))
+                val location = get(ray, 1)
+                val surfaceNormal = get(ray, 2)
+                val displacement = read(minus(location, point), "length")
+                val nearby = call(displacement, "__le__", number(limit))
+                val accepted = call(get(ray, 0), "__and__", ref(nearby))
+
+                // A miss or an out-of-range hit keeps the original measured point.
+                val projected = plus(location, multiply(surfaceNormal, offset))
+                val choice = get(mutableList(listOf(ref(point), ref(projected))), ref(accepted))
+                call(points, "append", ref(choice))
+                val total = call(get(count, 0), "__add__", ref(accepted))
+                put(count, 0, total)
+            }
+            val widths = mutableList(guide.widths.map(::number))
+            val mesh = read(locks[index], "data")
+            plan.callApi(origin, BlenderScriptApiTarget.Result(writeLock), arguments(
+                ref(mesh), ref(points), ref(widths), ref(normal), number(guide.depth),
+            ))
+        }
+
+        // This is the runtime counter from the source, so only accepted live hits contribute.
+        plan.writeApi(origin, BlenderScriptApiTarget.Item(body, BlenderScriptApiValue.Text("actual_mane_projected_surface_points")),
+            ref(get(count, 0)))
+    }
+
+    /**
+     * Each vertex index maps back to one source station and lateral sample.
+     * Both sides use the same path and differ only by the signed thickness.
+     */
+    private fun sweepWriter(across: Int) = plan.defineApiCallback(origin, 5) { arguments ->
+        val (mesh, path, widths, normal, depth) = arguments
+        val width = across + 1
+        val size = call(path, "__len__")
+        val layerSize = call(size, "__mul__", integer(width))
+        val last = call(size, "__sub__", integer(1))
+        val vertices = read(mesh, "vertices")
+
+        forEachApi(origin, vertices) { vertex ->
+            val ordinal = read(vertex, "index")
+            val layer = call(ordinal, "__floordiv__", ref(layerSize))
+            val inLayer = call(ordinal, "__mod__", ref(layerSize))
+            val row = call(inLayer, "__floordiv__", integer(width))
+            val column = call(inLayer, "__mod__", integer(width))
+            val hasPrevious = call(row, "__gt__", integer(0))
+            val hasNext = call(row, "__lt__", ref(last))
+            val previous = call(row, "__sub__", ref(hasPrevious))
+            val next = call(row, "__add__", ref(hasNext))
+
+            val tangent = call(minus(get(path, ref(next)), get(path, ref(previous))), "normalized")
+            val side = call(call(tangent, "cross", ref(normal)), "normalized")
+            val front = call(call(side, "cross", ref(tangent)), "normalized")
+            val scaled = call(column, "__mul__", integer(2))
+            val fraction = call(call(scaled, "__truediv__", integer(across)), "__sub__", number(1.0))
+            val along = multiply(multiply(multiply(side, get(widths, ref(row))), fraction), .5)
+            val sign = call(call(layer, "__mul__", integer(-2)), "__add__", integer(1))
+            val absFraction = call(fraction, "__abs__")
+            val falloff = call(call(absFraction, "__mul__", number(-.85)), "__add__", number(1.0))
+            val thickness = call(call(depth, "__mul__", ref(sign)), "__mul__", ref(falloff))
+            val p = plus(plus(get(path, ref(row)), along), multiply(front, thickness))
+            writeApi(origin, member(vertex, "co"), ref(p))
+        }
+        call(mesh, "update")
+
+        // The source recalculates winding before selecting the dominant plane for the metric UV.
+        withApiBMesh(origin) { bmesh ->
+            call(bmesh, "from_mesh", ref(mesh))
+            val faces = plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.List),
+                arguments(ref(read(bmesh, "faces"))))
+            plan.callApi(origin, qualified(BlenderScriptApiModule.Bmesh, "ops", "recalc_face_normals"),
+                arguments(ref(bmesh), keywords = mapOf("faces" to ref(faces))))
+            call(bmesh, "to_mesh", ref(mesh))
+        }
+        call(mesh, "update")
+        metricUv(mesh)
+        BlenderScriptApiValue.None
+    }
+
+    /**
+     * Create the projected variable-radius Bézier cutter using the pinned native evaluator.
+     * Each crease starts from the target state left by the preceding cut.
+     */
+    fun carveCreases(body: BlenderScriptRef<BlenderScriptValue.Object>, thigh: List<CreaseGuide>, crown: List<CreaseGuide>) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        val viewLayer = read(context, "view_layer")
+        val data = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "data"))
+        val curves = read(data, "curves")
+        val meshes = read(data, "meshes")
+        val objects = read(data, "objects")
+        val ownerCollection = get(read(body, "users_collection"), 0)
+        val members = read(ownerCollection, "objects")
+
+        for (crease in thigh + crown) {
+            call(viewLayer, "update")
+            val normal = call(vector(crease.normal), "normalized")
+            val curve = call(curves, "new", text("construction.${crease.name}.curve"), text("CURVE"))
+            write(curve, "dimensions", text("3D"))
+            write(curve, "resolution_u", integer(crease.resolution))
+            write(curve, "bevel_resolution", integer(crease.resolution))
+            write(curve, "bevel_depth", number(crease.radius))
+            write(curve, "use_fill_caps", bool(true))
+            val spline = call(read(curve, "splines"), "new", text("BEZIER"))
+            val controls = read(spline, "bezier_points")
+            call(controls, "add", integer(crease.points.lastIndex))
+
+            for ((index, guide) in crease.points.withIndex()) {
+                val point = vector(guide)
+                val from = plus(point, multiply(normal, crease.distance / 2.0))
+                val direction = call(normal, "__neg__")
+                val ray = call(body, "ray_cast", ref(from), ref(direction), keywords = mapOf("distance" to number(crease.distance)))
+                plan.requireApi(origin, get(ray, 0), "Sculpture crease ${crease.name} guide ${index + 1} misses the body")
+                val factor = crease.factors[index]
+                val displacement = multiply(multiply(multiply(get(ray, 2), crease.radius), factor), crease.inset)
+                val control = get(controls, index)
+                write(control, "co", ref(minus(get(ray, 1), displacement)))
+                write(control, "handle_left_type", text("AUTO"))
+                write(control, "handle_right_type", text("AUTO"))
+                write(control, "radius", number(factor))
+            }
+
+            val temporaryCurve = call(objects, "new", text("construction.${crease.name}"), ref(curve))
+            call(members, "link", ref(temporaryCurve))
+            call(viewLayer, "update")
+            val evaluated = call(temporaryCurve, "evaluated_get", ref(call(context, "evaluated_depsgraph_get")))
+            val cutterMesh = call(meshes, "new_from_object", ref(evaluated))
+            call(objects, "remove", ref(temporaryCurve), keywords = mapOf("do_unlink" to bool(true)))
+            call(curves, "remove", ref(curve))
+
+            val cutter = call(objects, "new", text("construction.${crease.name}"), ref(cutterMesh))
+            call(members, "link", ref(cutter))
+            val material = get(read(read(body, "data"), "materials"), 0)
+            call(read(cutterMesh, "materials"), "append", ref(material))
+            val edit = origin.copy(operation = "carve ${crease.name}")
+            plan.withApiBMesh(edit) { bmesh ->
+                call(bmesh, "from_mesh", ref(cutterMesh))
+                editMesh(bmesh, "remove_doubles", mapOf("verts" to ref(asList(read(bmesh, "verts"))),
+                    "dist" to number(crease.mergeDistance)))
+                editMesh(bmesh, "recalc_face_normals", mapOf("faces" to ref(asList(read(bmesh, "faces")))))
+                requireClosed(bmesh, "Crease cutter ${crease.name}")
+                val volume = call(bmesh, "calc_volume", keywords = mapOf("signed" to bool(true)))
+                requireApi(edit, call(volume, "__gt__", number(0.0)), "Crease cutter ${crease.name} has no outward volume")
+                call(bmesh, "to_mesh", ref(cutterMesh))
+            }
+
+            val bodyBefore = read(body, "data")
+            val volumeBefore = closedVolume(bodyBefore, "Body before ${crease.name}")
+            val boundsBefore = meshBounds(bodyBefore)
+            val modifierName = "Actual measured sculptural crease ${crease.name}"
+            val modifier = call(read(body, "modifiers"), "new", text(modifierName), text("BOOLEAN"))
+            write(modifier, "operation", text("DIFFERENCE"))
+            write(modifier, "solver", text(crease.solver))
+            write(modifier, "object", ref(cutter))
+            write(read(viewLayer, "objects"), "active", ref(body))
+            plan.callApiOperator(edit, BlenderScriptApiName("object"), BlenderScriptApiName("modifier_apply"),
+                arguments(keywords = mapOf("modifier" to ref(read(modifier, "name")))))
+            call(objects, "remove", ref(cutter), keywords = mapOf("do_unlink" to bool(true)))
+            call(meshes, "remove", ref(cutterMesh))
+
+            val bodyAfter = read(body, "data")
+            call(bodyAfter, "update")
+            call(viewLayer, "update")
+            val volumeAfter = closedVolume(bodyAfter, "Body after ${crease.name}")
+            plan.requireApi(edit, call(volumeAfter, "__gt__", number(0.0)), "Crease ${crease.name} removed the whole body")
+            plan.requireApi(edit, call(volumeAfter, "__lt__", ref(volumeBefore)), "Crease ${crease.name} did not remove volume")
+            for ((before, after) in boundsBefore.zip(meshBounds(bodyAfter))) {
+                val minimum = call(before.first, "__sub__", number(1e-5))
+                val maximum = call(before.second, "__add__", number(1e-5))
+                plan.requireApi(edit, call(after.first, "__ge__", ref(minimum)), "Crease ${crease.name} expanded the body")
+                plan.requireApi(edit, call(after.second, "__le__", ref(maximum)), "Crease ${crease.name} expanded the body")
+            }
+            increment(body, "actual_closed_cutter_count")
+            increment(body, "actual_sculptural_crease_count")
+        }
+
+        putProperty(body, "actual_thigh_crease_count", integer(thigh.size))
+        putProperty(body, "actual_crown_crease_count", integer(crown.size))
+    }
+
+    /** The source evaluates the mesh vertices directly for the non-expansion check. */
+    private fun meshBounds(mesh: BlenderScriptRef<*>): List<Pair<BlenderScriptRef<*>, BlenderScriptRef<*>>> {
+        val vertices = read(mesh, "vertices")
+        val columns = List(3) { mutableList(emptyList()) }
+        plan.forEachApi(origin, vertices) { vertex ->
+            val co = read(vertex, "co")
+            for ((index, column) in columns.withIndex()) call(column, "append", ref(get(co, index)))
+        }
+        return columns.map { column ->
+            val min = plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.Min), arguments(ref(column)))
+            val max = plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.Max), arguments(ref(column)))
+            min to max
+        }
+    }
+
+    /**
+     * Inspect the closed native mesh with a managed BMesh. Save the scalar in a holder
+     * so the BMesh can be released before the next modifier runs.
+     */
+    private fun closedVolume(mesh: BlenderScriptRef<*>, name: String): BlenderScriptRef<*> {
+        val result = mutableList(listOf(number(0.0)))
+        plan.withApiBMesh(origin) { bmesh ->
+            call(bmesh, "from_mesh", ref(mesh))
+            requireClosed(bmesh, name)
+            put(result, 0, call(bmesh, "calc_volume", keywords = mapOf("signed" to bool(true))))
+        }
+        return get(result, 0)
+    }
+
+    private fun requireClosed(bmesh: BlenderScriptRef<*>, name: String) {
+        plan.forEachApi(origin, read(bmesh, "edges")) { edge ->
+            requireApi(origin, read(edge, "is_manifold"), "$name is open")
+        }
+    }
+
+    private fun editMesh(bmesh: BlenderScriptRef<*>, operation: String, parameters: Map<String, BlenderScriptApiValue>) =
+        plan.callApi(origin, qualified(BlenderScriptApiModule.Bmesh, "ops", operation), arguments(ref(bmesh), keywords = parameters))
+
+    private fun increment(body: BlenderScriptRef<*>, key: String) {
+        val previous = call(body, "get", text(key), integer(0))
+        putProperty(body, key, ref(call(previous, "__add__", integer(1))))
+    }
+
+
+}

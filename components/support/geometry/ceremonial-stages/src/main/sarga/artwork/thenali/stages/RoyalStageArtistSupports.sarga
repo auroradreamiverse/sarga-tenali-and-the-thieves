@@ -1,41 +1,14 @@
 package artwork.thenali.stages
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
-
-
-
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-
-import artwork.thenali.geometry.RoyalStageSchemaFragments
-// Source artistic branches and equations;Common owns generic measured geometry,cloth fitting and native lifecycle.
-// [TEN039-07] All four measured support profiles, literal carvings, physical UV bands,
-// [TEN060-07] All four measured support profiles, literal carvings, physical UV bands,
-// [TEN059-07] All four measured support profiles, literal carvings, physical UV bands,
-// turned rings, flute lines and actual capital gems preserve their source ordering.
+/**
+ * Builds the four supports in column order. Each post receives its
+ * measured base, shaft, capital, brackets and rosettes before the front
+ * bezels are used to locate the hanging pendants.
+ */
 public suspend fun RoyalStageArtist.buildSupports() {
     val gilt = materials.getValue("gilt")
     val lacquer = materials.getValue("crimson_lacquer")
-    for (index in 0L until columns.size) {
-        val x = columns[index].x;
-        val y = columns[index].y;
-        val prefix = "column_" + index.toString().padStart(2, '0');
+    for (index in 0L until columns.count) {
         art.buildRoyalStageColumn(root, columnRoles, gilt, lacquer, schema, index)
 
         art.buildRoyalStageBaseCarvings(root, columnRoles, gilt, schema, index)
@@ -50,94 +23,10 @@ public suspend fun RoyalStageArtist.buildSupports() {
             art.buildRoyalStageBracketScroll(root, columnRoles, gilt, schema, index, orientation)
         }
 
-        val radii = j.metreVector64("green_radii_m") * detail.scalar("support_rosette_scale")
-        // Source dict(j,**column_rosette_jewellery) is an immutable checked owned-key
-        // overlay; each exact scalar/quantity descriptor remains owned by its declaration.
-        val rosetteJewellery = if (kind == RoyalStageKind.PRIEST) art.measurements.overlayBoundRecords(j, v.record("column_rosette_jewellery")) else j
-        g.jewel(
-            "$prefix.tie_rosette",
-            native(x, y - detail.metres("support_rosette_front_offset_m"), t.metres("tie_z_m")),
-            radii,
-            "emerald",
-            rosetteJewellery,
-            r,
-            true
-        )
-        // Retain the source rear and both side rosette variants, each rigidly posed.
-        if (j.count("column_belt_face_count") >= 2L) {
-            val before = root.allObjects.toSet();
-            g.jewel("$prefix.tie_rosette_rear", zero(), radii, "emerald", rosetteJewellery, r, true)
-            g.bakePose(
-                root.allObjects.toSet() - before,
-                native(x, y + detail.metres("support_rosette_front_offset_m"), t.metres("tie_z_m")),
-                180.0
-            )
-        }
-        if (j.count("column_belt_face_count") == 4L)
-            for ((direction, yaw) in listOf(-1 to - 90.0, 1 to 90.0)) {
-            val before = root.allObjects.toSet();
-            g.jewel(
-                "$prefix.tie_rosette_side_$direction",
-                zero(),
-                radii,
-                "emerald",
-                rosetteJewellery,
-                r,
-                true
-            )
-            g.bakePose(
-                root.allObjects.toSet() - before,
-                native(
-                    x + direction * detail.metres("support_rosette_front_offset_m"),
-                    y,
-                    t.metres("tie_z_m")
-                ),
-                yaw
-            )
-            }
+        art.buildRoyalStageColumnRosettes(root, columnRoles.rosettes, schema, index) { materials.getValue(it) }
     }
-    // [TEN039-09] Main-rosette pendants retain exact nearest-bezel physical attachment.
-    // [TEN060-09] Main-rosette pendants retain exact nearest-bezel physical attachment.
-    // [TEN059-09] Main-rosette pendants retain exact nearest-bezel physical attachment.
-    for (index in 0L until columns.size) {
-        val x = columns[index].x;
-        val y = columns[index].y;
-        val cfg = v.record("rosette_pendant");
-        val prefix = "column_" + index.toString().padStart(2, '0');
-        val pendantRole = "$prefix.tie_rosette_pendant"
-        val anchor = native(
-            x - Math.copySign(cfg.metres("anchor_inner_offset_m"), x),
-            y - detail.metres("support_rosette_front_offset_m"),
-            t.metres("tie_z_m") - cfg.metres("hanging_drop_m")
-        );
-        g.tassel(pendantRole, anchor, cfg.record("geometry"), r)
-        val bezelId = v.text("entity_namespace") + ".$prefix.tie_rosette.bezel";
-        val bezel = root.allObjects.first {
-            art.assemblies.properties.stringOr(it, "aurora_entity_id", "") == bezelId
-        }
-        val sourcePoints = bezel.curve.splines[0L].points.map {
-            bezel.worldMatrix * it.position
-        };
-        val start = sourcePoints.minBy {
-            (it - anchor).length
-        };
-        val cordCfg = cfg.record("cord")
-        val end = anchor - native(0.0, 0.0, cordCfg.metres("head_embed_m"));
-        val middle = start.lerp(end, cordCfg.scalar("middle_fraction")) + native(0.0, -cordCfg.metres("forward_bow_m"), 0.0)
-        val cord = g.tube(
-            "$prefix.tie_rosette_hanging_cord",
-            points(start, middle, end),
-            cordCfg.metres("radius_m"),
-            "gilt",
-            false,
-            cordCfg.count("curve_resolution"),
-            true
-        )
-        art.assemblies.properties.string(cord, "hanging_from_entity_id", bezelId);
-        art.assemblies.properties.string(
-            cord,
-            "supporting_entity_id",
-            v.text("entity_namespace") + ".$pendantRole.turned_head"
-        )
+    // The front bezels now exist, so each cord can bind to its actual control point.
+    for (index in 0L until columns.count) {
+        art.buildRoyalStageRosettePendant(root, columnRoles.rosettePendants, gilt, schema, index)
     }
 }

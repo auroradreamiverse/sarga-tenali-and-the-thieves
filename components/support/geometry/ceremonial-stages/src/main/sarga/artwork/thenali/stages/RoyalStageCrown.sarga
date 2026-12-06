@@ -1,0 +1,75 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ContinuousCrownSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.CrownProfileSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ObjectTextKeySpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.OwnedObjectQuerySpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.OwnedObjectScope
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.RigidCrownSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TextKeyCase
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TextPredicate
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationParameterContracts
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+
+/**
+ * Port the Python crown pass over the already assembled stage. Continuous rails and cloth
+ * follow the arch per vertex. Jewels, finials and tassels move as rigid groups, and the
+ * contained flower motifs each retain their own independent mounting anchor.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageCrown(root: OwnedCollectionRef, fields: RoyalStageRoofFields) {
+    val values = measurements
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val entity = MetadataKey.text("aurora_entity_id")
+    val namespace = values[fields.entityNamespace].value + "."
+    val selectedPrefixes = listOf(
+        "cornice.", "gem_", "finial_front", "finial_rear", "finial_left", "finial_right",
+        "ruby_finial_", "swag_", "pearl_", "tassel_", "roof.coffered_soffit",
+    )
+    val rigidPrefixes = values[fields.crownRigidRolePrefixes].value.toList()
+    val rigidTokens = values[fields.crownRigidRoleContains].value.toList()
+    fun prefix(parts: List<String>) = parts.map { TextPredicate.Prefix(ArtistValues.literal(namespace + it)) }
+    val prefixRules = TextPredicate.Any(SpecList.inline(prefix(rigidPrefixes)))
+    val tokenRules = TextPredicate.Any(SpecList.inline(rigidTokens.map { TextPredicate.Contains(ArtistValues.literal(it)) }))
+    val rigid = TextPredicate.Any(SpecList.of(prefixRules, tokenRules))
+    val chosen = TextPredicate.Any(SpecList.inline(prefix(selectedPrefixes)))
+    val continuous = assemblies.selectObjects(root, OwnedObjectQuerySpec(
+        OwnedObjectScope.Recursive, entity, chosen, exclude = SpecList.of(rigid),
+    ))
+    val rigidMembers = assemblies.selectObjects(root, OwnedObjectQuerySpec(
+        OwnedObjectScope.Recursive, entity, TextPredicate.All(SpecList.of(chosen, rigid)),
+    ))
+
+    val fullRole = ObjectTextKeySpec.RemovePrefix(ObjectTextKeySpec.Property(entity), ArtistValues.literal(namespace))
+    val group = ObjectTextKeySpec.Select(
+        SpecList.of(TextKeyCase(prefixRules, ObjectTextKeySpec.Segments(
+            fullRole, ArtistValues.literal("."), ArtistValues.literal(0L), ArtistValues.literal(1L),
+        ))),
+        fullRole,
+    )
+    val width = values[fields.canopyWidthDepthM].value[0L]
+    val profile = CrownProfileSpec(
+        ArtistValues.literal(width / 2.0, Types.length, registry, context),
+        values[fields.crownCentreRiseM], values[fields.crownEdgeDropM],
+    )
+    val subdivisions = DescriptorRowAccess.value(values, nativeIntegerBindingFromLong(from(fields.crownRailSubdivisions)))
+    details.bendToCrown(continuous, ContinuousCrownSpec(
+        profile, subdivisions, ArtistValues.literal("stable_bead_index"),
+        MetadataKey.property(MetadataKey.propertyOwner, "crown_individual_beads_rigid", ParameterContracts.boolean),
+    ))
+    val spec = RigidCrownSpec(
+        profile,
+        MetadataKey.property(MetadataKey.propertyOwner, "crown_rigid_displacement_m", FoundationParameterContracts.length),
+        MetadataKey.property(MetadataKey.propertyOwner, "crown_rigid_anchor_x_m", FoundationParameterContracts.length),
+    )
+    for (members in assemblies.groupObjects(rigidMembers, group)) details.mountOnCrown(members, spec)
+}

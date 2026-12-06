@@ -1,0 +1,133 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.StockRegionMaterialBinding
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialInput
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FlatFaceInlaySpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FrontInlayMode
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FrontPartitionInlaySpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.InlayVolumeToleranceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LiteralMaskReliefSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.PixelCoordinateInput
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.NullableValue
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.optionalBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Volume
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.VolumeUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import kotlin.math.abs
+
+/** Reproduce the front stone partition, exact matching cut, and separate gold fill. */
+internal suspend fun BlenderArtwork.buildRoyalStageWingPartitions(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageStoneRoles,
+    schema: RoyalStageStoneFields,
+    stock: ArtworkObject,
+    gilt: MaterialInput,
+    stone: StockRegionMaterialBinding,
+    repeats: Boolean,
+): ArtworkObject {
+    val footprint = measurements[schema.platformWidthDepthM].value
+    val sideX = footprint[0L].inMeters() / 2.0 - measurements[schema.detailGeometryWingFlowerSideInsetM].value.inMeters()
+    val front = -footprint[1L].inMeters() / 2.0 + measurements[schema.platformProfilesBodyFrontRecessM].value.inMeters()
+    val y = front - measurements[schema.detailGeometryReliefFaceOffsetM].value.inMeters()
+    val z = measurements[schema.topZM].value.inMeters() * measurements[schema.detailGeometryWingFlowerZFraction].value.value
+    val offsets = if (repeats) measurements[schema.wingInlayVerticalOffsetsM].value.mapValues { it.inMeters() }
+        else LargeSequence.of(0.0)
+    if (offsets.count == 0L) return stock
+
+    val dimensions = if (repeats) measurements[schema.platformInlayGlyphRiserWidthHeightM].value
+        else measurements[schema.platformInlayGlyphWingWidthHeightM].value
+    val mode = FrontInlayMode.entries.single { it.sourceName == measurements[schema.surfaceInlayProjectionMode].value }
+    val solver = royalStageInlaySolver(measurements[schema.surfaceInlayProjectionBooleanSolver].value)
+    val tolerance = royalStageInlayTolerance(schema)
+    val family = if (repeats) roles.repeatedWingFlowers else roles.partitionWingFlowers
+    var body = stock
+    for ((slot, sign) in listOf(-1, 1).withIndex()) {
+        for (index in offsets.indices) {
+            val offset = offsets[index]
+            if (repeats && abs(offset) < 1e-8) continue
+            val centre = Point3.meters(CoordinateSpaceId("world"), sign * sideX, y, z + offset)
+            val mask = royalStageInlayMask(schema, dimensions, centre)
+            val spec = FrontPartitionInlaySpec(mask, measurements[schema.surfaceInlayProjectionVolumeMarginM], tolerance,
+                ArtistValues.literal(mode), ArtistValues.literal(solver))
+            body = details.flushInlay(body, spec, family[slot].at(measurements, index), collection, gilt, stone).stock
+        }
+    }
+    return body
+}
+
+/**
+ * Cut the exposed flat faces in their measured order. Every operation carries
+ * the updated body or foundation forward to the next face and preserves its yaw.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageFlatFlowers(
+    collection: OwnedCollectionRef,
+    schema: RoyalStageStoneFields,
+    faces: SchemaField<LargeSequence<ConfigurationRecord>>,
+    family: RoleFamily,
+    platform: RoyalStageStonePlatform,
+    gilt: MaterialInput,
+    stone: StockRegionMaterialBinding,
+): RoyalStageStonePlatform {
+    val tolerance = royalStageInlayTolerance(schema)
+    val solver = royalStageInlaySolver(measurements[schema.surfaceInlayProjectionFlatFaceBooleanSolver].value)
+    val transform = schema.faceFlowerType.schema
+    val admitted = measurements.rows(faces)
+    var body = platform.body
+    var foundation = platform.foundation
+    for (index in 0L until admitted.count) {
+        val row = admitted[index]
+        val centre = row.values[transform.centre]
+        val world = Point3(CoordinateSpaceId("world"), centre[0L], centre[1L], centre[2L])
+        val mask = royalStageInlayMask(schema, row.values[transform.dimensions], world)
+        val yaw = DescriptorRowAccess.value(measurements, row.binding(transform.yaw))
+        val spec = FlatFaceInlaySpec(mask, yaw, measurements[schema.surfaceInlayProjectionPlanarFaceToleranceM],
+            measurements[schema.surfaceInlayProjectionFaceProbeOffsetM], measurements[schema.surfaceInlayProjectionFaceProbeDistanceM],
+            measurements[schema.surfaceInlayProjectionFaceCavityOutsetM], tolerance, ArtistValues.literal(solver))
+        val role = family.at(row)
+        if (row.values[transform.surface] == "body") {
+            body = details.flushInlay(body, spec, role, collection, gilt, stone).stock
+        } else {
+            foundation = details.flushInlay(foundation, spec, role, collection, gilt, stone).stock
+        }
+    }
+    return RoyalStageStonePlatform(body, foundation)
+}
+
+private fun BlenderArtwork.royalStageInlayMask(
+    schema: RoyalStageStoneFields,
+    dimensions: LargeSequence<Length>,
+    centre: Point3,
+): LiteralMaskReliefSpec {
+    val mask = royalStageLiteralFlower(measurements[schema.platformInlayGlyphMaskWidthHeightPx].value,
+        measurements[schema.platformInlayGlyphMaskRowRuns].value, dimensions,
+        measurements[schema.platformInlayGlyphThicknessM].value, centre)
+    val inset = DescriptorRowAccess.value(measurements, optionalBinding(schema.surfaceInlayProjectionSourceCornerInsetPx)).value
+    return when (inset) {
+        NullableValue.Null -> mask
+        is NullableValue.Value -> mask.copy(cornerInset = PixelCoordinateInput(measurements[schema.surfaceInlayProjectionSourceCornerInsetPx]))
+    }
+}
+
+private fun BlenderArtwork.royalStageInlayTolerance(schema: RoyalStageStoneFields): InlayVolumeToleranceSpec {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val absolute = Volume.fromUnits(measurements[schema.surfaceInlayProjectionVolumeAbsoluteToleranceM3].value.value, VolumeUnit.CUBIC_METRE)
+    return InlayVolumeToleranceSpec(ArtistValues.literal(absolute, Types.physicalVolume, registry, context),
+        measurements[schema.surfaceInlayProjectionVolumeRelativeTolerance])
+}
+
+private fun royalStageInlaySolver(authored: String): BooleanSolver =
+    BooleanSolver.entries.single { it.name.uppercase() == authored }

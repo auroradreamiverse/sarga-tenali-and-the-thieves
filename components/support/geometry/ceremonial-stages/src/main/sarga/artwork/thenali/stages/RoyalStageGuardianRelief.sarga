@@ -1,0 +1,331 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin as Builtin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+
+private typealias ReliefNativeValue = BlenderScriptRef<BlenderScriptValue.Native>
+
+private data class ReliefLock(
+    val points: List<GuardianVector>, val normals: List<GuardianVector>,
+    val width: Double, val height: Double, val channel: Double, val channelWidth: Double,
+    val exponent: Double, val taper: Double, val minNormalDot: Double,
+)
+
+private data class ReliefControls(
+    val locks: List<ReliefLock>, val minDisplacement: Double, val minVertices: Long,
+    val boundsTolerance: Double, val orientationArea: Double, val minFaceDot: Double,
+    val iterations: Long, val factor: Double,
+)
+
+/**
+ * The source sculpts the actual post-Boolean mesh. Read the measured controls once
+ * and use live Blender vertices, normals, original loop triangles and polygon areas
+ * for the same displacement and iterative orientation correction.
+ */
+internal suspend fun BlenderArtwork.sculptGuardianRelief(body: ArtworkObject, source: ConfigurationRecord,
+    fields: RoyalStageGuardianSculpture) {
+    val record = source.optional(fields.relief) ?: return
+    val type = fields.reliefFields
+    val lockType = type.lock
+    val lift = GuardianVector(0.0, 0.0, source.get(fields.plinth)[2L].inMeters())
+    val locks = record.get(type.locks).map { lock ->
+        ReliefLock(
+            lock.get(lockType.points).map { p -> GuardianVector(p[0L].inMeters(), p[1L].inMeters(), p[2L].inMeters()) + lift },
+            lock.get(lockType.normals).map { n -> GuardianVector(n[0L].value, n[1L].value, n[2L].value) },
+            lock.get(lockType.width).inMeters(), lock.get(lockType.height).inMeters(), lock.get(lockType.channel).value,
+            lock.get(lockType.channelWidth).value, lock.get(lockType.exponent).value, lock.get(lockType.taper).value,
+            lock.get(lockType.minNormalDot).value,
+        )
+    }
+    val controls = ReliefControls(locks, record.get(type.minDisplacement).inMeters(), record.get(type.minVertices),
+        record.get(type.boundsTolerance).inMeters(), record.get(type.orientationArea).value,
+        record.get(type.minFaceDot).value, record.get(type.iterations), record.get(type.factor).value)
+
+    details.editOwnedGeometry(LargeSequence.of(body)) { builder, origin, selected, coordinates ->
+        require(coordinates == NativeCoordinatePolicy.Metres)
+        GuardianReliefPlan(builder, origin).sculpt(selected.single(), controls)
+    }
+}
+
+/** Builds the native source algorithm in its original search, sculpt and backtracking order. */
+private class GuardianReliefPlan(plan: BlenderScriptPlan.Builder, origin: BlenderScriptOrigin) :
+    GuardianNativeCalls(plan, origin) {
+
+    fun sculpt(body: BlenderScriptRef<*>, controls: ReliefControls) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        call(read(context, "view_layer"), "update")
+        val mesh = read(body, "data")
+        val vertices = read(mesh, "vertices")
+        val before = closedVolume(mesh)
+        plan.requireApi(origin, compare(before, "__gt__", number(0.0)), "Guardian body needs positive volume before mane relief")
+        val bounds = bounds(vertices)
+
+        // Blender's KD tree keeps the source's native distance, segment selection and tie ordering.
+        val segments = mutableList(emptyList())
+        val maxRadius = mutableList(listOf(number(0.0)))
+        val tree = plan.callApi(origin, BlenderScriptApiTarget.Qualified(BlenderScriptApiModule.Mathutils,
+            listOf(BlenderScriptApiName("KDTree")), listOf(BlenderScriptApiName("kdtree"))),
+            arguments(integer(controls.locks.sumOf { it.points.size - 1 })))
+        for ((owner, lock) in controls.locks.withIndex()) {
+            require(lock.points.size >= 2 && lock.normals.size == lock.points.size)
+            val points = lock.points.map(::vector)
+            val normals = lock.normals.map { call(vector(it), "normalized") }
+            val lengths = mutableList(listOf(number(0.0)))
+            for ((a, b) in points.zipWithNext()) {
+                val span = read(minus(b, a), "length")
+                val next = add(get(lengths, -1), ref(span))
+                call(lengths, "append", ref(next))
+            }
+            val total = get(lengths, -1)
+            plan.requireApi(origin, compare(total, "__gt__", number(0.0)), "Guardian mane guide needs a positive length")
+            for (j in 0 until points.lastIndex) {
+                val a = points[j]
+                val b = points[j + 1]
+                val span = read(minus(b, a), "length")
+                val searchRadius = add(div(span, number(2.0)), number(lock.width / 2.0))
+                put(maxRadius, 0, builtin(Builtin.Max, ref(get(maxRadius, 0)), ref(searchRadius)))
+                val index = len(segments)
+                val midpoint = multiply(plus(a, b), .5)
+                call(tree, "insert", ref(midpoint), ref(index))
+                val values = listOf(integer(owner), ref(a), ref(b), ref(normals[j]), ref(normals[j + 1]),
+                    ref(div(get(lengths, j), ref(total))), ref(div(get(lengths, j + 1), ref(total))),
+                    number(lock.width / 2.0), number(lock.height), number(lock.channel), number(lock.channelWidth),
+                    number(lock.exponent), number(lock.taper), number(lock.minNormalDot))
+                call(segments, "append", tuple(values))
+            }
+        }
+        call(tree, "balance")
+
+        // Record the greatest positive displacement, and track all locks that influenced each vertex.
+        val offsets = mapping()
+        val pathCounts = mutableList(controls.locks.map { ref(builtin(Builtin.Set)) })
+        each(vertices) { vertex ->
+            val co = read(vertex, "co")
+            val normal = read(vertex, "normal")
+            val ordinal = read(vertex, "index")
+            val best = mutableList(listOf(number(0.0)))
+            each(call(tree, "find_range", ref(co), ref(get(maxRadius, 0)))) { candidate ->
+                val segment = get(segments, ref(get(candidate, 1)))
+                val a = get(segment, 1)
+                val ab = minus(get(segment, 2), a)
+                val raw = div(call(minus(co, a), "dot", ref(ab)), ref(read(ab, "length_squared")))
+                val t = builtin(Builtin.Max, number(0.0), ref(builtin(Builtin.Min, number(1.0), ref(raw))))
+                val centre = plus(a, multiply(ab, t))
+                val blended = call(get(segment, 3), "lerp", ref(get(segment, 4)), ref(t))
+                val direction = call(blended, "normalized")
+                val dot = call(normal, "dot", ref(direction))
+                val accepted = compare(dot, "__ge__", ref(get(segment, 13)))
+
+                nativeWhen(accepted) {
+                    val rho = div(read(minus(co, centre), "length"), ref(get(segment, 7)))
+                    nativeWhen(compare(rho, "__lt__", number(1.0))) {
+                        val displacement = displacement(segment, t, rho)
+                        nativeWhen(compare(displacement, "__gt__", number(controls.minDisplacement))) {
+                            call(get(pathCounts, ref(get(segment, 0))), "add", ref(ordinal))
+                        }
+                        put(best, 0, builtin(Builtin.Max, ref(get(best, 0)), ref(displacement)))
+                    }
+                }
+            }
+
+            val delta = get(best, 0)
+            nativeWhen(compare(delta, "__gt__", number(controls.minDisplacement))) {
+                setItem(offsets, ordinal, multiply(call(normal, "normalized"), delta))
+            }
+        }
+        requirePathCounts(pathCounts, controls.minVertices, "Mane guide does not create actual relief")
+
+        val final = relaxOrientation(mesh, vertices, offsets, controls)
+        val counts = mutableList(emptyList())
+        each(pathCounts) { path ->
+            val retained = builtin(Builtin.Set)
+            each(path) { index ->
+                val delta = get(offsets, ref(index))
+                val factor = get(final.factors, ref(index))
+                val size = mul(read(delta, "length"), ref(factor))
+                nativeWhen(compare(size, "__gt__", number(controls.minDisplacement))) {
+                    call(retained, "add", ref(index))
+                }
+            }
+            val count = len(retained)
+            plan.requireApi(origin, compare(count, "__ge__", integer(controls.minVertices)),
+                "Orientation-safe mane path lacks relief on the measured vertices")
+            call(counts, "append", ref(count))
+        }
+
+        // Record the same measured source results on the sculpted object.
+        val after = closedVolume(mesh)
+        val addedVolume = minus(after, before)
+        plan.requireApi(origin, compare(addedVolume, "__gt__", number(0.0)), "Mane relief must add real volume")
+        for ((a, b) in bounds.zip(bounds(vertices))) {
+            for ((previous, current) in listOf(a.first to b.first, a.second to b.second)) {
+                val error = call(minus(current, previous), "__abs__")
+                plan.requireApi(origin, compare(error, "__lt__", number(controls.boundsTolerance)),
+                    "Mane relief changed an anatomical extremum")
+            }
+        }
+        val displaced = mutableList(listOf(integer(0)))
+        each(offsets) { index ->
+            val size = mul(read(get(offsets, ref(index)), "length"), ref(get(final.factors, ref(index))))
+            nativeWhen(compare(size, "__gt__", number(controls.minDisplacement))) {
+                put(displaced, 0, add(get(displaced, 0), integer(1)))
+            }
+        }
+        putProperty(body, "actual_mane_orientation_backtracking_iterations", ref(final.iterations))
+        putProperty(body, "actual_mane_minimum_face_normal_dot", ref(final.minDot))
+        putProperty(body, "actual_sculpted_mane_lock_count", integer(controls.locks.size))
+        putProperty(body, "actual_sculpted_mane_changed_vertices", ref(get(displaced, 0)))
+        putProperty(body, "actual_sculpted_mane_path_vertex_counts_json", ref(call(counts, "__str__")))
+        putProperty(body, "actual_sculpted_mane_added_volume_m3", ref(addedVolume))
+    }
+
+    /** Source taper, cross-section and central channel in the stated arithmetic order. */
+    private fun displacement(segment: ReliefNativeValue, t: ReliefNativeValue, rho: ReliefNativeValue): ReliefNativeValue {
+        val arc = plus(get(segment, 5), mul(minus(get(segment, 6), get(segment, 5)), ref(t)))
+        val taperFraction = get(segment, 12)
+        val reverse = add(call(arc, "__neg__"), number(1.0))
+        val taper = builtin(Builtin.Min, number(1.0), ref(div(arc, ref(taperFraction))), ref(div(reverse, ref(taperFraction))))
+        val smooth = mul(mul(taper, ref(taper)), ref(add(mul(taper, number(-2.0)), number(3.0))))
+        val radiusSquared = mul(rho, ref(rho))
+        val profile = call(add(call(radiusSquared, "__neg__"), number(1.0)), "__pow__", ref(get(segment, 11)))
+        val channelX = div(rho, ref(get(segment, 10)))
+        val channelGaussian = builtin(Builtin.Exp, ref(call(call(channelX, "__pow__", integer(2)), "__neg__")))
+        val channel = add(call(mul(get(segment, 9), ref(channelGaussian)), "__neg__"), number(1.0))
+        return mul(mul(mul(get(segment, 8), ref(smooth)), ref(profile)), ref(channel))
+    }
+
+    private data class Orientation(val factors: ReliefNativeValue, val iterations: ReliefNativeValue, val minDot: ReliefNativeValue)
+
+    /**
+     * Match the source's backtracking on Blender's real loop triangles and polygon normals.
+     * Each retry reduces only displaced vertices from the offending triangles or polygons.
+     */
+    private fun relaxOrientation(mesh: ReliefNativeValue, vertices: ReliefNativeValue, offsets: ReliefNativeValue, controls: ReliefControls): Orientation {
+        val original = mutableList(emptyList())
+        each(vertices) { vertex -> call(original, "append", ref(call(read(vertex, "co"), "copy"))) }
+        val polygons = read(mesh, "polygons")
+        val polygonFrames = mutableList(emptyList())
+        each(polygons) { polygon ->
+            val area = read(polygon, "area")
+            nativeWhen(compare(area, "__gt__", number(controls.orientationArea))) {
+                call(polygonFrames, "append", tuple(listOf(ref(read(polygon, "index")),
+                    ref(asList(read(polygon, "vertices"))), ref(call(read(polygon, "normal"), "copy")))))
+            }
+        }
+        call(mesh, "calc_loop_triangles")
+        val triangleFrames = mutableList(emptyList())
+        each(read(mesh, "loop_triangles")) { triangle ->
+            val ids = asList(read(triangle, "vertices"))
+            val cross = cross(ids) { index -> get(original, ref(index)) }
+            val area = div(read(cross, "length"), number(2.0))
+            nativeWhen(compare(area, "__gt__", number(controls.orientationArea))) {
+                call(triangleFrames, "append", tuple(listOf(ref(ids), ref(call(cross, "normalized")))))
+            }
+        }
+
+        val factors = mapping()
+        each(offsets) { index -> setItem(factors, index, fixed(number(1.0))) }
+        val converged = mutableList(listOf(bool(false)))
+        val minDot = mutableList(listOf(number(1.0)))
+        val iterations = mutableList(listOf(integer(0)))
+        each(builtin(Builtin.Range, integer(controls.iterations + 1))) { iteration ->
+            nativeWhen(compare(get(converged, 0), "__eq__", bool(false))) {
+                each(offsets) { index ->
+                    val old = get(original, ref(index))
+                    val delta = get(offsets, ref(index))
+                    val co = plus(old, multiply(delta, get(factors, ref(index))))
+                    write(get(vertices, ref(index)), "co", ref(co))
+                }
+                call(mesh, "update")
+
+                val bad = builtin(Builtin.Set)
+                plan.writeApi(origin, BlenderScriptApiTarget.Item(minDot, integer(0)), number(1.0))
+                each(triangleFrames) { frame ->
+                    val ids = get(frame, 0)
+                    val cross = cross(ids) { index -> read(get(vertices, ref(index)), "co") }
+                    val normal = get(frame, 1)
+                    val nondegenerate = compare(read(cross, "length"), "__gt__", number(0.0))
+                    val cosine = call(normal, "dot", ref(call(cross, "normalized")))
+                    val dot = get(mutableList(listOf(number(-1.0), ref(cosine))), ref(nondegenerate))
+                    checkOrientation(dot, ids, offsets, bad, minDot, controls.minFaceDot)
+                }
+                each(polygonFrames) { frame ->
+                    val polygon = get(polygons, ref(get(frame, 0)))
+                    val dot = call(get(frame, 2), "dot", ref(read(polygon, "normal")))
+                    checkOrientation(dot, get(frame, 1), offsets, bad, minDot, controls.minFaceDot)
+                }
+                val hasBad = compare(len(bad), "__gt__", integer(0))
+                put(converged, 0, compare(hasBad, "__eq__", bool(false)))
+                nativeWhen(hasBad) {
+                    plan.requireApi(origin, compare(iteration, "__lt__", integer(controls.iterations)),
+                        "Mane face orientation did not converge")
+                    each(bad) { index -> setItem(factors, index, mul(get(factors, ref(index)), number(controls.factor))) }
+                    put(iterations, 0, add(iteration, integer(1)))
+                }
+            }
+        }
+        return Orientation(factors, get(iterations, 0), get(minDot, 0))
+    }
+
+    private fun checkOrientation(dot: ReliefNativeValue, indices: ReliefNativeValue, offsets: ReliefNativeValue, bad: ReliefNativeValue, minDot: ReliefNativeValue, minimum: Double) {
+        put(minDot, 0, builtin(Builtin.Min, ref(get(minDot, 0)), ref(dot)))
+        nativeWhen(compare(dot, "__lt__", number(minimum))) {
+            each(indices) { index ->
+                nativeWhen(call(offsets, "__contains__", ref(index))) { call(bad, "add", ref(index)) }
+            }
+        }
+    }
+
+    private fun cross(indices: ReliefNativeValue, point: (ReliefNativeValue) -> ReliefNativeValue): ReliefNativeValue {
+        val a = point(get(indices, 0))
+        val b = point(get(indices, 1))
+        val c = point(get(indices, 2))
+        return call(minus(b, a), "cross", ref(minus(c, a)))
+    }
+
+    private fun requirePathCounts(pathCounts: ReliefNativeValue, minimum: Long, message: String) {
+        each(pathCounts) { path ->
+            plan.requireApi(origin, compare(len(path), "__ge__", integer(minimum)), message)
+        }
+    }
+
+    private fun bounds(vertices: ReliefNativeValue): List<Pair<ReliefNativeValue, ReliefNativeValue>> {
+        val axes = List(3) { mutableList(emptyList()) }
+        each(vertices) { vertex ->
+            val co = read(vertex, "co")
+            for ((i, axis) in axes.withIndex()) call(axis, "append", ref(get(co, i)))
+        }
+        return axes.map { axis -> builtin(Builtin.Min, ref(axis)) to builtin(Builtin.Max, ref(axis)) }
+    }
+
+    private fun closedVolume(mesh: ReliefNativeValue): ReliefNativeValue {
+        val result = mutableList(listOf(number(0.0)))
+        plan.withApiBMesh(origin) { bmesh ->
+            call(bmesh, "from_mesh", ref(mesh))
+            each(read(bmesh, "edges")) { edge ->
+                requireApi(origin, read(edge, "is_manifold"), "Mane relief needs a closed guardian body")
+            }
+            put(result, 0, call(bmesh, "calc_volume", keywords = mapOf("signed" to bool(true))))
+        }
+        return get(result, 0)
+    }
+
+    private fun fixed(value: BlenderScriptApiValue) = get(mutableList(listOf(value)), 0)
+    private fun len(value: BlenderScriptRef<*>) = call(value, "__len__")
+    private fun compare(a: BlenderScriptRef<*>, operation: String, b: BlenderScriptApiValue) = call(a, operation, b)
+    private fun add(a: BlenderScriptRef<*>, b: BlenderScriptApiValue) = call(a, "__add__", b)
+    private fun mul(a: BlenderScriptRef<*>, b: BlenderScriptApiValue) = call(a, "__mul__", b)
+    private fun div(a: BlenderScriptRef<*>, b: BlenderScriptApiValue) = call(a, "__truediv__", b)
+}

@@ -3,15 +3,51 @@ package artwork.thenali.stages
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+
+/** One measured raster and physical size for the flowers on a stair riser. */
+class RoyalStageRiserGlyph : ConfigurationSchema() {
+    private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(
+        precision = NumericPrecision.Binary64,
+        conversion = PrecisionConversion.AllowRounding,
+    ))
+    private val dimensions = ListType(metres, minimum = 2L, maximum = 2L)
+    val pixelSize = required("mask_width_height_px", ListType(IntegerType(), minimum = 2L, maximum = 2L))
+    val runs = required("mask_row_runs", ListType(ListType(IntegerType(), minimum = 3L, maximum = 3L)))
+    val dimensionsMetres = required("physical_width_height_m", dimensions)
+    val depth = required("thickness_m", metres)
+    val image = optional("source_image", StringType())
+    val imageDigest = optional("source_image_sha256", StringType())
+    val imageRegion = optional("source_roi_xyxy_px", ListType(IntegerType(), minimum = 4L, maximum = 4L))
+    val extractionRule = optional("gold_mask_threshold", StringType())
+    val sourceRule = optional("rule", StringType())
+    val wingSize = optional("wing_width_height_m", dimensions)
+}
+
+/** An authored stone face and the world-space placement of its matching cavity and fill. */
+class RoyalStageFaceFlower : ConfigurationSchema() {
+    private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(
+        precision = NumericPrecision.Binary64,
+        conversion = PrecisionConversion.AllowRounding,
+    ))
+    val role = required("role", StringType())
+    val surface = required("surface", StringType())
+    val centre = required("centre_xyz_m", ListType(metres, minimum = 3L, maximum = 3L))
+    val yaw = required("yaw_deg", AngleType(AngleUnit.DEGREE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)))
+    val dimensions = required("width_height_m", ListType(metres, minimum = 2L, maximum = 2L))
+}
 
 /** Binds the stone platform to the original measurement paths and variant cardinalities. */
-abstract class RoyalStageStoneFields(treadCount: Long, guardianCount: Long) : ConfigurationSchema() {
+abstract class RoyalStageStoneFields(val treadCount: Long, guardianCount: Long) : RoyalStageSourceMetadata(guardianCount > 0L) {
     // The source reads decimal metres as binary64 before doing the layout arithmetic.
     protected val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(
         precision = NumericPrecision.Binary64,
@@ -20,6 +56,51 @@ abstract class RoyalStageStoneFields(treadCount: Long, guardianCount: Long) : Co
     protected val pairOfMetres = ListType(metres, minimum = 2L, maximum = 2L)
     private val treadEntries = ListType(metres, minimum = treadCount, maximum = treadCount)
     private val profile = scope("values.platform_profiles")
+    private val platformGlyph = scope("values.platform_inlay_glyph")
+    private val inlayProjection = scope("values.surface_inlay_projection")
+    private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+    internal val faceFlowerType = RecordType(RoyalStageFaceFlower::class)
+    internal val landingCentreCount = if (treadCount == 6L) 13L else 3L
+    internal val riserGlyphType = RecordType(RoyalStageRiserGlyph::class)
+    val riseM = optional("values.rise_m", metres)
+    val detailGeometryReliefFaceOffsetM = optional("values.detail_geometry.relief_face_offset_m", metres)
+    val landingInlayCentresXyM = optional("values.landing_inlay_centres_xy_m", ListType(
+        pairOfMetres, minimum = landingCentreCount, maximum = landingCentreCount,
+    ))
+    val landingInlayWidthHeightM = optional("values.landing_inlay_width_height_m", pairOfMetres)
+    val platformInlayGlyphMaskWidthHeightPx = platformGlyph.optional(
+        "mask_width_height_px", ListType(IntegerType(), minimum = 2L, maximum = 2L),
+    )
+    val platformInlayGlyphMaskRowRuns = platformGlyph.optional("mask_row_runs", ListType(
+        ListType(IntegerType(), minimum = 3L, maximum = 3L),
+    ))
+    val platformInlayGlyphThicknessM = platformGlyph.optional("thickness_m", metres)
+    val platformInlayGlyphPedestalWidthHeightM = platformGlyph.optional("pedestal_width_height_m", pairOfMetres)
+    val platformInlayGlyphWingWidthHeightM = platformGlyph.optional("wing_width_height_m", pairOfMetres)
+    val platformInlayGlyphRiserWidthHeightM = platformGlyph.optional("riser_width_height_m", pairOfMetres)
+    val detailGeometryWingFlowerSideInsetM = optional("values.detail_geometry.wing_flower_side_inset_m", metres)
+    val detailGeometryWingFlowerZFraction = optional("values.detail_geometry.wing_flower_z_fraction", scalar)
+    val wingInlayVerticalOffsetsM = optional("values.wing_inlay_vertical_offsets_m", ListType(metres))
+    val frontWingFaceInlays = optional("values.front_wing_face_inlays", ListType(faceFlowerType))
+    val otherStoneFaceInlays = optional("values.other_stone_face_inlays", ListType(faceFlowerType))
+    val surfaceInlayProjectionMode = inlayProjection.optional("mode", StringType())
+    val surfaceInlayProjectionBooleanSolver = inlayProjection.optional("boolean_solver", StringType())
+    val surfaceInlayProjectionVolumeMarginM = inlayProjection.optional("volume_margin_m", metres)
+    val surfaceInlayProjectionVolumeAbsoluteToleranceM3 = inlayProjection.optional("volume_absolute_tolerance_m3", scalar)
+    val surfaceInlayProjectionVolumeRelativeTolerance = inlayProjection.optional("volume_relative_tolerance", scalar)
+    val surfaceInlayProjectionPlanarFaceToleranceM = inlayProjection.optional("planar_face_tolerance_m", metres)
+    val surfaceInlayProjectionFaceProbeOffsetM = inlayProjection.optional("face_probe_offset_m", metres)
+    val surfaceInlayProjectionFaceProbeDistanceM = inlayProjection.optional("face_probe_distance_m", metres)
+    val surfaceInlayProjectionFaceCavityOutsetM = inlayProjection.optional("face_cavity_outset_m", metres)
+    val surfaceInlayProjectionFlatFaceBooleanSolver = inlayProjection.optional("flat_face_boolean_solver", StringType())
+    val surfaceInlayProjectionSourceCornerInsetPx = inlayProjection.optional("source_corner_inset_px", scalar)
+    val platformProfilesRiserMotifStationsXM = profile.optional("riser_motif_stations_x_m", ListType(
+        ListType(metres), minimum = treadCount, maximum = treadCount,
+    ))
+    val platformProfilesRiserMotifCentresZM = profile.optional("riser_motif_centres_z_m", treadEntries)
+    val platformProfilesRiserGlyphVariants = profile.optional("riser_glyph_variants", ListType(
+        riserGlyphType, maximum = treadCount,
+    ))
     val landingInlayPathsXyzM = optional("values.landing_inlay_paths_xyz_m", ListType(
         ListType(ListType(metres, minimum = 3L, maximum = 3L), minimum = 2L, maximum = 2L),
         minimum = 5L, maximum = 5L,

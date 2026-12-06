@@ -1,165 +1,72 @@
 package artwork.thenali.stages
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedObjectSnapshot
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedRoleSnapshotSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.contracts.blender.ObjectKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import kotlin.math.abs
 
-
-
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-
-// Source artistic branches and equations;Common owns generic measured geometry,cloth fitting and native lifecycle.
-// [TEN039-16] Complete guardians and the exact split between continuous crown
-// [TEN060-16] Complete guardians and the exact split between continuous crown
-// [TEN059-16] Complete guardians and the exact split between continuous crown
-// deformation and rigid mounted sculpture groups.
-public suspend fun RoyalStageArtist.buildGuardiansAndCrown() {
-    val sculpture = v.record("guardian_sculpture");
-    val centres = v.metreVectors("guardian_lion_local_centres_xyz_m");
-    val yaws = sculpture.angles("yaws_deg");
-    val mirrors = sculpture.scalars("mirror_x_by_instance")
-    for (n in 0L until min(centres.size, yaws.size))
-        g.guardian(
-            "guardian_lion_" + n.toString().padStart(2, '0'),
-            sculpture,
-            r,
-            centres[n],
-            yaws[n].inUnit(AngleUnit.DEGREE),
-            mirrors[n]
-        )
-    if (kind != RoyalStageKind.KING)
-        art.progress(kind.name + "_REAR_AND_FOUR_TIED_CLOTHS_BUILT")
-    val crown = v.record("crown_arch_geometry");
-    val selected = mutableListOf<ArtworkObject>();
-    val namespace = v.text("entity_namespace") + "."
-    val selectedPrefixes = listOf(
-        "cornice.",
-        "gem_",
-        "finial_front",
-        "finial_rear",
-        "finial_left",
-        "finial_right",
-        "ruby_finial_",
-        "swag_",
-        "pearl_",
-        "tassel_",
-        "roof.coffered_soffit"
-    )
-    for (obj in root.allObjects) {
-        val role = art.assemblies.properties.string(obj, "aurora_entity_id").removePrefix(namespace);
-        if (selectedPrefixes.any {
-            role.startsWith(it)
-        })
-            selected.add(obj)
-    }
-    val prefixes = crown.strings("rigid_role_prefixes");
-    val tokens = crown.strings("rigid_role_contains");
-    val rigid = linkedMapOf<String, MutableList<ArtworkObject>>();
-    val continuous = mutableListOf<ArtworkObject>()
-    for (obj in selected) {
-        val role = art.assemblies.properties.string(obj, "aurora_entity_id").removePrefix(namespace);
-        val matches = prefixes.any {
-            role.startsWith(it)
-        }
-        if (matches || tokens.any {
-            it in role
-        }) {
-            val key = if (matches) role.substringBefore('.') else role;
-            rigid.getOrPut(key) {
-                mutableListOf()
-            }.add(obj)
-        } else continuous.add(obj)
-    }
-    g.bendCrown(
-        continuous,
-        cw / 2.0,
-        crown.metres("centre_rise_m"),
-        crown.metres("edge_drop_m"),
-        crown.count("rail_subdivisions")
-    )
-    for (objects in rigid.values)
-        g.shiftCrownGroup(objects, cw / 2.0, crown.metres("centre_rise_m"), crown.metres("edge_drop_m"))
-    val ids = root.allObjects.map {
-        art.assemblies.properties.stringOr(it, "aurora_entity_id", "")
-    }
-    require(
-        ids.count {
-            ".tie_tassel_" in it && it.endsWith(".turned_head")
-        }.toLong() == counts.count("corner_hanging_tassels")
-    )
-    require(
-        ids.count {
-            it.endsWith(".tie_rosette_pendant.turned_head")
-        }.toLong() == counts.count("main_rosette_pendants")
-    )
-}
-
-// [TEN039-17] Bind typed semantic stone regions only after all actual stone/inlay
-// [TEN060-17] Bind typed semantic stone regions only after all actual stone/inlay
-// [TEN059-17] Bind typed semantic stone regions only after all actual stone/inlay
-// topology is complete. Write the authored property labels with the SDK-owned mesh edit.
-public fun RoyalStageArtist.bindStoneRegions() {
+/** Apply the authored stone channel boxes after all inlay and Boolean edits. */
+private fun RoyalStageArtist.bindStoneRegions() {
     val stone = art.bindRoyalStageStoneRegions(body, foundation, schema)
     body = stone.body
     foundation = stone.foundation
 }
 
-// [TEN039-18] Exact final geometry identity/type/unit-scale acceptance checks and claims.
-// [TEN060-18] Exact final geometry identity/type/unit-scale acceptance checks and claims.
-// [TEN059-18] Exact final geometry identity/type/unit-scale acceptance checks and claims.
-public fun RoyalStageArtist.verifyStage() {
-    art.assemblies.properties.integer(root, "created_geometry_count", root.allObjects.size)
-    require(
-        root.allObjects.none {
-            it.kind in listOf(ArtworkObjectKind.CAMERA, ArtworkObjectKind.LIGHT)
-        }
-    )
-    val ids = root.allObjects.map {
-        art.assemblies.properties.stringOr(it, "aurora_entity_id", "")
-    };
-    require(ids.none {
-        "construction." in it
-    });
-    require(ids.toSet().size.toLong() == root.allObjects.size)
-    require(
-        root.allObjects.all {
-            obj -> (0..2).all {
-                abs(obj.scale[it] - 1.0)<1e-6
-            }
-        }
-    )
+/** Count the two pendant families after the crown edit, as the Python builders do. */
+private suspend fun RoyalStageArtist.snapshotStageMembers(): OwnedObjectSnapshot {
+    val values = art.measurements
+    val namespace = values[schema.entityNamespace].value + "."
+    val spec = OwnedRoleSnapshotSpec(MetadataKey.text("aurora_entity_id"), ArtistValues.literal(namespace))
+    val members = art.assemblies.objects(root, spec)
+    val roles = members.entries.map { it.role }
+    require(roles.count { ".tie_tassel_" in it && it.endsWith(".turned_head") }.toLong() ==
+        values[schema.stageCornerTassels].value)
+    require(roles.count { it.endsWith(".tie_rosette_pendant.turned_head") }.toLong() ==
+        values[schema.stageMainPendants].value)
+    return members
 }
 
-suspend fun RoyalStageArtist.compose() {
-    prepare();
-    buildStone();
-    buildSupports()
-    if (kind != RoyalStageKind.KING)
-        art.progress(kind.name + "_FOUR_MEASURED_SUPPORTS_BUILT")
-    buildRoof();
-    if (kind != RoyalStageKind.KING)
-        art.progress(kind.name + "_DOME_AND_FINIAL_BUILT")
-    buildCornice();
-    if (kind != RoyalStageKind.KING)
-        art.progress(kind.name + "_CORNICE_JEWELS_AND_VALANCES_BUILT")
-    buildTextiles();
-    buildGuardiansAndCrown();
-    bindStoneRegions();
-    verifyStage()
+/**
+ * Record the final count and check the same member identities and unit scales as the source.
+ * The stone pass changes only attributes on the already owned body and foundation, so the
+ * snapshot from the pendant count still describes their roles, object types and transforms.
+ */
+private suspend fun RoyalStageArtist.completeStage(members: OwnedObjectSnapshot) {
+    val objectCount = art.assemblies.objectCounts(root).allObjects.count
+    art.assemblies.applyProperties(root, roleProperties(
+        property("created_geometry_count", NativeMetadataType.Integer, constant(objectCount)),
+    ))
+    require(members.count.count == objectCount)
+    val roles = members.entries.map { it.role }
+    require(roles.toSet().size == roles.size && roles.none { "construction." in it })
+    for (entry in members.entries) {
+        val descriptor = entry.`object`.descriptor
+        require(descriptor.kind != ObjectKind.CAMERA && descriptor.kind != ObjectKind.LIGHT)
+        val scale = descriptor.transform.scale
+        require(listOf(scale.x, scale.y, scale.z).all { abs(it - 1.0) < 1e-6 })
+    }
+}
 
+/**
+ * Preserve each source builder's operation order through the final collection write.
+ * Only the King supplies a guardian stage, before the final crown and stone channel passes.
+ */
+suspend fun RoyalStageArtist.compose(guardians: suspend RoyalStageArtist.() -> Unit = {}) {
+    prepare()
+    buildStone()
+    buildSupports()
+    buildRoof()
+    buildCornice()
+    buildTextiles()
+    guardians()
+    art.buildRoyalStageCrown(root, schema)
+    val members = snapshotStageMembers()
+    bindStoneRegions()
+    completeStage(members)
 }

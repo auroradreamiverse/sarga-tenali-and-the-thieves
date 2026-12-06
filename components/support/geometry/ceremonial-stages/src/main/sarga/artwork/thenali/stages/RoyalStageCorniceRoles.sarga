@@ -1,0 +1,89 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.missingDefaultBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.sequenceCountBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+
+/** Source names for the discrete mounts and the fabric, metal, and beads between them. */
+class RoyalStageCorniceRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    schema: RoyalStageCorniceFields,
+    longStations: Int,
+    sideSpans: Int,
+    flameFinials: Boolean,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    class Jewel(val base: String, val stone: RoleFamily, val bezel: RoleFamily, val beads: RoleFamily,
+        val pearls: RoleFamily?, val leaves: RoleFamily?)
+    class Finial(val body: RoleFamily, val leaves: Map<Long, RoleFamily>)
+    class Tassel(val head: RoleFamily, val skirt: RoleFamily, val threads: RoleFamily)
+    class Station(val jewel: Jewel, val finial: Finial, val tassel: Tassel)
+    class Span(val ruby: Jewel, val finial: Finial, val reliefs: RoleFamily, val cloth: RoleFamily,
+        val arcs: List<RoleFamily>, val hem: RoleFamily, val fringe: RoleFamily)
+    class Face(val stations: Map<Int, Station>, val spans: List<Span>)
+
+    val faces = listOf("front", "rear", "right", "left").associateWith { face ->
+        val longFace = face == "front" || face == "rear"
+        val finalStation = if (longFace) longStations - 1 else sideSpans
+
+        fun member(
+            name: String,
+            material: ValueBinding<String>,
+            curve: Boolean = false,
+            rows: ValueBinding<Long>? = null,
+        ): RoleFamily = register(roleFamily(name, rows ?: constant(1L), indexBindings {
+            val role = if (rows == null) constant(name) else indexedName(constant(name), indexValue(), minimumDigits = 2L)
+            royalStageGeometryRole(namespace, componentId, componentVersion, role, material,
+                if (curve) "curve" else "mesh")
+        }))
+
+        fun gilt(name: String, curve: Boolean = false, rows: ValueBinding<Long>? = null) =
+            member(name, constant("gilt"), curve, rows)
+
+        fun jewel(name: String, green: Boolean): Jewel = Jewel(
+            name, member("$name.stone", constant(if (green) "emerald" else "ruby")), gilt("$name.bezel", curve = true),
+            member("$name.bezel_beads", if (green) missingDefaultBinding(schema.jewelleryGeometryGreenBezelBeadMaterial, constant("gilt"))
+                else constant("gilt")),
+            if (green) member("$name.leaf_pearl_", constant("pearl"), rows = from(schema.jewelleryGeometryGreenLeafPearlCount)) else null,
+            if (green) gilt("$name.carved_leaf_", rows = from(schema.jewelleryGeometryGreenOrnamentLeafCount)) else null,
+        )
+
+        fun finial(name: String, withLeaves: Boolean) = Finial(
+            gilt(name),
+            if (withLeaves) listOf(-1L, 1L).associateWith { gilt("$name.lotus_leaf_$it") } else emptyMap(),
+        )
+
+        val stations = (0..finalStation).filter { longFace || it in 1 until finalStation }.associateWith { n ->
+            val suffix = n.toString().padStart(2, '0')
+            val tassel = "tassel_${face}_$suffix"
+            Station(
+                jewel("gem_${face}_green_$suffix", green = true),
+                finial("finial_${face}_$suffix", flameFinials && n in 1 until finalStation),
+                Tassel(gilt("$tassel.turned_head"), gilt("$tassel.silken_skirt"),
+                    gilt("$tassel.thread_", curve = true, rows = from(schema.corniceTasselThreadCount))),
+            )
+        }
+        val spans = (0 until finalStation).map { n ->
+            val suffix = n.toString().padStart(2, '0')
+            val swag = "swag_${face}_$suffix"
+            Span(
+                jewel("gem_${face}_ruby_$suffix", green = false),
+                finial("ruby_finial_${face}_$suffix", flameFinials),
+                gilt("cornice.$face.flower_${suffix}_", rows = sequenceCountBinding(from(schema.corniceReliefPositions))),
+                member(swag, constant("crimson_silk")),
+                listOf(member("pearl_${face}_${suffix}_arc0", constant("pearl")), gilt("pearl_${face}_${suffix}_arc1")),
+                gilt("$swag.hem", curve = true),
+                gilt("$swag.fringe_", curve = true, rows = from(schema.corniceFringeCount)),
+            )
+        }
+        Face(stations, spans)
+    }
+}

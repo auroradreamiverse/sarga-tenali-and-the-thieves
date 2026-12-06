@@ -1,0 +1,44 @@
+package artwork.thenali.stages
+
+import kotlin.math.abs
+
+/** Two opposed grids and the perimeter caps for one closed, swept mane lock. */
+internal fun guardianSweptLock(points: List<GuardianVector>, widths: List<Float>,
+    normal: GuardianVector, depth: Double, across: Int): GuardianShell {
+    require(points.size >= 2 && points.size == widths.size && across > 0)
+    val outward = normal.unit()
+    val n = points.size
+    val stride = across + 1
+    val vertices = buildList {
+        for (face in listOf(1, -1)) for (j in points.indices) {
+            val a = points[maxOf(j - 1, 0)]
+            val b = points[minOf(j + 1, n - 1)]
+            val tangent = (b - a).unit()
+            val side = tangent.cross(outward).unit()
+            val front = side.cross(tangent).unit()
+            for (i in 0..across) {
+                val u = -1.0 + 2.0 * i / across
+                add(points[j] + ((side * widths[j]) * u.toFloat()) * .5f +
+                    front * (face * depth * (1.0 - .85 * abs(u))).toFloat())
+            }
+        }
+    }
+    val opposite = n * stride
+    val faces = buildList {
+        for (face in 0..1) for (j in 0 until n - 1) for (i in 0 until across) {
+            val a = face * opposite + j * stride + i
+            val row = listOf(a, a + 1, a + across + 2, a + across + 1)
+            add(if (face == 0) row else row.reversed())
+        }
+        for (j in 0 until n - 1) for (i in listOf(0, across)) {
+            val a = j * stride + i
+            val b = a + stride
+            add(listOf(a, b, b + opposite, a + opposite))
+        }
+        for (j in listOf(0, n - 1)) for (i in 0 until across) {
+            val a = j * stride + i
+            add(listOf(a, a + opposite, a + opposite + 1, a + 1))
+        }
+    }
+    return GuardianShell(vertices, faces)
+}

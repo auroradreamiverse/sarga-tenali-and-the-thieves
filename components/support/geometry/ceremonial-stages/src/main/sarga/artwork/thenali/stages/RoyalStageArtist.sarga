@@ -1,282 +1,87 @@
 package artwork.thenali.stages
 
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.StockRegionMaterialBinding
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.VerifiedMaterialSelections
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialInput
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
-import kotlin.math.*
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 
-
-
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-
-import artwork.thenali.geometry.RoyalStageSchemaFragments
-// Source artistic branches and equations;Common owns generic measured geometry,cloth fitting and native lifecycle.
 enum class RoyalStageKind {
     KING, QUEEN, PRIEST
 }
-// Ordinary geometry source helper. Every dimension/motif/profile/pose belongs to
-// the invoking component's exact typed measurements, not this helper.
-class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragments,val v:BoundSourceView,
+
+/** Coordinates each variant's admitted materials and source-defined construction steps. */
+class RoyalStageArtist(
+    val art: BlenderArtwork,
+    val schema: RoyalStageTextileFields,
     val kind: RoyalStageKind,
     val root: OwnedCollectionRef,
     val materials: Map<String, MaterialInput>,
-    val componentId: String,
+    private val verifiedMaterials: VerifiedMaterialSelections,
     private val stoneRoles: RoyalStageStoneRoles,
     internal val bracketRoles: RoyalStageBracketRoles,
     internal val roofRoles: RoyalStageRoofRoles,
+    internal val corniceRoles: RoyalStageCorniceRoles,
     internal val columnRoles: RoyalStageColumnRoles,
     internal val rearCurtain: RoleFamily,
     internal val cornerCurtains: RoyalStageCornerCurtainRoles,
     internal val rearCurtainHem: RoleFamily? = null,
+    internal val rearCurtainFringe: RoleFamily? = null,
 ) {
-    val r = v.record("resolution");
-    val p = v.record("platform_profiles");
-    val o = v.record("ornament_geometry");
-    val j = v.record("jewellery_geometry");
-    val t = v.record("textile_geometry");
-    val roof = v.record("roof_geometry");
-    val detail = v.record("detail_geometry")
-    val platform = v.metreScalars("platform_width_depth_m");
-    val w = platform[0L];
-    val d = platform[1L];
-    val h = v.metres("top_z_m");
-    val c = v.metres("canopy_centre_y_m")
-    val canopy = v.metreScalars("canopy_width_depth_m");
-    val cw = canopy[0L];
-    val cd = canopy[1L];
-    val e = v.metres("eave_z_m");
-    val counts = v.record("full_face_counts");
-    val glyph = v.record("platform_inlay_glyph")
-    val g=art.forms.metric(MetricFormDefaults(root,componentId,"1.0.0",v.text("entity_namespace"),materials,
-        uv=NativeDominantPlaneMetres,normals=RecalculateExterior,edgeFinish=MeasuredLiveBevelThenWeightedNormals));
-    lateinit var body: ArtworkObject;
+    val columns get() = art.measurements[schema.columnCentresXyM].value
+    lateinit var body: ArtworkObject
     lateinit var foundation: ArtworkObject
-    val bodyFront = -d / 2.0 + p.metres("body_front_recess_m")
-    val fronts = v.metreScalars("stair_tread_fronts_y_m");
-    val tops = v.metreScalars("stair_tread_tops_z_m");
-    val stairWidths = p.metreScalars("stair_widths_m")
-    val columns = v.metrePairs("column_centres_xy_m")
-    fun zero() = MetreVector3.binary32(0.0, 0.0, 0.0)
-    fun native(x: Double, y: Double, z: Double) = MetreVector3.binary32(x, y, z)
-    fun points(vararg values: MetreVector3) = LargeSequence.inline(values.map {
-        CurvePoint(it)
-    })
-    fun pair(record: BoundSourceView, path: String): Pair<Double, Double> {
-        val a = record.metreScalars(path);
-        require(a.size == 2L);
-        return a[0L] to a[1L]
+
+    /** Validate the authored repeat counts at the same point as the source builders. */
+    fun prepare() {
+        val values = art.measurements
+        val green = values[schema.corniceGreenCount].value
+        val side = values[schema.corniceSideSwagCount].value
+        require(values[schema.stageFrontGreens].value == green && values[schema.stageRearGreens].value == green)
+        require(values[schema.stageFrontReds].value == green - 1L && values[schema.stageRearReds].value == green - 1L)
+        require(values[schema.stageSideGreens].value == side - 1L &&
+            values[schema.stageSideReds].value == side && values[schema.stageSideSwags].value == side)
+        require(values[schema.stageColumnBelts].value == columns.count)
     }
-    fun pixels(record: BoundSourceView, path: String = "mask_width_height_px"): Pair<Long, Long> {
-        val a = record.counts(path);
-        require(a.size == 2L);
-        return a[0L] to a[1L]
-    }
-    fun runs(record: BoundSourceView, path: String = "mask_row_runs"): List<MaskRun> {
-        val a = record.countRows(path);
-        return (0L until a.size).map {
-            MaskRun(a[it][0L], a[it][1L], a[it][2L])
-        }
-    }
-    // [TEN039-03] Exact named Material output and immutable independent parameter digest.
-    // [TEN060-03] Exact named Material output and immutable independent parameter digest.
-    // [TEN059-03] Exact named Material output and immutable independent parameter digest.
-    suspend fun prepare() {
-        require(
-            counts.count("front_green") == counts.count("rear_green") && counts.count("rear_green") == j.count("cornice_green_count")
-        )
-        require(
-            counts.count("front_red") == counts.count("rear_red") && counts.count("rear_red") == j.count("cornice_green_count") -
-            1L
-        )
-        require(
-            counts.count("side_internal_green") == j.count("side_swag_count") - 1L && counts.count("side_red") ==
-            counts.count("side_swag") && counts.count("side_swag") == j.count("side_swag_count")
-        );
-        require(counts.count("column_belt_sets") == columns.size)
-    }
+
     // [TEN039-05] Actual continuous platform body, forward-tier unions, stair voids
     // [TEN060-05] Actual continuous platform body, forward-tier unions, stair voids
     // [TEN059-05] Actual continuous platform body, forward-tier unions, stair voids
     // and measured guardian pedestals preserve source Boolean order.
     suspend fun buildStone() {
-        val platform = art.buildRoyalStageStonePlatform(
-            root, stoneRoles, materials.getValue("stone"), schema,
-        ) { index, pedestal ->
-            g.maskRelief(
-                "platform.guardian_pedestal_" + index.toString().padStart(2, '0') + ".flower",
-                native(
-                    pedestal.x,
-                    pedestal.y - pedestal.depth / 2.0 - detail.metres("relief_face_offset_m"),
-                    h - v.metres("rise_m")
-                ),
-                pixels(glyph),
-                runs(glyph),
-                pair(glyph, "pedestal_width_height_m"),
-                glyph.metres("thickness_m"),
-                "gilt"
-            )
-        }
-        body = platform.body
-        foundation = platform.foundation
-
-        // [TEN039-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
-        // [TEN060-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
-        // [TEN059-06] Exact inlay perimeter/notch, nosings and literal measured riser motifs.
         val gilt = materials.getValue("gilt")
+        val platform = art.buildRoyalStageStonePlatform(root, stoneRoles, materials.getValue("stone"), schema) { index, pedestal ->
+            art.buildRoyalStagePedestalFlower(root, stoneRoles, gilt, schema, index, pedestal)
+        }
+        val stone = StockRegionMaterialBinding(MetadataKey.text("aurora_material_region"), verifiedMaterials)
         art.buildRoyalStageUpperBorders(root, stoneRoles, gilt, schema)
-        val stations = p.lengthRows("riser_motif_stations_x_m");
-        val glyphs = p.records("riser_glyph_variants");
-        val motifZ = p.metreScalars("riser_motif_centres_z_m")
-        for (index in 0L until min(fronts.size, min(tops.size, stairWidths.size))) {
-            val front = fronts[index];
-            val top = tops[index];
-            val width = stairWidths[index];
-            val suffix = index.toString().padStart(2, '0')
+        val treadCount = art.measurements[schema.stairTreadFrontsYM].value.count
+        for (index in 0L until treadCount) {
             art.buildRoyalStageNosing(root, stoneRoles, gilt, schema, index)
-            if (stations[index].size == 0L)
-                continue;
-            val riserGlyph = glyphs[index];
-            val wh = pair(riserGlyph, "physical_width_height_m")
-            for (station in 0L until stations[index].size) {
-                val x = stations[index][station].inUnit(LengthUnit.METRE);
-                val relative = station - stations[index].size / 2L;
-                val role = if (relative == 0L) "center" else (if (relative<0L) "left_" else "right_") + abs(relative)
-                    .toString().padStart(2, '0')
-                require(abs(x) + wh.first / 2.0<width / 2.0) {
-                    "Literal inlay exceeds actual riser"
-                };
-                g.maskRelief(
-                    "stair_$suffix.flower_$role",
-                    native(x, front - detail.metres("relief_face_offset_m"), motifZ[index]),
-                    pixels(riserGlyph),
-                    runs(riserGlyph),
-                    wh,
-                    riserGlyph.metres("thickness_m"),
-                    "gilt"
-                )
-            }
+            art.buildRoyalStageRiserFlowers(root, stoneRoles, gilt, schema, index)
         }
-        if (kind == RoyalStageKind.KING) {
-            for (sign in listOf(-1, 1)) {
-                val x = sign * (w / 2.0 - detail.metres("wing_flower_side_inset_m"));
-                g.maskReliefOnFrontSurface(
-                    "platform.wing_flower_$sign",
-                    native(
-                        x,
-                        bodyFront - detail.metres("relief_face_offset_m"),
-                        h * detail.scalar("wing_flower_z_fraction")
-                    ),
-                    pixels(glyph),
-                    runs(glyph),
-                    pair(glyph, "wing_width_height_m"),
-                    glyph.metres("thickness_m"),
-                    "gilt",
-                    body,
-                    v.record("surface_inlay_projection")
-                )
-            }
-        } else {
-            val fields = v.records("front_wing_face_inlays");
-            for (index in 0L until fields.size) {
-                val cfg = fields[index]
-                g.maskReliefOnOrientedSurface(
-                    "platform." + cfg.text("role"),
-                    cfg.metreVector("centre_xyz_m"),
-                    pixels(glyph),
-                    runs(glyph),
-                    pair(cfg, "width_height_m"),
-                    glyph.metres("thickness_m"),
-                    "gilt",
-                    body,
-                    v.record("surface_inlay_projection"),
-                    cfg.angleDegrees("yaw_deg")
-                )
-            }
-        }
+
+        // The King partitions its recessed front. The Priest and Queen cut the authored flat faces.
+        val front = if (kind == RoyalStageKind.KING) {
+            RoyalStageStonePlatform(art.buildRoyalStageWingPartitions(root, stoneRoles, schema, platform.body, gilt, stone,
+                repeats = false), platform.foundation)
+        } else art.buildRoyalStageFlatFlowers(root, schema, schema.frontWingFaceInlays,
+            checkNotNull(stoneRoles.flatWingFlowers), platform, gilt, stone)
+
         art.buildRoyalStageBottomBorder(root, stoneRoles, gilt, schema)
-        val landing = v.metrePairs("landing_inlay_centres_xy_m")
-        for (index in 0L until landing.size) {
-            val centre = landing[index];
-            val obj = g.maskRelief(
-                "platform.landing_flower_" + index.toString().padStart(2, '0'),
-                zero(),
-                pixels(glyph),
-                runs(glyph),
-                pair(v, "landing_inlay_width_height_m"),
-                glyph.metres("thickness_m"),
-                "gilt"
-            )
-            g.bakeFrame(
-                listOf(obj),
-                native(centre.x, centre.y, h + detail.metres("inlay_raise_m")),
-                native(1.0, 0.0, 0.0),
-                native(0.0, 0.0, 1.0),
-                native(0.0, 1.0, 0.0)
-            )
-        }
-        val offsets = v.metreScalars("wing_inlay_vertical_offsets_m")
-        for (sign in listOf(-1, 1))
-            for (index in 0L until offsets.size) {
-            val offset = offsets[index];
-            if (abs(offset)<1e-8)
-                continue;
-            val x = sign * (w / 2.0 - detail.metres("wing_flower_side_inset_m"))
-            g.maskReliefOnFrontSurface(
-                "platform.wing_flower_${sign}_repeat_" + index.toString().padStart(2, '0'),
-                native(
-                    x,
-                    bodyFront - detail.metres("relief_face_offset_m"),
-                    h * detail.scalar("wing_flower_z_fraction") + offset
-                ),
-                pixels(glyph),
-                runs(glyph),
-                pair(glyph, "riser_width_height_m"),
-                glyph.metres("thickness_m"),
-                "gilt",
-                body,
-                v.record("surface_inlay_projection")
-            )
-            }
-        if (kind != RoyalStageKind.KING) {
+        art.buildRoyalStageLandingFlowers(root, stoneRoles, gilt, schema)
+        val repeated = RoyalStageStonePlatform(art.buildRoyalStageWingPartitions(root, stoneRoles, schema, front.body, gilt, stone,
+            repeats = true), front.foundation)
+
+        val finished = if (kind == RoyalStageKind.KING) repeated else {
             art.buildRoyalStageLandingGrid(root, stoneRoles, gilt, schema)
-            art.progress(kind.name + "_BASE_AND_INLAY_BUILT")
-            val fields = v.records("other_stone_face_inlays")
-            for (index in 0L until fields.size) {
-                val cfg = fields[index];
-                val target = if (cfg.text("surface") == "body") body else foundation
-                g.maskReliefOnOrientedSurface(
-                    "platform." + cfg.text("role"),
-                    cfg.metreVector("centre_xyz_m"),
-                    pixels(glyph),
-                    runs(glyph),
-                    pair(cfg, "width_height_m"),
-                    glyph.metres("thickness_m"),
-                    "gilt",
-                    target,
-                    v.record("surface_inlay_projection"),
-                    cfg.angleDegrees("yaw_deg")
-                )
-            }
+            art.buildRoyalStageFlatFlowers(root, schema, schema.otherStoneFaceInlays,
+                checkNotNull(stoneRoles.otherFaceFlowers), repeated, gilt, stone)
         }
+        body = finished.body
+        foundation = finished.foundation
     }
 }
