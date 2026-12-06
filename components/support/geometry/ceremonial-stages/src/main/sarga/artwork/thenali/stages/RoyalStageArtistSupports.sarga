@@ -16,6 +16,11 @@ import aurora.dreamiverse.sarga.creative.components.port.model.*
 import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
 import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
 import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import kotlin.math.*
 
 
@@ -218,7 +223,7 @@ public suspend fun RoyalStageArtist.buildSupports() {
             val ay = axes.second;
             val origin = native(x, y, supportTop - detail.metres("bracket_origin_height_m"));
             val u = native(ax.toDouble(), ay.toDouble(), 0.0)
-            val bracket = g.prism(
+            var bracket = g.prism(
                 "$prefix.cusped_bracket_" + k.toString().padStart(2, '0'),
                 v.metrePairs("arch_bracket_local_profile_xy_m"),
                 v.metres("arch_bracket_depth_m"),
@@ -228,6 +233,14 @@ public suspend fun RoyalStageArtist.buildSupports() {
                 "gilt",
                 0.0,
                 r.count("bevel_segments")
+            )
+
+            // Apply and unlink each cutter before drilling the next opening in the same bracket.
+            val opening = BooleanDifferenceSpec(
+                ArtistValues.literal("Measured through-scroll opening"),
+                solver = BooleanSolver.Exact,
+                disposition = ModifierDisposition.Apply,
+                operandDisposal = DifferenceOperandDisposal.ObjectOnlyUnlink,
             )
             val openwork = v.record("arch_bracket_openwork");
             val voids = openwork.metreVectors64("voids_local_xz_radius_m")
@@ -252,7 +265,7 @@ public suspend fun RoyalStageArtist.buildSupports() {
                     0.0,
                     r.count("bevel_segments")
                 )
-                boolean(bracket, cutter, "Measured through-scroll opening", BooleanOperation.DIFFERENCE)
+                bracket = art.solids.difference(bracket, cutter, opening).singleObject()
             }
             art.assemblies.properties.integer(bracket, "actual_openwork_void_count", voids.size);
             g.bevel(bracket, detail.metres("bracket_bevel_m"), r.count("bevel_segments"))
