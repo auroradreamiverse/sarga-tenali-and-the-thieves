@@ -6,6 +6,11 @@ import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.ObjectDetails
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshContent
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.authoring.MeasuredTextileGridValues
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.MeasuredCurtainSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.NativeTextileSamplingSpec
@@ -22,7 +27,9 @@ import aurora.dreamiverse.sarga.libraries.components.blender.authoring.rolePrope
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
@@ -35,6 +42,13 @@ import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 fun rearCurtainRole(namespace: ValueBinding<String>, componentId: String, componentVersion: String): RoleFamily =
     roleFamily("rear_curtain", constant(1L), indexBindings {
         royalStageGeometryRole(namespace, componentId, componentVersion, constant("rear_curtain"), "crimson_silk")
+    })
+
+/** Declares the gilded rear hem as its own editable curve in the stage collection. */
+fun rearCurtainHemRole(namespace: ValueBinding<String>, componentId: String, componentVersion: String): RoleFamily =
+    roleFamily("rear_curtain.bottom_hem", constant(1L), indexBindings {
+        royalStageGeometryRole(namespace, componentId, componentVersion, constant("rear_curtain.bottom_hem"),
+            "gilt", dataSuffix = "curve")
     })
 
 /**
@@ -112,4 +126,34 @@ internal suspend fun BlenderArtwork.buildRoyalStageRearCurtain(
             NativeMetadataType.Boolean),
         resultProperty("actual_cloth_metric_uv", MeasuredTextileGridValues.metricUv, NativeMetadataType.Boolean),
     ))
+}
+
+/**
+ * Follows the curtain's final authored grid row in its existing order. The
+ * source uses an open polyline with a constant bevel radius and filled ends.
+ * The tube stays separate from the silk mesh and its thickness modifier.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageRearHem(
+    collection: OwnedCollectionRef,
+    role: RoleFamily,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    cloth: ArtworkObject,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val columns = maxOf(measurements[schema.resolutionClothU].value,
+        Math.multiplyExact(measurements[schema.rearCurtainPleatCount].value, 8L))
+    val rowSize = Math.addExact(columns, 1L)
+    val mesh = (cloth.descriptor.details as ObjectDetails.Mesh).content as MeshContent.Authored
+    val vertices = mesh.geometry.vertices
+    val points = vertices.slice(vertices.count - rowSize, vertices.count).mapValues { point ->
+        CurveTubePointSpec(ArtistValues.literal(point, Types.point3, registry, context))
+    }
+
+    val resolution = DescriptorRowAccess.value(measurements,
+        nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+    val tube = CurveTubeSpec(points, measurements[schema.textileGeometryBottomHemRopeRadiusM],
+        ArtistValues.literal(false), resolution, ArtistValues.literal(NativeTubeSpline.Poly))
+    forms.curveTube(tube).use { create(it.withMaterial(gilt), role.at(measurements, 0L), collection) }
 }
