@@ -1,0 +1,94 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Places the twelve gilded leaves on the authored capital-profile station.
+ * Sarga makes each editable sculptural mesh before placing it on the column.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageCapitalLeaves(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageColumnRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageColumnFields,
+    index: Long,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val local = CoordinateSpaceId("local")
+    val zero = ArtistValues.literal(Point3.meters(local, 0.0, 0.0, 0.0), Types.point3, registry, context)
+    val xy = measurements[schema.columnCentresXyM].value[index]
+    val x = xy[0L].inMeters()
+    val y = xy[1L].inMeters()
+    val landing = measurements[schema.topZM].value.inMeters()
+    val post = Math.toIntExact(index)
+    val vertical = Vec3(0.0, 0.0, 1.0)
+
+    val leafCount = measurements[schema.supportCarvingCapitalLeafCount].value
+    val station = measurements[schema.columnRadiusHeightProfileM].value[
+        measurements[schema.supportCarvingCapitalLeafProfileIndex].value
+    ]
+    val leafRadius = station[0L].inMeters().toFloat().toDouble()
+    val leafZ = landing + station[1L].inMeters()
+    val axis = measurements[schema.supportCarvingCapitalLeafAxisLocal].value
+    val leaf = SculpturalLeafSpec(
+        zero, ArtistValues.scalarVector3(ArtistValues.scalar(axis[0L].value), ArtistValues.scalar(axis[1L].value), ArtistValues.scalar(axis[2L].value)),
+        measurements[schema.supportCarvingCapitalLeafLengthM], measurements[schema.supportCarvingCapitalLeafWidthM],
+        measurements[schema.supportCarvingCapitalLeafDepthM], measurements[schema.supportCarvingCapitalLeafCurlM],
+        measurements[schema.resolutionLeafLengthSamples], measurements[schema.resolutionLeafWidthSamples],
+    )
+    for (number in 0L until leafCount) {
+        val angle = number * 2.0 * PI / leafCount
+        val tangent = rounded(Vec3(-sin(angle), cos(angle), 0.0))
+        val normal = rounded(Vec3(cos(angle), sin(angle), 0.0))
+        val origin = rounded(rounded(Vec3(x, y, leafZ)) + rounded(normal * leafRadius))
+        val member = forms.sculpturalLeaf(leaf).use {
+            create(it.withMaterial(gilt), roles.leaves[post].at(measurements, number), collection)
+        }
+        placeRoyalStageColumnDetail(member, origin, tangent, normal, vertical)
+    }
+}
+
+/** Retains Blender's binary32 storage between the source's placement calculations. */
+private fun rounded(value: Vec3) =
+    Vec3(value.x.toFloat().toDouble(), value.y.toFloat().toDouble(), value.z.toFloat().toDouble())
+
+/**
+ * Places an owned column detail with the source tangent, reverse depth axis,
+ * and up direction. Keeps the mesh in its original local coordinates.
+ */
+private suspend fun BlenderArtwork.placeRoyalStageColumnDetail(
+    member: ArtworkObject,
+    origin: Vec3,
+    tangent: Vec3,
+    normal: Vec3,
+    up: Vec3,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val space = member.descriptor.transform.to
+    val matrix = Affine3.rowMajor(space, space, listOf(
+        tangent.x, -normal.x, up.x, origin.x,
+        tangent.y, -normal.y, up.y, origin.y,
+        tangent.z, -normal.z, up.z, origin.z,
+        0.0, 0.0, 0.0, 1.0,
+    ))
+    placements.apply(member, PlacementSpec.DeclaredMatrix(ArtistValues.literal(matrix, Types.affine3, registry, context)))
+}
