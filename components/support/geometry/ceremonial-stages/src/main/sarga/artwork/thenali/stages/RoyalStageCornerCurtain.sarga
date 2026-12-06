@@ -1,0 +1,122 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.MeasuredCurtainSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.NativeTextileSamplingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.ParameterLengthStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.ParameterPointStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.TextileAvoidance
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.TextileAvoidanceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.joinText
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+
+/** Registers one silk drape and one independent gilded hem at each authored post. */
+class RoyalStageCornerCurtainRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    postCount: ValueBinding<Long>,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    internal val curtains = register(roleFamily("corner-curtains", postCount, indexBindings {
+        val name = indexedName(constant("corner_curtain_"), indexValue(), minimumDigits = 2L)
+        royalStageGeometryRole(namespace, componentId, componentVersion, name, "crimson_silk")
+    }))
+
+    internal val hems = register(roleFamily("corner-curtain-hems", postCount, indexBindings {
+        val base = indexedName(constant("corner_curtain_"), indexValue(), minimumDigits = 2L)
+        val name = joinText(constant("."), base, constant("bottom_hem"))
+        royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", "curve")
+    }))
+}
+
+/** Keeps the source's minimum number of columns per pleat on every corner drape. */
+internal fun BlenderArtwork.royalStageCornerColumns(schema: RoyalStageTextileFields): Long =
+    maxOf(measurements[schema.resolutionClothU].value / 2L,
+        Math.multiplyExact(measurements[schema.textileGeometryCornerPleatCount].value, 8L))
+
+/**
+ * Places the corner carrier at its authored eave, waist, and floor stations.
+ * The selected post uses the drape's signed clearance. The other posts use
+ * ordinary carrier clearance. The existing Sarga recipe forms the pleats,
+ * metric UVs, and editable thickness around that carrier.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageCornerCurtain(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageCornerCurtainRoles,
+    silk: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    index: Long,
+    columns: Long,
+): ArtworkObject {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val local = CoordinateSpaceId("local")
+    fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    fun point(x: Double, y: Double, z: Double) =
+        ArtistValues.literal(Point3.meters(local, x, y, z), Types.point3, registry, context)
+
+    val field = schema.drape
+    val row = measurements[schema.cornerDrapeProfiles].value[index]
+    val centres = measurements[schema.columnCentresXyM].value
+    val x = centres[index][0L].inMeters()
+    val y = centres[index][1L].inMeters()
+    val eave = measurements[schema.eaveZM].value.inMeters()
+    val landing = measurements[schema.topZM].value.inMeters()
+    val floor = landing + measurements[schema.detailGeometryCornerCurtainFloorRaiseM].value.inMeters()
+    val path = LargeSequence.of(
+        ParameterPointStationSpec(ArtistValues.scalar(0.0), point(
+            x + Math.copySign(row.get(field.topOutwardM).inMeters(), x), y + row.get(field.topBehindPostM).inMeters(), eave,
+        )),
+        ParameterPointStationSpec(measurements[schema.detailGeometryCornerCurtainWaistT], point(
+            x + Math.copySign(row.get(field.waistOutwardM).inMeters(), x),
+            y + row.get(field.waistBehindPostM).inMeters(), row.get(field.waistZM).inMeters(),
+        )),
+        ParameterPointStationSpec(ArtistValues.scalar(1.0), point(
+            x + Math.copySign(row.get(field.bottomOutwardM).inMeters(), x), y + row.get(field.bottomBehindPostM).inMeters(), floor,
+        )),
+    )
+    val widths = row.get(field.widths).mapValues { station ->
+        ParameterLengthStationSpec(ArtistValues.scalar(station.get(field.widthPosition).value),
+            length(station.get(field.widthMetres)))
+    }
+
+    val postProfile = measurements[schema.clothClearanceRadiusHeightProfileM].value.mapValues { station ->
+        MetricLatheStationSpec(length(station[0L]), length(station[1L]))
+    }
+    val preferBack = row.get(field.preferBack)
+    val preferFront = row.get(field.preferFront)
+    val avoidances = centres.mapIndexedValues { post, centre ->
+        TextileAvoidanceSpec(point(centre[0L].inMeters(), centre[1L].inMeters(), landing), postProfile,
+            ArtistValues.literal(post == index && preferBack), ArtistValues.literal(post == index && preferFront))
+    }
+
+    val axis = row.get(field.axis)
+    val curtain = MeasuredCurtainSpec(
+        path, widths, measurements[schema.cornerCurtainDropM], measurements[schema.textileGeometryCornerPleatAmplitudeM],
+        measurements[schema.clothThicknessM], measurements[schema.textileGeometryCornerAvoidancePaddingM],
+        measurements[schema.textileGeometryMinimumClothBendRadiusM],
+        ArtistValues.scalar(measurements[schema.textileGeometryCornerPleatCount].value.toDouble()),
+        ArtistValues.scalarVector3(ArtistValues.scalar(axis[0L].value), ArtistValues.scalar(axis[1L].value),
+            ArtistValues.scalar(axis[2L].value)),
+        NativeTextileSamplingSpec(ArtistValues.literal(columns), measurements[schema.resolutionClothV]), avoidances,
+        ArtistValues.literal(TextileAvoidance.Carrier), LargeSequence.empty(),
+    )
+    return createRoyalStageCurtain(collection, roles.curtains.at(measurements, index), silk, curtain)
+}

@@ -24,6 +24,7 @@ import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLat
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
@@ -118,8 +119,18 @@ internal suspend fun BlenderArtwork.buildRoyalStageRearCurtain(
         NativeTextileSamplingSpec(ArtistValues.literal(columns), measurements[schema.resolutionClothV]),
         avoidances, ArtistValues.literal(avoidance), layers,
     )
+    return createRoyalStageCurtain(collection, role.at(measurements, 0L), silk, curtain)
+}
+
+/** Publishes a measured curtain with the native grid metadata used by the source. */
+internal suspend fun BlenderArtwork.createRoyalStageCurtain(
+    collection: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    silk: ArtworkMaterial,
+    curtain: MeasuredCurtainSpec,
+): ArtworkObject {
     val cloth = textiles.curtain(curtain).use { recipe ->
-        create(recipe.withMaterial(silk), role.at(measurements, 0L), collection)
+        create(recipe.withMaterial(silk), role, collection)
     }
     return textiles.bindGridProperties(cloth, roleProperties(
         resultProperty("actual_carrier_rows_preserve_vertex_order", MeasuredTextileGridValues.carrierRowsOrdered,
@@ -140,10 +151,22 @@ internal suspend fun BlenderArtwork.buildRoyalStageRearHem(
     schema: RoyalStageTextileFields,
     cloth: ArtworkObject,
 ) {
-    val context = DescriptorRowAccess.context(measurements)
-    val registry = requireNotNull(context.registry)
     val columns = maxOf(measurements[schema.resolutionClothU].value,
         Math.multiplyExact(measurements[schema.rearCurtainPleatCount].value, 8L))
+    buildRoyalStageClothHem(collection, role.at(measurements, 0L), gilt, schema, cloth, columns)
+}
+
+/** Uses the original bottom row of a rear or corner curtain as the hem centreline. */
+internal suspend fun BlenderArtwork.buildRoyalStageClothHem(
+    collection: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    cloth: ArtworkObject,
+    columns: Long,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
     val rowSize = Math.addExact(columns, 1L)
     val mesh = (cloth.descriptor.details as ObjectDetails.Mesh).content as MeshContent.Authored
     val vertices = mesh.geometry.vertices
@@ -155,5 +178,5 @@ internal suspend fun BlenderArtwork.buildRoyalStageRearHem(
         nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
     val tube = CurveTubeSpec(points, measurements[schema.textileGeometryBottomHemRopeRadiusM],
         ArtistValues.literal(false), resolution, ArtistValues.literal(NativeTubeSpline.Poly))
-    forms.curveTube(tube).use { create(it.withMaterial(gilt), role.at(measurements, 0L), collection) }
+    forms.curveTube(tube).use { create(it.withMaterial(gilt), role, collection) }
 }

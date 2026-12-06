@@ -1,15 +1,20 @@
 package artwork.thenali.stages
 
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.TupleType
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
 /** One authored rear-curtain fold layer, including the four weights in their source order. */
 class RoyalStageRearFold : ConfigurationSchema() {
@@ -23,7 +28,37 @@ class RoyalStageRearFold : ConfigurationSchema() {
 }
 
 /**
- * Preserves each variant's measured rear curtain and clearance profile. The
+ * One tied corner drape. The carrier has authored offsets at the eave, waist,
+ * and foot. The same row supplies the facing and tie controls for that drape.
+ */
+class RoyalStageCornerDrape : ConfigurationSchema() {
+    private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(
+        precision = NumericPrecision.Binary64,
+        conversion = PrecisionConversion.AllowRounding,
+    ))
+    private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+    private val widthStation = TupleType(scalar, metres)
+    internal val widthPosition = widthStation.element(0L, scalar)
+    internal val widthMetres = widthStation.element(1L, metres)
+
+    val topOutwardM = required("top_outward_m", metres)
+    val waistOutwardM = required("waist_outward_m", metres)
+    val bottomOutwardM = required("bottom_outward_m", metres)
+    val topBehindPostM = required("top_behind_post_m", metres)
+    val waistBehindPostM = required("waist_behind_post_m", metres)
+    val bottomBehindPostM = required("bottom_behind_post_m", metres)
+    val waistZM = required("waist_z_m", metres)
+    val widths = required("width_profile_t_m", ListType(widthStation, minimum = 4L, maximum = 4L))
+    val axis = required("horizontal_axis_xyz", ListType(scalar, minimum = 3L, maximum = 3L))
+    val preferBack = required("prefer_back_of_pole", BooleanType())
+    val preferFront = required("prefer_front_of_pole", BooleanType())
+    val braidNormalSign = required("braid_normal_sign", scalar)
+    val tieKnotSpanFraction = required("tie_knot_span_fraction", scalar)
+    val tieFrontNormalSign = required("tie_front_normal_sign", scalar)
+}
+
+/**
+ * Preserves each variant's measured curtains and post clearance profile. The
  * dimensions are read in metres and the scalar stations retain binary64 precision.
  */
 abstract class RoyalStageTextileFields(
@@ -46,10 +81,18 @@ abstract class RoyalStageTextileFields(
     internal val widthMetres = widthStation.element(1L, metres)
     private val rearLayer = RecordType(RoyalStageRearFold::class)
     internal val layer = rearLayer.schema
+    private val cornerDrape = RecordType(RoyalStageCornerDrape::class)
+    internal val drape = cornerDrape.schema
 
     val rearCurtainWidthDropM = optional("values.rear_curtain_width_drop_m", pairOfMetres)
     val rearCurtainPleatCount = optional("values.rear_curtain_pleat_count", IntegerType())
     val rearCurtainPleatAmplitudeM = optional("values.rear_curtain_pleat_amplitude_m", metres)
+    val cornerCurtainDropM = optional("values.corner_curtain_drop_m", metres)
+    val cornerDrapeProfiles = optional("values.corner_drape_profiles", ListType(
+        cornerDrape, minimum = 4L, maximum = 4L,
+    ))
+    val detailGeometryCornerCurtainWaistT = optional("values.detail_geometry.corner_curtain_waist_t", scalar)
+    val detailGeometryCornerCurtainFloorRaiseM = optional("values.detail_geometry.corner_curtain_floor_raise_m", metres)
     val clothThicknessM = optional("values.cloth_thickness_m", metres)
     val resolutionClothU = optional("values.resolution.cloth_u", IntegerType())
     val resolutionClothV = optional("values.resolution.cloth_v", IntegerType())
@@ -61,6 +104,9 @@ abstract class RoyalStageTextileFields(
     val textileGeometryBottomHemRopeRadiusM = textile.optional("bottom_hem_rope_radius_m", metres)
     val textileGeometryRearCurtainYM = textile.optional("rear_curtain_y_m", metres)
     val textileGeometryRearAvoidancePaddingM = textile.optional("rear_avoidance_padding_m", metres)
+    val textileGeometryCornerAvoidancePaddingM = textile.optional("corner_avoidance_padding_m", metres)
+    val textileGeometryCornerPleatCount = textile.optional("corner_pleat_count", IntegerType())
+    val textileGeometryCornerPleatAmplitudeM = textile.optional("corner_pleat_amplitude_m", metres)
     val textileGeometryMinimumClothBendRadiusM = textile.optional("minimum_cloth_bend_radius_m", metres)
     val textileGeometryRearWidthProfileTM = textile.optional("rear_width_profile_t_m", ListType(
         widthStation, minimum = 2L, maximum = 2L,

@@ -25,30 +25,11 @@ import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
 
 import artwork.thenali.geometry.RoyalStageSchemaFragments
 // Source artistic branches and equations;Common owns generic measured geometry,cloth fitting and native lifecycle.
-private fun RoyalStageArtist.avoidance(index: Long, back: Boolean = false, front: Boolean = false): BoundSourceView =
-art.measurements.deriveBoundRecord(schema.avoidance) {
-    set(
-        schema.avoidanceCentre,
-        LargeSequence.inline(
-            listOf(
-                Length.metres(columns[index].x),
-                Length.metres(columns[index].y),
-                Length.metres(h)
-            )
-        )
-    )
-    set(schema.avoidanceProfile, v.lengthRows("cloth_clearance_radius_height_profile_m"));
-    set(schema.avoidanceBack, back);
-    set(schema.avoidanceFront, front)
-}
 // [TEN039-14] Full rear/corner cloth surfaces, exact clearances, actual fitted braid,
 // [TEN060-14] Full rear/corner cloth surfaces, exact clearances, actual fitted braid,
 // [TEN059-14] Full rear/corner cloth surfaces, exact clearances, actual fitted braid,
 // closed hem/fringe, capsule ties and nearest-real-bezel lead attachment.
 public suspend fun RoyalStageArtist.buildTextiles() {
-    val avoidances = LargeSequence.inline((0L until columns.size).map {
-        avoidance(it)
-    })
     val rearCloth = art.buildRoyalStageRearCurtain(root, rearCurtain, materials.getValue("crimson_silk"), schema)
 
     // Queen/Priest measured finishes differ from King's untrimmed rear field.
@@ -75,81 +56,28 @@ public suspend fun RoyalStageArtist.buildTextiles() {
             )
         }
     }
-    val drapes = v.records("corner_drape_profiles")
-    for (n in 0L until columns.size) {
-        val x = columns[n].x;
-        val yy = columns[n].y;
-        val drape = drapes[n];
-        val shift = Math.copySign(drape.metres("waist_outward_m"), x);
+    val measurements = art.measurements
+    val drapes = measurements[schema.cornerDrapeProfiles].value
+    val fields = schema.drape
+    val nu = art.royalStageCornerColumns(schema)
+    for (n in 0L until drapes.count) {
+        val x = columns[n].x
+        val drape = drapes[n]
         val suffix = n.toString().padStart(2, '0')
-        val path = LargeSequence.inline(
-            listOf(
-                ProfileStation(
-                    0.0,
-                    MetreVector3(
-                        x + Math.copySign(drape.metres("top_outward_m"), x),
-                        yy + drape.metres("top_behind_post_m"),
-                        e
-                    )
-                ),
-                ProfileStation(
-                    detail.scalar("corner_curtain_waist_t"),
-                    MetreVector3(x + shift, yy + drape.metres("waist_behind_post_m"), drape.metres("waist_z_m"))
-                ),
-                ProfileStation(
-                    1.0,
-                    MetreVector3(
-                        x + Math.copySign(drape.metres("bottom_outward_m"), x),
-                        yy + drape.metres("bottom_behind_post_m"),
-                        h + detail.metres("corner_curtain_floor_raise_m")
-                    )
-                )
-            )
-        )
-        val cornerAvoid = LargeSequence.inline(
-            (0L until columns.size).map {
-                index -> avoidance(
-                    index,
-                    index == n && drape.flag("prefer_back_of_pole"),
-                    index == n && drape.flag("prefer_front_of_pole")
-                )
-            }
-        )
-        val nu = max(r.count("cloth_u") / 2L, t.count("corner_pleat_count") * 8L)
-        val cloth = g.curtain(
-            "corner_curtain_$suffix",
-            path,
-            drape.widthStations("width_profile_t_m"),
-            v.metres("corner_curtain_drop_m"),
-            t.scalar("corner_pleat_count"),
-            t.metres("corner_pleat_amplitude_m"),
-            drape.vector("horizontal_axis_xyz"),
-            "crimson_silk",
-            nu,
-            r.count("cloth_v"),
-            v.metres("cloth_thickness_m"),
-            cornerAvoid,
-            t.metres("corner_avoidance_padding_m"),
-            t.metres("minimum_cloth_bend_radius_m")
-        )
+        val authoredAxis = drape.get(fields.axis)
+        val drapeAxis = native(authoredAxis[0L].value, authoredAxis[1L].value, authoredAxis[2L].value)
+        val cloth = art.buildRoyalStageCornerCurtain(root, cornerCurtains, materials.getValue("crimson_silk"), schema, n, nu)
+
         art.observations.refresh();
         val braid = t.record("longitudinal_braid");
         val column = art.numerics.roundBinary64ToEven(nu * braid.scalar("u_fraction"))
-        val(guides, normals) = g.gridPathGuides(cloth, nu, r.count("cloth_v"), column, drape.scalar("braid_normal_sign"));
+        val(guides, normals) = g.gridPathGuides(cloth, nu, r.count("cloth_v"), column, drape.get(fields.braidNormalSign).value);
         g.surfaceBraid("corner_curtain_$suffix.longitudinal_braid", cloth, guides, normals, braid, "gilt")
+        art.buildRoyalStageClothHem(root, cornerCurtains.hems.at(measurements, n), materials.getValue("gilt"),
+            schema, cloth, nu)
         val hem = art.observations.metreVertices(cloth).takeLastOwned(nu + 1L).mapOwned {
             it.position.copy()
         }
-        g.tube(
-            "corner_curtain_$suffix.bottom_hem",
-            hem.mapOwned {
-                CurvePoint(it)
-            },
-            t.metres("bottom_hem_rope_radius_m"),
-            "gilt",
-            false,
-            r.count("curve_resolution")
-        )
         g.hemFringe(
             "corner_curtain_$suffix.bottom_fringe",
             hem,
@@ -163,12 +91,12 @@ public suspend fun RoyalStageArtist.buildTextiles() {
         val(tieObject, tiePoints, knot) = g.clothTie(
             "corner_curtain_$suffix.tie",
             cloth,
-            drape.metres("waist_z_m"),
-            drape.vector("horizontal_axis_xyz"),
+            drape.get(fields.waistZM).inMeters(),
+            drapeAxis,
             t.metres("tie_rope_radius_m"),
             binding,
-            drape.scalar("tie_knot_span_fraction"),
-            drape.scalar("tie_front_normal_sign"),
+            drape.get(fields.tieKnotSpanFraction).value,
+            drape.get(fields.tieFrontNormalSign).value,
             "gilt"
         )
         val tie = tiePoints.mapOwned {
@@ -204,8 +132,8 @@ public suspend fun RoyalStageArtist.buildTextiles() {
         // [TEN060-15] The real closed tie polyline determines each independently measured
         // [TEN059-15] The real closed tie polyline determines each independently measured
         // tassel's embedded attachment; no assumed centre-line or floating support.
-        val axis = drape.vector("horizontal_axis_xyz").normalized();
-        val frontNormal = axis.cross(native(0.0, 0.0, 1.0)).normalized() * drape.scalar("tie_front_normal_sign");
+        val axis = drapeAxis.normalized();
+        val frontNormal = axis.cross(native(0.0, 0.0, 1.0)).normalized() * drape.get(fields.tieFrontNormalSign).value;
         val variants = binding.records("tassel_variants")
         for (index in 0L until variants.size) {
             val variant = variants[index];
