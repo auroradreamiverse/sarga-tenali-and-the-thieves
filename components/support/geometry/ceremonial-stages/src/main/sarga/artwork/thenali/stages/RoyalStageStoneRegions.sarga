@@ -1,0 +1,79 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshChannelEdit
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/** The authored stone material limits its riser finish to measured boxes on front-facing polygons. */
+internal class RoyalStageStoneRegions(
+    private val prefix: String,
+    private val slots: Int,
+    private val emptySlotsDisable: Boolean,
+    direction: Vec3,
+    normalCosine: Double,
+    riserValue: Float,
+    defaultValue: Float,
+    private val band: Double,
+    private val margin: Double,
+) {
+    private val selection = MeshChannelEdit.NormalSelection(
+        NativeName("$prefix.eligible"), direction, normalCosine, riserValue, defaultValue,
+    )
+
+    /** Keep the authored stair order. The first tread is the foundation, so its body pass has no riser box. */
+    fun risers(fronts: Iterable<Double>, tops: Iterable<Double>, widths: Iterable<Double>, overlap: Double): StoneRegionChannels {
+        val boxes = fronts.zip(tops).zip(widths).zipWithNext { previous, current ->
+            val (frontAndTop, width) = current
+            val (front, top) = frontAndTop
+            val bottom = previous.first.second
+            val plane = front + overlap / 2.0
+            RegionBox(
+                Vec3(-width / 2.0 - margin, plane - band, bottom - margin),
+                Vec3(width / 2.0 + margin, plane + band, top + margin),
+            )
+        }
+        return channels(boxes)
+    }
+
+    /** The foundation has one independent box along the front plane of the full platform. */
+    fun foundation(width: Double, depth: Double, height: Double): StoneRegionChannels = channels(listOf(RegionBox(
+        Vec3(-width / 2.0 - margin, -depth / 2.0 - band, -margin),
+        Vec3(width / 2.0 + margin, -depth / 2.0 + band, height + margin),
+    )))
+
+    private fun channels(boxes: List<RegionBox>): StoneRegionChannels {
+        require(boxes.size <= slots) { "Authored stone regions exceed the available material slots" }
+        val zero = Vec3(0.0, 0.0, 0.0)
+        val attributes = buildList {
+            for (slot in 0 until slots) {
+                val box = boxes.getOrNull(slot)
+                val slotName = "$prefix.${slot.toString().padStart(2, '0')}"
+                if (!emptySlotsDisable) add(MeshChannelEdit.ConstantAttribute.Scalar(
+                    NativeName("$slotName.enabled"), AttributeDomain.POINT, if (box == null) 0f else 1f,
+                ))
+                add(MeshChannelEdit.ConstantAttribute.Vector(
+                    NativeName("$slotName.min"), AttributeDomain.POINT, box?.minimum ?: zero,
+                ))
+                add(MeshChannelEdit.ConstantAttribute.Vector(
+                    NativeName("$slotName.max"), AttributeDomain.POINT, box?.maximum ?: zero,
+                ))
+            }
+        }
+        return StoneRegionChannels(prefix, boxes.size.toLong(), MeshChannelEdit.DerivedAttributes(selection, attributes))
+    }
+
+    private data class RegionBox(val minimum: Vec3, val maximum: Vec3)
+}
+
+/** Keeps the object metadata and its exact FACE and POINT channels together until publication. */
+internal class StoneRegionChannels(val prefix: String, val boxCount: Long, val edit: MeshChannelEdit.DerivedAttributes) {
+    fun properties() = roleProperties(
+        property("surface_region_attribute_prefix", NativeMetadataType.Text, constant(prefix)),
+        property("actual_semantic_surface_box_count", NativeMetadataType.Integer, constant(boxCount)),
+    )
+}
