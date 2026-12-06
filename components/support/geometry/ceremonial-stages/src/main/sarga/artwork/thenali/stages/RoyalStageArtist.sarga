@@ -115,11 +115,15 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
     // [TEN059-05] Actual continuous platform body, forward-tier unions, stair voids
     // and measured guardian pedestals preserve source Boolean order.
     suspend fun buildStone() {
-        val foundationZ = p.metres("foundation_height_m")
+        val layout = RoyalStageStoneLayout(
+            w, d, h, p.metres("foundation_height_m"), bodyWidth, bodyFront, bodyRear,
+            v.metres("tread_m"), detail.metres("boolean_overlap_m"),
+        )
+        val stoneBody = layout.body
         body = g.box(
             "platform.body",
-            MetreVector3(0.0, (bodyFront + bodyRear) / 2.0, (h + foundationZ) / 2.0),
-            MetreVector3(bodyWidth, bodyRear - bodyFront, h - foundationZ),
+            MetreVector3(stoneBody.centre.x, stoneBody.centre.y, stoneBody.centre.z),
+            MetreVector3(stoneBody.size.x, stoneBody.size.y, stoneBody.size.z),
             "stone",
             0.0,
             r.count("bevel_segments")
@@ -132,16 +136,11 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
             operandDisposal = UnionOperandDisposal.ObjectOnlyUnlink,
         )
         for (index in 0L until min(fronts.size, min(tops.size, stairWidths.size))) {
-            val front = fronts[index];
-            val top = tops[index];
-            val width = stairWidths[index]
-            if (front >= bodyFront || top <= foundationZ + detail.metres("boolean_overlap_m"))
-                continue
-            val depth = min(v.metres("tread_m"), bodyFront - front) + detail.metres("boolean_overlap_m")
+            val tier = layout.forwardTier(fronts[index], tops[index], stairWidths[index]) ?: continue
             val step = g.box(
                 "construction.forward_step_" + index.toString().padStart(2, '0'),
-                MetreVector3(0.0, front + depth / 2.0, (top + foundationZ) / 2.0),
-                MetreVector3(width, depth, top - foundationZ),
+                MetreVector3(tier.centre.x, tier.centre.y, tier.centre.z),
+                MetreVector3(tier.size.x, tier.size.y, tier.size.z),
                 "stone",
                 0.0,
                 r.count("bevel_segments")
@@ -151,14 +150,11 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
 
         // Remove each stair void from the previous result before adding the guardian pedestals.
         for (index in 0L until v.count("steps") - 1L) {
-            val width = stairWidths[index];
-            val front = fronts[index];
-            val back = front + v.metres("tread_m");
-            val top = tops[index]
+            val void = layout.voidAboveTread(fronts[index], tops[index], stairWidths[index])
             val cutter = g.box(
                 "construction.stair_void_" + index.toString().padStart(2, '0'),
-                MetreVector3(0.0, (front + back) / 2.0, (top + h + 1.0) / 2.0),
-                MetreVector3(width, v.metres("tread_m") + detail.metres("boolean_overlap_m"), h + 1.0 - top),
+                MetreVector3(void.centre.x, void.centre.y, void.centre.z),
+                MetreVector3(void.size.x, void.size.y, void.size.z),
                 "stone",
                 0.0,
                 r.count("bevel_segments")
@@ -178,13 +174,13 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
         // Match the source order by adding each pedestal and then placing its relief.
         val guardians = v.metreVectors64("guardian_lion_local_centres_xyz_m")
         for (index in 0L until guardians.size) {
-            val centre = guardians[index];
-            val support = v.record("guardian_supports");
-            val size = support.metreScalars("width_depth_m")
+            val centre = guardians[index]
+            val supportSize = v.record("guardian_supports").metreScalars("width_depth_m")
+            val pedestalBox = layout.guardianPedestal(centre.x, centre.y, supportSize[0L], supportSize[1L])
             val pedestal = g.box(
                 "construction.guardian_pedestal_" + index.toString().padStart(2, '0'),
-                MetreVector3(centre.x, centre.y, (h + foundationZ) / 2.0),
-                MetreVector3(size[0L], size[1L], h - foundationZ),
+                MetreVector3(pedestalBox.centre.x, pedestalBox.centre.y, pedestalBox.centre.z),
+                MetreVector3(pedestalBox.size.x, pedestalBox.size.y, pedestalBox.size.z),
                 "stone",
                 0.0,
                 r.count("bevel_segments")
@@ -202,7 +198,7 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
                 "platform.guardian_pedestal_" + index.toString().padStart(2, '0') + ".flower",
                 native(
                     centre.x,
-                    centre.y - size[1L] / 2.0 - detail.metres("relief_face_offset_m"),
+                    centre.y - supportSize[1L] / 2.0 - detail.metres("relief_face_offset_m"),
                     h - v.metres("rise_m")
                 ),
                 pixels(glyph),
@@ -213,10 +209,11 @@ class RoyalStageArtist(val art:BlenderArtwork,val schema:RoyalStageSchemaFragmen
             )
         }
         g.bevel(body, v.metres("plinth_bevel_m"), r.count("bevel_segments"))
+        val foundationBox = layout.foundation
         foundation = g.box(
             "platform.foundation",
-            MetreVector3(0.0, 0.0, p.metres("foundation_height_m") / 2.0),
-            MetreVector3(w, d, p.metres("foundation_height_m")),
+            MetreVector3(foundationBox.centre.x, foundationBox.centre.y, foundationBox.centre.z),
+            MetreVector3(foundationBox.size.x, foundationBox.size.y, foundationBox.size.z),
             "stone",
             p.metres("base_bevel_m"),
             r.count("bevel_segments")
