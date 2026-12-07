@@ -61,7 +61,11 @@ sarga {
             doorHardware, "artwork.thenali.entries.DoorHardwareLibrary", "artwork.thenali.entry-door-hardware", "1.0.0",
         ))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-portal-frame", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-wall-shell", "components"))
+        val entryWallShell = GradleLibraries.project(":components:models:architecture:entries:entry-wall-shell", "components")
+        apiLibraries.add(entryWallShell)
+        extensions.add(GradleExtensions.library(
+            entryWallShell, "artwork.thenali.models.entry_wall_shell.EntryWallShellLibrary", "artwork.thenali.entry-wall-shell", "1.0.0",
+        ))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-wall-trim", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:floors:floor-body", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:floors:floor-inlay-network", "components"))

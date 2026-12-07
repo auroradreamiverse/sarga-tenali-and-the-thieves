@@ -1,0 +1,199 @@
+package artwork.thenali.models.entry_wall_shell
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocuments
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.NativeSegmentsBevelSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import kotlin.math.abs
+
+/** The four different profiles for a measured pilaster. */
+internal data class EntryPilasterRoles(val body: RoleFamily, val panel: RoleFamily, val base: RoleFamily, val cap: RoleFamily)
+
+/** Named geometry owned by one shell and its retained masonry outlines. */
+internal data class EntryShellRoles(
+    val wall: RoleFamily, val plinth: RoleFamily, val cornice: RoleFamily,
+    val pilasters: EntryPilasterRoles?, val tiers: List<RoleFamily>,
+    val leftJamb: RoleFamily, val rightJamb: RoleFamily, val lintel: RoleFamily,
+)
+
+/** Realizes one shell with the original opening cuts, civil profile segments and metric channels. */
+internal class EntryWallShellArtwork(
+    private val art: BlenderArtwork, private val schema: EntryWallShellSchema,
+    private val root: OwnedCollectionRef, private val material: ArtworkMaterial, private val roles: EntryShellRoles,
+) {
+    private val values = art.measurements
+    private val storage = requireNotNull(DescriptorRowAccess.context(values).storage)
+    private val metric = values[schema.metricAttribute].value
+    private val enabled = values[schema.metricEnabled].value
+    private val reveal = values[schema.openingAttribute].value
+    private val tolerance = measure(schema.tolerance)
+    private val limit = EdgeLimit.Angle.bind(constant(Angle.degrees(values[schema.arrisAngle].value.value)))
+
+    /** Retain the through-opening table and build civil stone cuts before the separate portal assemblies. */
+    suspend fun compose(variant: String, data: ConfigurationRecord) {
+        val fields = schema.variantFields
+        val length = measure(schema.length)
+        val height = when (val selected = data.find(fields.height)) {
+            is Presence.Present -> selected.value.inMeters()
+            Presence.Missing -> measure(schema.height)
+        }
+        val fallbackCentres = values[schema.pilasters].value
+        require(fallbackCentres.count == values[schema.bayCount].value + 1L)
+        val centres = when (val selected = data.find(fields.pilasters)) {
+            is Presence.Present -> selected.value
+            Presence.Missing -> fallbackCentres
+        }.map { it.inMeters() }
+
+        val doorFields = fields.doorFields
+        val door = data.get(fields.door)
+        val centre = door.get(doorFields.centre).inMeters()
+        val base = door.get(doorFields.base).inMeters()
+        val size = door.get(doorFields.size)
+        val halfWidth = size[0].inMeters() / 2.0
+        val doorTop = base + size[1].inMeters()
+        val openings = data.get(fields.windows).map { window ->
+            val w = fields.windowFields
+            val point = window.get(w.centre)
+            val extent = window.get(w.rough)
+            val x = point[0].inMeters()
+            val z = point[2].inMeters()
+            require(abs(point[1].inMeters()) < tolerance)
+            EntryOpening(window.get(w.id), x - extent[0].inMeters() / 2.0, x + extent[0].inMeters() / 2.0,
+                z - extent[1].inMeters() / 2.0, z + extent[1].inMeters() / 2.0)
+        } + EntryOpening("${variant}_door", centre - halfWidth, centre + halfWidth, base, doorTop)
+        require(openings.size.toLong() == data.get(fields.windowCount) + 1L)
+        for ((index, opening) in openings.withIndex()) {
+            require(opening.left >= 0.0 && opening.left < opening.right && opening.right <= length &&
+                opening.low >= 0.0 && opening.low < opening.high && opening.high < height)
+            for (other in openings.drop(index + 1)) {
+                require(minOf(opening.right, other.right) <= maxOf(opening.left, other.left) ||
+                    minOf(opening.high, other.high) <= maxOf(opening.low, other.low))
+            }
+        }
+
+        val ids = openings.map { JsonDocuments.encode(it.id, 1024, 2) }
+        art.assemblies.applyProperties(root, roleProperties(
+            property("opening_ids_json", NativeMetadataType.Text, constant(ids.joinToString(", ", "[", "]"))),
+        ))
+        val table = ids.withIndex().joinToString(", ", "{", "}") { (index, id) -> "\"${index + 1}\": $id" }
+        val pitch = values[schema.pitch].value
+        val body = masonryShell(length, height, measure(schema.depth), pitch[0].inMeters(), pitch[1].inMeters(),
+            measure(schema.joint), measure(schema.recess), openings, tolerance, storage::checkActive)
+        write(body, roles.wall,
+            properties = roleProperties(property("through_opening_count", NativeMetadataType.Integer, constant(openings.size.toLong()))),
+            dataProperties = roleProperties(property("opening_id_table_json", NativeMetadataType.Text, constant(table))))
+
+        val plinth = section(values[schema.plinth].value)
+        val cornice = section(values[schema.cornice].value)
+        val lower = data.get(fields.plinthClearance).inMeters()
+        val clearance = data.get(fields.trimClearance).inMeters()
+        val clearanceTop = data.get(fields.trimTop).inMeters()
+        val bodyWidth = measure(schema.bodyWidth)
+        moulding(roles.plinth, plinth + listOf(ShellStation(0.0, plinth.last().second), ShellStation(0.0, 0.0)),
+            length, openings, centre, lower, centres, bodyWidth)
+        val corniceClosed = cornice + ShellStation(0.0, cornice.first().second)
+        moulding(roles.cornice, corniceClosed,
+            length, openings, centre, if (corniceClosed.minOf { it.second } < clearanceTop &&
+                corniceClosed.maxOf { it.second } > base) clearance else null, centres, bodyWidth)
+
+        val pilasters = roles.pilasters
+        if (pilasters != null) buildPilasters(length, centres, pilasters, bodyWidth)
+        else require(centres.isEmpty()) { "This wall variant has no pilaster members." }
+
+        val tiers = data.get(fields.tiers)
+        require(tiers.count == roles.tiers.size.toLong())
+        for ((index, role) in roles.tiers.withIndex()) {
+            val shape = section(tiers[index].get(fields.tierFields.section))
+            val reserve = if (shape.minOf { it.second } < clearanceTop && shape.maxOf { it.second } > base) clearance else null
+            moulding(role, shape, length, openings, centre, reserve, emptyList(), 0.0)
+        }
+
+        val casing = values[schema.casing].value
+        val casingWidth = casing.get(if (variant == "front") schema.casingFields.front else schema.casingFields.rear).inMeters()
+        val projection = measure(schema.casingProjection)
+        val bottom = base + data.get(fields.feet).inMeters()
+        val jamb = casingProfile(bottom, doorTop + casingWidth, projection)
+        shaped(roles.leftJamb, 0, centre - halfWidth - casingWidth, centre - halfWidth, jamb)
+        shaped(roles.rightJamb, 0, centre + halfWidth, centre + halfWidth + casingWidth, jamb)
+        shaped(roles.lintel, 0, centre - halfWidth, centre + halfWidth, casingProfile(doorTop, doorTop + casingWidth, projection))
+    }
+
+    /** Subtract only openings that meet a profile and keep the original ordered remaining spans. */
+    private suspend fun moulding(
+        role: RoleFamily, shape: List<ShellStation>, length: Double, openings: List<EntryOpening>,
+        centre: Double, reserve: Double?, pilasters: List<Double>, pilasterWidth: Double,
+    ) {
+        val low = shape.minOf { it.second }
+        val high = shape.maxOf { it.second }
+        val cuts = openings.filter { it.low < high && it.high > low }.map { it.left to it.right }.toMutableList()
+        if (reserve != null) cuts.add(centre - reserve / 2.0 to centre + reserve / 2.0)
+        cuts.addAll(pilasters.map { maxOf(0.0, it - pilasterWidth / 2.0) to minOf(length, it + pilasterWidth / 2.0) })
+        for ((index, span) in subtractShellCuts(length, cuts).withIndex()) {
+            shaped(role, index.toLong(), span.first, span.second, shape)
+        }
+    }
+
+    /** Build the two extruded sections and the two individually lofted sections of each pilaster. */
+    private suspend fun buildPilasters(length: Double, centres: List<Double>, roles: EntryPilasterRoles, bodyWidth: Double) {
+        val panelWidth = measure(schema.panelWidth)
+        val body = section(values[schema.bodyProfile].value)
+        val panel = section(values[schema.panelProfile].value)
+        val base = section(values[schema.baseProfile].value)
+        val cap = section(values[schema.capProfile].value)
+        val baseWidths = section(values[schema.baseWidthProfile].value)
+        val capWidths = section(values[schema.capWidthProfile].value)
+        for ((index, c) in centres.withIndex()) {
+            val id = index.toLong()
+            shaped(roles.body, id, maxOf(0.0, c - bodyWidth / 2.0), minOf(length, c + bodyWidth / 2.0), body)
+            shaped(roles.panel, id, maxOf(0.0, c - panelWidth / 2.0), minOf(length, c + panelWidth / 2.0), panel)
+            finish(write(loftShellProfile(length, c, base, baseWidths), roles.base, id), flared = true)
+            finish(write(loftShellProfile(length, c, cap, capWidths), roles.cap, id), flared = true)
+        }
+    }
+
+    private fun casingProfile(low: Double, high: Double, projection: Double) =
+        listOf(ShellStation(0.0, low), ShellStation(-projection, low), ShellStation(-projection, high), ShellStation(0.0, high))
+
+    private suspend fun shaped(role: RoleFamily, index: Long, left: Double, right: Double, shape: List<ShellStation>) {
+        if (right - left < tolerance) return
+        finish(write(extrudeShellProfile(left, right, shape), role, index), flared = false)
+    }
+
+    private suspend fun finish(part: ArtworkObject, flared: Boolean) {
+        val name = if (flared) "Measured flared civil stone arris" else "Measured civil stone arris"
+        val bevel = NativeSegmentsBevelSpec.bind(from(schema.arris), nativeIntegerBindingFromLong(from(schema.arrisSegments)),
+            limit = limit, name = constant(name))
+        art.details.bevel(part, values.settings(bevel))
+    }
+
+    private suspend fun write(
+        mesh: EntryShellMesh, role: RoleFamily, index: Long = 0,
+        properties: RoleProperties = RoleProperties.Empty, dataProperties: RoleProperties = RoleProperties.Empty,
+    ) = art.createMesh(mesh.capture(storage, metric, enabled, reveal), entryShellSpace,
+        role.at(values, index), root, listOf(material), properties, dataProperties)
+
+    private fun measure(field: SchemaField<Length>) = values[field].value.inMeters()
+
+    private fun section(profile: LargeSequence<LargeSequence<Length>>) =
+        profile.map { ShellStation(it[0].inMeters(), it[1].inMeters()) }
+}
