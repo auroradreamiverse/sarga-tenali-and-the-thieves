@@ -1,0 +1,94 @@
+package artwork.thenali.textures.floor_stone_veining_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelColourTransfer
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelDecodeSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ImageInputSource
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RasterTextureProjection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderImageSampleSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.DIVIDE
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MAXIMUM
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MINIMUM
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+
+internal val stoneVeiningChannels = listOf("base_color", "vein_mask", "height")
+
+private val coordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"),
+    ShaderFieldOutput.ScalarVector, domain = CoordinateSpaceId("floor-stone-veining"))
+
+/** Declares the original shader socket names and order. The plain Float height carries metres. */
+internal fun stoneVeiningInterface() = TextureGroupInterface(
+    listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
+    stoneVeiningChannels.map { name ->
+        if (name == "base_color") TextureOutputSlot(SocketId(name), SocketName(name), ShaderFieldOutput.Colour)
+        else TextureOutputSlot(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar)
+    },
+)
+
+/**
+ * The published native group samples one linear-colour atlas. Its red-minus-blue ratio
+ * produces the clamped mask, which remains the source of the measured metre height.
+ */
+internal fun stoneVeiningShader(
+    fields: PreparedBlenderFields, width: Double, height: Double, veinColour: String, heightMetres: Double,
+    image: ImageInputSource.GroupMember,
+): TextureGroupSpec {
+    val mapping = fields.multiplyVectorComponents(ShaderFieldSpec.Input(coordinates),
+        ArtistValues.scalarVector3(ArtistValues.scalar(1.0 / width), ArtistValues.scalar(1.0 / height),
+            ArtistValues.scalar(0.0)))
+    val colour = fields.sampleImageChannels(
+        ShaderImageSampleSpec(image, CoordinateSpec.ScalarVectorInput(mapping), RasterTextureProjection.Flat,
+            ImageFilter.LINEAR, ImageExtend.REPEAT, TypedImageChannel.Colour,
+            ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer)),
+        ArtistValues.literal("Measured source-backed stone field"),
+    ).colour
+    val rgb = fields.separateRgb(colour)
+    val contrast = maxOf(veinLinearChannel(veinColour, 1) - veinLinearChannel(veinColour, 5), 1e-6)
+
+    fun link(field: ShaderFieldSpec<FiniteScalar>) = ShaderValue.Link(field)
+    fun number(value: Double) = ShaderValue.Literal(ArtistValues.scalar(value))
+    fun math(op: ScalarMathOperation, a: ShaderValue<FiniteScalar>, b: ShaderValue<FiniteScalar>) =
+        fields.arithmetic(ArithmeticFieldSpec.Scalar(op, listOf(ArithmeticOperand.Exact(a), ArithmeticOperand.Exact(b))))
+    val signed = math(SUBTRACT, link(rgb.red), link(rgb.blue))
+    val ratio = math(DIVIDE, link(signed), number(contrast))
+    val mask = math(MINIMUM, link(math(MAXIMUM, link(ratio), number(0.0))), number(1.0))
+    val relief = math(MULTIPLY, link(mask), number(heightMetres))
+    return TextureGroupSpec(ArtistValues.literal("stone_veining"), LargeSequence.of(coordinates), LargeSequence.of(
+        TextureOutputSpec(SocketId("base_color"), SocketName("base_color"), ShaderFieldOutput.Colour, colour),
+        TextureOutputSpec(SocketId("vein_mask"), SocketName("vein_mask"), ShaderFieldOutput.Scalar, mask),
+        TextureOutputSpec(SocketId("height"), SocketName("height"), ShaderFieldOutput.Scalar, relief),
+    ), TextureGroupMethod.OrderedNativeFieldsV1, fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)))
+}
+
+/** Decodes one channel of the original authored sRGB hex colour before deriving mask contrast. */
+private fun veinLinearChannel(hex: String, start: Int): Double {
+    require(hex.length == 7 && hex[0] == '#') { "The vein colour must contain three sRGB hex channels." }
+    val raw = hex.substring(start, start + 2).toInt(16) / 255.0
+    return if (raw <= 0.04045) raw / 12.92 else Math.pow((raw + 0.055) / 1.055, 2.4)
+}
