@@ -21,13 +21,13 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Text
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Size2Input
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
@@ -37,14 +37,14 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFla
 private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
 
 private val coordinates = TextureInputSpec(
-    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
-    domain = CoordinateSpaceId("roof-timber"),
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.MetricVector,
+    domain = CoordinateSpaceId("object-local"),
 )
 
 internal val roofTimberChannels = listOf("base_color", "roughness", "normal", "height")
 
 /** Declares the original four sockets, with colour sockets for the timber pigment and tangent-space normal. */
-internal fun roofTimberGrainInterface() = TextureGroupInterface(
+fun roofTimberGrainInterface() = TextureGroupInterface(
     listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
     roofTimberChannels.map { name ->
         val type = if (name == "base_color" || name == "normal") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
@@ -59,20 +59,17 @@ internal fun roofTimberGrainInterface() = TextureGroupInterface(
 internal class RoofTimberGrainShader(private val fields: PreparedBlenderFields) {
     /** Wires the two original XY vector multipliers and the named repeat samplers. */
     fun group(
-        name: String, images: Map<String, ImageInputSource.GroupMember>, spanX: Double, spanY: Double,
-        figureX: Double, figureY: Double, amplitude: Double,
+        name: String, images: Map<String, ImageInputSource.GroupMember>, tile: Size2Input,
+        figure: Size2Input, amplitude: Double,
     ): TextureGroupSpec {
-        val input = ShaderFieldSpec.Input(coordinates)
-        fun mapping(x: Double, y: Double) = fields.multiplyVectorComponents(input, ArtistValues.scalarVector3(
-            ArtistValues.scalar(1.0 / x), ArtistValues.scalar(1.0 / y), ArtistValues.scalar(0.0),
-        ))
-        val mapped = mapping(spanX, spanY)
-        val figureMapped = mapping(figureX, figureY)
+        val input = CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates))
+        val mapped = CoordinateSpec.MetricToImage(input, tile)
+        val figureMapped = CoordinateSpec.MetricToImage(input, figure)
 
         // Preserve the original sampler names, Repeat extension and Linear filter.
         val samples = images.mapValues { (name, image) ->
             fields.sampleImageChannels(ShaderImageSampleSpec(
-                image, CoordinateSpec.ScalarVectorInput(if (name == "base_color") figureMapped else mapped), RasterTextureProjection.Flat, ImageFilter.LINEAR,
+                image, if (name == "base_color") figureMapped else mapped, RasterTextureProjection.Flat, ImageFilter.LINEAR,
                 ImageExtend.REPEAT, TypedImageChannel.Colour, ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer),
             ), ArtistValues.literal(name)).colour
         }

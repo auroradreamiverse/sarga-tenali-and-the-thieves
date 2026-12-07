@@ -19,6 +19,7 @@ import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadat
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.element
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
@@ -32,6 +33,7 @@ import aurora.dreamiverse.sarga.contracts.core.resources.model.ResourceKind
 import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 import aurora.dreamiverse.sarga.libraries.rendering.frames.schema.operation.RenderingTypes
 import aurora.dreamiverse.sarga.libraries.rendering.frames.source.operation.RenderingSourceContracts
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.authoring.ImageFieldTypes
@@ -97,6 +99,8 @@ class RoofTimberGrainTexture : ArtistBlenderComponent<RoofTimberGrainTextureSche
     private val group = role(groupName, roleRow(constant(groupEntity), from(schema.name), roleProperties(
         property("aurora_component_id", NativeMetadataType.Text, constant(roofTimberId)),
         property("aurora_component_type", NativeMetadataType.Text, constant("texture")),
+        property("component_version", NativeMetadataType.Text, constant("1.0.0")),
+        property("height_amplitude_m", NativeMetadataType.physicalLength(LengthUnit.METRE), from(schema.amplitude)),
         property("aurora_entity_id", NativeMetadataType.Text, constant(groupEntity)),
         property("aurora_sockets_json", NativeMetadataType.encodedField(schema.channels, ConfigurationFormat.JSONCompact),
             from(schema.channels)),
@@ -130,13 +134,13 @@ class RoofTimberGrainTexture : ArtistBlenderComponent<RoofTimberGrainTextureSche
         val rasters = storage.withVerifiedBufferReads {
             roofTimberRaster(calculations, storage, authoredRandom, source, configured, schema)
         }
-        val tile = measurements[schema.tile].value
-        val figure = measurements[schema.figureDomain].value
+        val tile = ArtistValues.size2(measurements[element(schema.tile, 0L)], measurements[element(schema.tile, 1L)])
+        val figure = ArtistValues.size2(measurements[element(schema.figureDomain, 0L)], measurements[element(schema.figureDomain, 1L)])
         val recipe = textures.graph(group, ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
             textures.group(RoofTimberGrainShader(this@artistBuild.fields).group(
                 measurements[schema.name].value,
                 rasters.mapValues { (channel, image) -> ImageInputSource.GroupMember(imageRoles.getValue(channel), image) },
-                tile[0L].inMeters(), tile[1L].inMeters(), figure[0L].inMeters(), figure[1L].inMeters(),
+                tile, figure,
                 measurements[schema.amplitude].value.inMeters(),
             ))
         }
