@@ -1,0 +1,90 @@
+package artwork.thenali.models.flag
+
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import java.security.MessageDigest
+import java.util.HexFormat
+
+internal const val flagCrimson = "crimson_silk"
+internal const val flagGold = "gold_thread"
+internal const val flagBrass = "suspension_brass"
+
+/**
+ * Original producer output and measurement digest for one flag surface. Store the source's
+ * compact JSON digest alongside the digest of the same values written by the Sarga material owner.
+ */
+private data class FlagMaterialSource(
+    val component: String,
+    val output: String,
+    val entity: String,
+    val sourceDigest: String,
+    val nativeDigest: String,
+)
+
+private const val originalSilk = "4b5209e88b8b69cbf1c8aa2c6291c65c63a80a3af7cb91d8b484e2a318a49a2c"
+private const val storedSilk = "99e8ca47950c3d84c8e081d77822df0c6416b5209bae85325861ea67063a1f82"
+private fun silk(output: String) = FlagMaterialSource(
+    "tenali-court-flag-textile-material", output, "tenali.court.furnishings.material.flag_textile_material.$output",
+    originalSilk, storedSilk,
+)
+private val flagMaterialSources = mapOf(
+    flagCrimson to silk(flagCrimson),
+    flagGold to silk(flagGold),
+    flagBrass to FlagMaterialSource(
+        "tenali-court-furnishing-metal-material", "flag_brass", "tenali.court.furnishings.material.furnishing_metal_material.flag_brass",
+        "6f04da8864677d01f4f763b451b3aa6a738219acfe15e9535aa4a49a57b5eeda",
+        "176c84bd7288d8029d05543dbef30e7c708c1e496daab19cdd99f6d7d5c1b0ab",
+    ),
+)
+
+/**
+ * Admit the three exact saved material entities. Each row pins the original producing component,
+ * output and values. Native metadata independently confirms that the appended material carries
+ * the matching entity and measurement snapshot.
+ */
+internal suspend fun flagMaterials(art: BlenderArtwork, schema: FlagSchema): Map<String, ArtworkMaterial> {
+    val key = NativePropertyKeys.create(MaterialTypes.descriptor)
+        .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+    val fields = schema.materialFields
+    val bindings = art.measurements[schema.materials].value
+    val materials = linkedMapOf<String, ArtworkMaterial>()
+    for (row in bindings) {
+        val region = row.get(fields.region)
+        val expected = flagMaterialSources.getValue(region)
+        val input = row.get(fields.input)
+        require(region !in materials && input == "${region}_material" && row.get(fields.version) == "1.0.0" &&
+            row.get(fields.component) == expected.component && row.get(fields.output) == expected.output &&
+            row.get(fields.entity) == expected.entity && row.get(fields.parameters) == expected.sourceDigest) {
+            "The original material binding differs for $region."
+        }
+
+        val admitted = art.assets.materialByEntity(EntityMaterialLoadSpec(
+            ArtistValues.literal(input), ArtistValues.literal(expected.component), ArtistValues.literal(1L),
+            ArtistValues.literal(expected.entity), key,
+        ))
+        require(admitted.sources.single().output?.portId == expected.output) {
+            "The saved material belongs to a different output for $region."
+        }
+        val native = admitted.single()
+        fun textProperty(name: String) =
+            (native.descriptor.properties.properties.single { it.name == name }.value as NativeMetadataValue.Text).value
+
+        val values = textProperty("aurora_parameters_json").toByteArray(Charsets.UTF_8)
+        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(values))
+        require(textProperty("aurora_entity_id") == expected.entity &&
+            textProperty("aurora_component_id") == expected.component && digest == expected.nativeDigest) {
+            "The saved material entity or its parameters differ for $region."
+        }
+        materials[region] = native
+    }
+
+    require(materials.keys == flagMaterialSources.keys) { "All three original flag materials are required." }
+    return materials
+}

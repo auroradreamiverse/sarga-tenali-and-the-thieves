@@ -1,0 +1,143 @@
+package artwork.thenali.models.flag
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.ArtworkInput
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.graphs.model.ResolvedShaderGroupCall
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ResolvedMaterialAppearance
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.inspection.authoring.InspectionSchemaTypes
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageObservationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSourceReadback
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SavedImageSelection
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.HexFormat
+
+/** The scored cloth and the native properties describing the exact admitted source field. */
+internal data class FlagClothArtwork(val mesh: MeshData, val imageEntity: String, val properties: RoleProperties)
+
+/**
+ * Capture the embroidery data the saved crimson shader actually samples. The geometry consumes
+ * the original front and rear scalar channels, and its metadata hashes the complete bottom-up
+ * RGBA Float32 image exactly as the bpy builder does.
+ */
+internal suspend fun flagClothArtwork(
+    art: BlenderArtwork, schema: FlagSchema, material: ArtworkMaterial, texture: ArtworkInput<ArtworkTextureGroup>,
+): FlagClothArtwork {
+    val values = art.measurements
+    val storage = requireNotNull(DescriptorRowAccess.context(values).storage)
+    val field = values[schema.embroidery].value
+    val fieldKeys = schema.embroideryFields
+    val group = texture.single()
+    val appearance = material.descriptor.appearance as ResolvedMaterialAppearance.Surface
+    val groupCalls = appearance.graph.nodes.filterIsInstance<ResolvedShaderGroupCall>()
+    require(groupCalls.any { it.source.address == group.address }) {
+        "The admitted crimson material does not use this embroidery field."
+    }
+
+    val expectedImage = field.get(fieldKeys.image)
+    val descriptor = group.descriptor
+    // The texture graph also retains a diagnostic photograph. Select the authored scalar sampler
+    // by its owned image address and the exact node name carried by the saved graph.
+    val nodes = descriptor.imageTextureNodes().toList()
+    val matching = nodes.filter { (_, image) -> image?.localId?.value == expectedImage }
+    val address = matching.map { it.second }.distinct().single()
+    val imageNode = matching.firstNotNullOf { (node, _) -> descriptor.graph.nodeNames[node]?.name?.value }
+    require(nodes.none { (node, image) -> descriptor.graph.nodeNames[node]?.name?.value == imageNode && image != address })
+    require(group.address.localId.value == field.get(fieldKeys.group)) {
+        "The saved flag material requires the exact authored group and packed image."
+    }
+
+    val cloth = values[schema.cloth].value
+    val clothKeys = schema.clothFields
+    val resolution = values[schema.resolution].value
+    val region = values[schema.regions].value
+    val regionKeys = schema.regionFields
+    require(region.get(regionKeys.domain) == "POINT" && region.get(regionKeys.type) == "FLOAT" &&
+        region.get(regionKeys.frontValue).value == 1.0 && region.get(regionKeys.rearValue).value == 0.0 &&
+        region.get(regionKeys.liningValue).value == 1.0 && region.get(regionKeys.raised).value == 1.0 &&
+        region.get(regionKeys.missing).value == 0.0)
+
+    val controls = FlagClothControls(
+        values[schema.width].value.inMeters(), values[schema.length].value.inMeters(),
+        values[schema.top].value.inMeters(), values[schema.thickness].value.inMeters(),
+        values[schema.fold].value.inMeters(), values[schema.wavelength].value.inMeters(), cloth.get(clothKeys.sag).inMeters(),
+        Math.toIntExact(cloth.get(clothKeys.horizontal)), Math.toIntExact(resolution.get(schema.resolutionFields.pixels)),
+        field.get(fieldKeys.relief).inMeters(), region.get(regionKeys.front), region.get(regionKeys.lining),
+        region.get(regionKeys.geometry),
+    )
+    val dimensions = field.get(fieldKeys.pixels)
+    val width = Math.toIntExact(dimensions[0])
+    val height = Math.toIntExact(dimensions[1])
+    val channels = RasterChannel.entries
+    val nativeImage = art.images.observe(texture, SavedImageSelection.NodeName(ArtistValues.literal(imageNode)),
+        ImageObservationSpec(
+            ImageSourceReadback.NativeFloat32RGBAReadbackV1, LargeSequence.inline(channels),
+            extent = ArtistValues.pixelExtent(ArtistValues.literal(width.toLong()), ArtistValues.literal(height.toLong())),
+            nativeColourSpace = ImageColourSpace.NonColor,
+        ))
+    val samples = channels.map { nativeImage.channel(it).nativeSamples() }
+    val count = Math.multiplyExact(width, height)
+    val rowBytes = Math.multiplyExact(width, channels.size * Float.SIZE_BYTES)
+    val resident = 2L * count * Float.SIZE_BYTES + rowBytes
+    val digest = MessageDigest.getInstance("SHA-256")
+
+    // Each admitted channel is read in its original native order. The repeated bilinear lookups
+    // use only the two immutable colour planes that affect geometry and keep their storage scoped
+    // to the construction call.
+    val mesh = storage.capacity.reserve("resident", resident).use {
+        val red = FloatArray(count)
+        val blue = FloatArray(count)
+        val row = ByteBuffer.allocate(rowBytes).order(ByteOrder.LITTLE_ENDIAN)
+        storage.withVerifiedBufferReads {
+            for (y in 0 until height) {
+                storage.checkActive()
+                for (x in 0 until width) {
+                    val index = y * width + x
+                    for ((channel, source) in samples.withIndex()) {
+                        val value = source[index.toLong()]
+                        row.putInt(value.toRawBits())
+                        when (channel) {
+                            0 -> red[index] = value
+                            2 -> blue[index] = value
+                        }
+                    }
+                }
+                digest.update(row.array())
+                row.clear()
+            }
+        }
+        flagMeasuredCloth(storage, controls, width, height) { index, channel ->
+            val pixel = Math.toIntExact(index)
+            if (channel == 0) red[pixel] else blue[pixel]
+        }
+    }
+
+    val size = LargeSequence.of<OriginalNumericValue>(
+        OriginalNumericValue.Floating(controls.width), OriginalNumericValue.Floating(controls.length),
+    )
+    return FlagClothArtwork(mesh, expectedImage, roleProperties(
+        property("source_mask_entity_id", NativeMetadataType.Text, constant(expectedImage)),
+        property("source_mask_float32_sha256", NativeMetadataType.Text, constant(HexFormat.of().formatHex(digest.digest()))),
+        property("physical_rest_size_m", NativeMetadataType.primitiveList(
+            ListType(InspectionSchemaTypes.number, minimum = 2L, maximum = 2L)), constant(size)),
+        property("actual_front_embroidery_channel", NativeMetadataType.Integer, constant(0L)),
+        property("actual_rear_border_only_channel", NativeMetadataType.Integer, constant(2L)),
+    ))
+}
