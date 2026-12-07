@@ -1,0 +1,130 @@
+package artwork.thenali.textures.stone_vein_texture
+
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.MapRangeFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.MapRangeMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.addVector
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ABSOLUTE
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ADD
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.DIVIDE
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MAXIMUM
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SQRT
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
+import aurora.dreamiverse.sarga.libraries.components.blender.model.MapRangeInterpolation
+import aurora.dreamiverse.sarga.libraries.components.blender.model.MapRangeZeroSpan
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.core.registry.CreativeRegistry
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.InverseLength
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.PhysicalVector3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.FieldDomain
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseDimensions
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseFieldSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseScaleInput
+
+private typealias VeinScalar = ShaderFieldSpec<FiniteScalar>
+
+/**
+ * Constructs the original continuous marble field, its six offset observations and two
+ * fixed-width pigment bands. Every operation is expressed through the installed native
+ * Blender bindings, including RGB-to-vector subtraction at the original noise link.
+ */
+internal fun stoneVeinFields(
+    fields: PreparedBlenderFields, registry: CreativeRegistry, values: Measurements,
+    schema: StoneVeinTextureSchema, coordinates: CoordinateSpec,
+): Pair<VeinScalar, VeinScalar> {
+    val seed = values[schema.seed].value.value
+    val position = fields.coordinates(coordinates)
+    fun scalar(value: Double) = ArtistValues.scalar(value)
+    fun number(value: Double) = ShaderValue.Literal(scalar(value))
+    fun VeinScalar.link() = ShaderValue.Link(this)
+    fun math(operation: ScalarMathOperation, vararg operands: ShaderValue<FiniteScalar>) =
+        fields.arithmetic(ArithmeticFieldSpec.Scalar(operation, operands.map { ArithmeticOperand.Exact(it) }))
+    fun vector(x: Double, y: Double, z: Double) = ArtistValues.scalarVector3(scalar(x), scalar(y), scalar(z))
+    fun metres(x: Double, y: Double, z: Double) = ArtistValues.physicalVector3(vector(x, y, z), LengthUnit.METRE)
+
+    fun noise(
+        source: ShaderFieldSpec<PhysicalVector3>, period: Double, detail: Double, roughness: Double,
+        phase: Double, label: String,
+    ) = fields.noiseNode(NoiseFieldSpec(
+        ArtistValues.literal(NoiseMethod.NativeFbm4DV1),
+        NoiseScaleInput.PhysicalFrequency(ArtistValues.literal(InverseLength.perMeter(1.0 / period), Types.inverseLength, registry)),
+        scalar(detail), scalar(roughness), domain = FieldDomain.Explicit(CoordinateSpec.Input(source)),
+        w = scalar(phase), lacunarity = values[schema.lacunarity], distortion = scalar(0.0),
+        normalize = ArtistValues.literal(true), dimensions = ArtistValues.literal(NoiseDimensions.D4),
+        name = ArtistValues.literal(label),
+    ))
+
+    // The coarse and fine noise RGB offsets use their measured strengths before aspect scaling.
+    val aspect = values[schema.aspect].value
+    val shape = vector(aspect[0L].value, aspect[1L].value, aspect[2L].value)
+    val coarseStrength = 2.0 * values[schema.warpAmplitude].value.inMeters()
+    val fineStrength = 2.0 * values[schema.fineWarpAmplitude].value.inMeters()
+    fun mineralField(source: ShaderFieldSpec<PhysicalVector3>, ordinal: Int): VeinScalar {
+        // Match Blender's original sequential name allocation when each field was created.
+        val suffix = if (ordinal == 0) "" else "." + ordinal.toString().padStart(3, '0')
+        val coarse = noise(source, values[schema.warpScale].value.inMeters(), values[schema.warpDetail].value.value,
+            values[schema.warpRoughness].value.value, seed, "Marble flow warp$suffix")
+        val fine = noise(source, values[schema.fineWarpScale].value.inMeters(), 2.5, .60, seed + 1.0,
+            "Mineral filament irregularity$suffix")
+        val centredCoarse = fields.subtractRgbVector(coarse.colour, Vec3(.5, .5, .5))
+        val centredFine = fields.subtractRgbVector(fine.colour, Vec3(.5, .5, .5))
+        val warp = fields.addVector(
+            fields.multiplyVectorComponents(centredCoarse, metres(coarseStrength, coarseStrength, coarseStrength)),
+            fields.multiplyVectorComponents(centredFine, metres(fineStrength, fineStrength, fineStrength)),
+        )
+        val shaped = fields.multiplyVectorComponents(fields.addVector(source, warp), shape)
+        return noise(shaped, values[schema.repeat].value.inMeters(), values[schema.mineralDetail].value.value,
+            values[schema.mineralRoughness].value.value, seed + 3.0, "Continuous mineral field$suffix").factor
+    }
+
+    // Central differences sample both sides of each world-metre axis in the original order.
+    val centre = mineralField(position, 0)
+    val step = values[schema.gradientStep].value.inMeters()
+    require(step > 0.0) { "The native vein gradient requires a positive sample distance." }
+    val partials = listOf(metres(step, 0.0, 0.0), metres(0.0, step, 0.0), metres(0.0, 0.0, step)).mapIndexed { axis, offset ->
+        val plus = mineralField(fields.addVector(position, offset), 2 * axis + 1)
+        val minus = mineralField(fields.subtract(position, offset), 2 * axis + 2)
+        math(DIVIDE, math(SUBTRACT, plus.link(), minus.link()).link(), number(2.0 * step))
+    }
+    val (xx, yy, zz) = partials.map { math(MULTIPLY, it.link(), it.link()) }
+    val sum = math(ADD, math(ADD, xx.link(), yy.link()).link(), zz.link())
+    val gradient = math(MAXIMUM, math(SQRT, sum.link()).link(), number(values[schema.gradientFloor].value.value))
+
+    // The gradient converts an iso-level distance into metres before native Smootherstep.
+    fun pigmentBand(level: Double, width: Double): VeinScalar {
+        val absolute = math(ABSOLUTE, math(SUBTRACT, centre.link(), number(level)).link())
+        val distance = math(DIVIDE, absolute.link(), gradient.link())
+        return fields.mapRange(MapRangeFieldSpec(
+            distance, scalar(0.0), scalar(width / 2.0), scalar(1.0), scalar(0.0),
+            MapRangeInterpolation.Smootherstep, ArtistValues.literal(true),
+            zeroSpan = MapRangeZeroSpan.NativeZero, method = MapRangeMethod.NativeMapRangeV1,
+        ))
+    }
+    val primary = pigmentBand(values[schema.primaryLevel].value.value, values[schema.width].value.inMeters())
+    val secondary = pigmentBand(values[schema.secondaryLevel].value.value, values[schema.secondaryWidth].value.inMeters())
+    val density = noise(position, values[schema.pigmentScale].value.inMeters(), 2.0, .6, seed + 2.0, "Mineral pigment density").factor
+    val minimum = values[schema.pigmentMinimum].value.value
+    val span = values[schema.pigmentMaximum].value.value - minimum
+    val weight = math(ADD, number(minimum), math(MULTIPLY, density.link(), number(span)).link())
+    val attenuated = math(MULTIPLY, secondary.link(), number(values[schema.secondaryWeight].value.value))
+    val bands = math(MULTIPLY, math(ADD, primary.link(), attenuated.link()).link(), weight.link())
+    val cloud = math(MULTIPLY, density.link(), number(values[schema.cloudWeight].value.value))
+    val mask = math(MAXIMUM, bands.link(), cloud.link())
+    val height = math(MULTIPLY, mask.link(), number(-values[schema.bump].value.inMeters()))
+    return mask to height
+}
