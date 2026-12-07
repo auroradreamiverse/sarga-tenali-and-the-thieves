@@ -25,8 +25,6 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Voro
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.VoronoiFieldSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.VoronoiMethod
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.addVector
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ADD
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MINIMUM
@@ -41,9 +39,11 @@ import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Size2Input
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
@@ -51,14 +51,14 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFla
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseDimensions
 
 private val coordinates = TextureInputSpec(
-    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
-    domain = CoordinateSpaceId("wall-stone-grain"),
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.MetricVector,
+    domain = CoordinateSpaceId("object-local"),
 )
 
 internal val wallStoneChannels = listOf("base_color", "roughness", "height")
 
 /** Publishes the original channel names, types and metre-space input. */
-internal fun wallStoneInterface() = TextureGroupInterface(
+fun wallStoneInterface() = TextureGroupInterface(
     listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
     wallStoneChannels.map { name ->
         val type = if (name == "base_color") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
@@ -72,20 +72,20 @@ internal fun wallStoneInterface() = TextureGroupInterface(
  * same nested mean before roughness and height apply their independent scales.
  */
 internal fun wallStoneShader(
-    fields: PreparedBlenderFields, span: LargeSequence<Length>, paint: ImageInputSource.GroupMember,
+    fields: PreparedBlenderFields, span: Size2Input, paint: ImageInputSource.GroupMember,
     phase: ScalarVector3, grain: LargeSequence<Length>, pores: LargeSequence<Length>, variation: Double, amplitude: Double,
 ): TextureGroupSpec {
-    val point = ShaderFieldSpec.Input(coordinates)
+    val point = CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates))
     fun vector(x: Double, y: Double, z: Double) = ArtistValues.scalarVector3(
         ArtistValues.scalar(x), ArtistValues.scalar(y), ArtistValues.scalar(z),
     )
-    val uv = fields.multiplyVectorComponents(point, vector(1.0 / span[0L].inMeters(), 1.0 / span[1L].inMeters(), 0.0))
+    val uv = CoordinateSpec.MetricToImage(point, span)
     val colour = fields.sampleImageChannels(
-        ShaderImageSampleSpec(paint, CoordinateSpec.ScalarVectorInput(uv), RasterTextureProjection.Flat, ImageFilter.LINEAR,
+        ShaderImageSampleSpec(paint, uv, RasterTextureProjection.Flat, ImageFilter.LINEAR,
             ImageExtend.REPEAT, TypedImageChannel.Colour, ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer)),
         ArtistValues.literal("Approved stone mineral painting"),
     ).colour
-    val shifted = CoordinateSpec.ScalarVectorInput(fields.addVector(point, vector(phase.x, phase.y, phase.z)))
+    val shifted = CoordinateSpec.Offset(point, ArtistValues.physicalVector3(vector(phase.x, phase.y, phase.z), LengthUnit.METRE))
 
     fun number(value: Double) = ShaderValue.Literal(ArtistValues.scalar(value))
     fun ShaderFieldSpec<FiniteScalar>.link() = ShaderValue.Link(this)
