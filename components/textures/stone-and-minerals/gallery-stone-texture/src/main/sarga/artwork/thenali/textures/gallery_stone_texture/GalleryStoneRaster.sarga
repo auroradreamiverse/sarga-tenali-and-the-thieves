@@ -1,0 +1,95 @@
+package artwork.thenali.textures.gallery_stone_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.LuminanceAlpha
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterWindowSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RegisteredDotMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+
+/** Describes the top-first grid that the native Float32 image writer will flip for Blender. */
+internal fun galleryStoneGrid(width: Long, height: Long, precision: NumericPrecision = NumericPrecision.Binary64) =
+    ImageGridSpec(ArtistValues.pixelExtent(ArtistValues.literal(width), ArtistValues.literal(height)),
+        ChannelLayout.Scalar, precision, PixelOrigin.TopLeft)
+
+/**
+ * Translates the original literal stone field. Red and green hold the cool and warm
+ * mineral ratios using Float32 arithmetic. Blue holds the normalized Float64 luminance.
+ */
+internal fun galleryStoneRaster(
+    images: PreparedImages, source: RasterField<EncodedColour>, values: Measurements, schema: GalleryStoneTextureSchema,
+): ImageRecipe {
+    val roi = values[schema.roi].value
+    val width = roi[2L] - roi[0L]
+    val height = roi[3L] - roi[1L]
+    val count = Math.multiplyExact(width, height)
+    val crop = images.crop(source, RasterWindowSpec(
+        ArtistValues.literal(roi[0L]), ArtistValues.literal(roi[1L]),
+        ArtistValues.pixelExtent(ArtistValues.literal(width), ArtistValues.literal(height)),
+    ))
+
+    // NumPy keeps a Float32 channel ratio. It computes the transition span before casting that scalar to Float32.
+    val ratios = galleryStoneGrid(width, height, NumericPrecision.Binary32)
+    val cool = values[schema.paleTransition].value
+    val warm = values[schema.warmTransition].value
+    val coolStart = cool[0L].value.toFloat()
+    val coolSpan = (cool[1L].value - cool[0L].value).toFloat()
+    val warmEnd = warm[1L].value.toFloat()
+    val warmSpan = (warm[1L].value - warm[0L].value).toFloat()
+    require(coolSpan > 0.0f && warmSpan > 0.0f)
+
+    fun ratioMask(transition: (Float) -> Float) = images.fromScalarRows(
+        ratios, LargeSequence.borrowed(count, crop::checkActive) { index ->
+            val pixel = crop[index / width, index % width]
+            val ratio = pixel.blue.value.toFloat() / maxOf(pixel.red.value.toFloat(), 0.001f)
+            FiniteScalar(transition(ratio).coerceIn(0.0f, 1.0f).toDouble())
+        },
+    )
+    val coolMask = ratioMask { (it - coolStart) / coolSpan }
+    val warmMask = ratioMask { (warmEnd - it) / warmSpan }
+
+    // The full coefficient array promotes this dot product to Float64, independently of the ratio channels.
+    val coefficients = images.constant(crop.grid, ArtistValues.scalarVector3(
+        ArtistValues.scalar(0.2126), ArtistValues.scalar(0.7152), ArtistValues.scalar(0.0722),
+    ), NumericPrecision.Binary64)
+    val luminance = images.luminance(crop, coefficients, RasterColourSpace.EncodedSRGB,
+        LuminanceAlpha.Ignore, RegisteredDotMethod.OrderedRGBProductsV1)
+    val cloud = values[schema.cloudRange].value
+    val low = cloud[0L].value
+    val span = cloud[1L].value - low
+    require(span > 0.0)
+    val cloudMask = images.fromScalarRows(galleryStoneGrid(width, height),
+        LargeSequence.borrowed(count, luminance::checkActive) { index ->
+            FiniteScalar(((luminance[index / width, index % width].value - low) / span).coerceIn(0.0, 1.0))
+        },
+    )
+
+    // Preserve the original RGB channel order and opaque alpha in the owned native field.
+    return images.nativeFloatRGBA(NativeFloatRGBASpec(
+        ChannelPackingSpec(RasterChannelSource.Field(coolMask), RasterChannelSource.Field(warmMask),
+            RasterChannelSource.Field(cloudMask), RasterChannelSource.Constant(ArtistValues.scalar(1.0)), ChannelEncoding.RawScalar),
+        ImageGridSpec(crop.grid.extent, ChannelLayout.RGBA, NumericPrecision.Binary32, crop.grid.origin),
+        PixelMeaning.MaskData, NativeImageUpdate.PreserveSourceStage, NativePackedImage.OpenExrFloat32ZipV1,
+        ImageLogicalPath("packed/gallery-literal-mineral-veins.exr"), fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+    ))
+}
