@@ -1,0 +1,118 @@
+package artwork.thenali.textures.gallery_rosewood_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.element
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.operation.PreparedRandomSamples
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.DrawId
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.RandomDrawSpec
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.RandomSampleStreamSpec
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.RandomStreamMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.LuminanceAlpha
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NormalizationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PercentileRangeSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterEvaluationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterMathProfiles
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterNonFinite
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterPercentileClip
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterSampleLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterWindowSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterZeroSpan
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RegisteredDotMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SpectralDivisor
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SpectralFieldSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SpectralNormalizationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+
+/** Describes the top-first grid used for the crop and the independent micro-fibre FFT. */
+internal fun rosewoodGrid(width: Long, height: Long) = ImageGridSpec(
+    ArtistValues.pixelExtent(ArtistValues.literal(width), ArtistValues.literal(height)),
+    ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft,
+)
+
+/** Computes the normalized luminance of the exact approved top-first RGB reference crop. */
+internal fun rosewoodFigure(
+    images: PreparedImages, source: RasterField<EncodedColour>, values: Measurements, schema: GalleryRosewoodTextureSchema,
+): ImageRecipe {
+    val roi = values[schema.roi].value
+    val crop = images.crop(source, RasterWindowSpec(
+        ArtistValues.literal(roi[0L]), ArtistValues.literal(roi[1L]),
+        ArtistValues.pixelExtent(ArtistValues.literal(roi[2L] - roi[0L]), ArtistValues.literal(roi[3L] - roi[1L])),
+    ))
+
+    // NumPy promotes the Float32 RGB crop to match the strong Binary64 coefficient array.
+    val weights = values[schema.luminance].value
+    val coefficients = images.constant(crop.grid, ArtistValues.scalarVector3(
+        ArtistValues.scalar(weights[0L].value), ArtistValues.scalar(weights[1L].value), ArtistValues.scalar(weights[2L].value),
+    ), NumericPrecision.Binary64)
+    val luminance = images.luminance(crop, coefficients, RasterColourSpace.EncodedSRGB,
+        LuminanceAlpha.Ignore, RegisteredDotMethod.OrderedRGBProductsV1)
+    val percentiles = values[schema.percentile].value
+    val figure = images.normalize(luminance, NormalizationSpec.LinearPercentileSpanV1(
+        PercentileRangeSpec(ArtistValues.scalar(percentiles[0L].value), ArtistValues.scalar(percentiles[1L].value)),
+        RasterPercentileClip.ZeroToOne, RasterZeroSpan.Reject,
+    ))
+    return packRosewoodField(images, figure, "rosewood-figure")
+}
+
+/**
+ * Evaluates the independent seeded NumPy spectral fibre field in its exact X/Z metre
+ * domain. Packing captures the field while the source sample stream is live.
+ */
+internal fun rosewoodFibres(
+    images: PreparedImages, random: PreparedRandomSamples, values: Measurements, schema: GalleryRosewoodTextureSchema,
+): ImageRecipe {
+    val resolution = values[schema.microResolution].value
+    val width = resolution[0L]
+    val height = resolution[1L]
+    val grid = rosewoodGrid(width, height)
+    val id = DrawId("fibres")
+    val stream = RandomSampleStreamSpec(values[schema.seed], RandomStreamMethod.PCG64DefaultGeneratorV1,
+        LargeSequence.of(RandomDrawSpec.Normal(id, ArtistValues.literal(Math.multiplyExact(width, height)))))
+
+    // Preserve row-major PCG64 draws and the original anisotropic Gaussian frequency filter.
+    val repeat = ArtistValues.size2(values[element(schema.microDomain, 0L)], values[element(schema.microDomain, 1L)])
+    val correlation = ArtistValues.size2(values[schema.grainWidth], values[schema.longitudinalRepeat])
+    random.samples(stream).use { samples ->
+        val white = images.fromSamples(samples.sequence(id), grid, RasterSampleLayout.RowMajorYX)
+        val normalized = images.spectralField(SpectralFieldSpec(
+            white, repeat, correlation, SpectralNormalizationSpec(SpectralDivisor.Unfloored), RasterMathProfiles.NumpySpectralV1,
+        ))
+
+        // Retain the source's tanh and its separate multiply and add. Float32 rounding happens on native packing.
+        val evaluation = RasterEvaluationSpec(NumericPrecision.Binary64, RasterMathProfiles.NumpyUfuncV1, RasterNonFinite.Reject)
+        val half = images.constant(grid, ArtistValues.scalar(0.5), evaluation)
+        val fibres = images.add(half, images.multiply(half, images.tanh(normalized, evaluation), evaluation), evaluation)
+        return packRosewoodField(images, fibres, "rosewood-micro-fibres")
+    }
+}
+
+/** Replicates the source scalar across RGB and lets the native writer flip the declared row order. */
+private fun packRosewoodField(images: PreparedImages, field: RasterField<*>, name: String): ImageRecipe {
+    val channel = RasterChannelSource.Field(field)
+    return images.nativeFloatRGBA(NativeFloatRGBASpec(
+        ChannelPackingSpec(channel, channel, channel, RasterChannelSource.Constant(ArtistValues.scalar(1.0)), ChannelEncoding.RawScalar),
+        ImageGridSpec(field.grid.extent, ChannelLayout.RGBA, NumericPrecision.Binary32, field.grid.origin),
+        PixelMeaning.MaskData, NativeImageUpdate.PreserveSourceStage, NativePackedImage.OpenExrFloat32ZipV1,
+        ImageLogicalPath("packed/$name.exr"), fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+    ))
+}

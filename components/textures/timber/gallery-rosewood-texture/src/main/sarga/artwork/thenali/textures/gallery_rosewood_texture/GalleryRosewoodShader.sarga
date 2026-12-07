@@ -1,0 +1,128 @@
+package artwork.thenali.textures.gallery_rosewood_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelColourTransfer
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelDecodeSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ImageInputSource
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RasterTextureProjection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderImageSampleSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ADD
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.DIVIDE
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.FRACT
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+
+private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
+
+private val coordinates = TextureInputSpec(
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
+    domain = CoordinateSpaceId("gallery-rosewood"),
+)
+
+internal val rosewoodChannels = listOf("grain_mask", "height_m", "roughness_modulation", "reference_colour")
+
+/** Declares the rosewood group's exact Blender interface and channel order. */
+internal fun rosewoodInterface() = TextureGroupInterface(
+    listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
+    rosewoodChannels.map { name ->
+        val type = if (name == "reference_colour") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
+        TextureOutputSlot(SocketId(name), SocketName(name), type)
+    },
+)
+
+/**
+ * Builds the two original metre-based sampling domains and the full-source reference
+ * preview. Figure luminance contributes grain and roughness, while fibres contribute height.
+ */
+internal class GalleryRosewoodShader(private val fields: PreparedBlenderFields) {
+    /**
+     * Connects the original figure along Z/X and the micro-fibres along X/Z. Each source
+     * is sampled with Blender's Repeat and Linear settings.
+     */
+    fun group(
+        values: Measurements, schema: GalleryRosewoodTextureSchema,
+        figure: ImageInputSource.GroupMember, fibres: ImageInputSource.GroupMember,
+        source: ImageInputSource.GroupMember, width: Long, height: Long,
+    ): TextureGroupSpec {
+        val point = ShaderFieldSpec.Input(coordinates)
+        val x = fields.component(point, Axis.X)
+        val z = fields.component(point, Axis.Z)
+
+        // Figure U follows the member's length, and figure V crosses the member.
+        val figureRepeat = values[schema.figureDomain].value
+        val u = math(DIVIDE, z.link(), number(figureRepeat[0L].inMeters()))
+        val v = math(DIVIDE, x.link(), number(figureRepeat[1L].inMeters()))
+        val grain = fields.colourToScalar(sample(figure, u, v))
+        val roughness = math(SUBTRACT, math(MULTIPLY, grain.link(), number(2.0)).link(), number(1.0))
+
+        // Keep the separately measured fibre field centred at zero before applying the bump amplitude.
+        val fibreRepeat = values[schema.microDomain].value
+        val micro = fields.colourToScalar(sample(fibres,
+            math(DIVIDE, x.link(), number(fibreRepeat[0L].inMeters())),
+            math(DIVIDE, z.link(), number(fibreRepeat[1L].inMeters())),
+        ))
+        val offset = math(SUBTRACT, micro.link(), number(0.5))
+        val relief = math(MULTIPLY, offset.link(), number(values[schema.amplitude].value.inMeters()))
+
+        // The reference sampler remaps the figure's repeating cell into the original PNG crop.
+        val roi = values[schema.roi].value
+        val reference = sample(source, cropCoordinate(u, roi[0L], roi[2L] - roi[0L], width),
+            cropCoordinate(v, height - roi[3L], roi[3L] - roi[1L], height))
+        return TextureGroupSpec(
+            values[schema.name], LargeSequence.of(coordinates),
+            LargeSequence.of(output("grain_mask", grain), output("height_m", relief),
+                output("roughness_modulation", roughness), output("reference_colour", reference)),
+            TextureGroupMethod.OrderedNativeFieldsV1, fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        )
+    }
+
+    /** Applies the original fractional crop transform along one image axis. */
+    private fun cropCoordinate(value: ScalarField, origin: Long, length: Long, size: Long): ScalarField {
+        val fraction = math(FRACT, value.link())
+        val scaled = math(MULTIPLY, fraction.link(), number(length.toDouble() / size))
+        return math(ADD, scaled.link(), number(origin.toDouble() / size))
+    }
+
+    /** Samples an owned image through the original native Combine XYZ node. */
+    private fun sample(image: ImageInputSource.GroupMember, u: ScalarField, v: ScalarField) =
+        fields.sampleImage(ShaderImageSampleSpec(
+            image, CoordinateSpec.ScalarVectorInput(fields.combineXYZ(u.link(), v.link())), RasterTextureProjection.Flat,
+            ImageFilter.LINEAR, ImageExtend.REPEAT, TypedImageChannel.Colour,
+            ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer),
+        ))
+
+    /** Declares one Blender Math node with the original operand order. */
+    private fun math(operation: ScalarMathOperation, vararg operands: ShaderValue<FiniteScalar>) =
+        fields.arithmetic(ArithmeticFieldSpec.Scalar(operation, operands.map { ArithmeticOperand.Exact(it) }))
+
+    private fun ScalarField.link() = ShaderValue.Link(this)
+    private fun number(value: Double) = ShaderValue.Literal(ArtistValues.scalar(value))
+    private fun <T : Any> output(name: String, field: ShaderFieldSpec<T>) =
+        TextureOutputSpec(SocketId(name), SocketName(name), field.output, field)
+}
