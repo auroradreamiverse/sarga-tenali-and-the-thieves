@@ -1,0 +1,153 @@
+package artwork.thenali.materials.seating_upholstery_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.CoatSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDescriptor
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalTarget
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SheenSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SpecPatchBase
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldDomain
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ColourMixMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.clamp
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.LinearRgba
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SurfaceRecipe
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+
+private typealias SeatingScalar = ShaderFieldSpec<FiniteScalar>
+
+private data class ClothResponse(val gain: SeatingScalar, val height: SeatingScalar, val roughness: SeatingScalar)
+
+internal fun seatingUpholsteryColour(values: LargeSequence<FiniteScalar>) =
+    ObservedRgbVector(values[0L].value, values[1L].value, values[2L].value).asLinearRGB()
+
+/**
+ * Composes the original native Principled graph. All fabric signals consume developed metre UVs,
+ * and only the shared side-chair material reads the model-owned Queen/Priest selector.
+ */
+internal fun seatingUpholsterySurface(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: SeatingUpholsteryMaterialSchema,
+    surface: ConfigurationRecord,
+    primary: TextureInput,
+    secondary: TextureInput?,
+): SurfaceRecipe<MaterialDescriptor, MaterialDescriptor> {
+    val keys = schema.surfaceFields
+    val scalar = ArtistValues::scalar
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val uv = CoordinateSpec.ScalarVectorInput(fields.coordinates(CoordinateSpec.UVDefault))
+    val name = surface.get(keys.name)
+
+    fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
+    fun socket(name: String) = TypedSocketKey(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+    val tonal = socket("colour_variation")
+    val mask = socket("damask_mask")
+    val weave = socket("weave_height")
+    val pile = socket("pile_height")
+    val relief = socket("relief_height")
+    val rough = socket("roughness_variation")
+
+    /** Builds one exact native cloth call and preserves the source arithmetic association. */
+    fun response(input: TextureInput, label: String, motif: Double, range: Double, contrast: Double): ClothResponse {
+        require(range > 0.0)
+        val cloth = fields.savedGroup(TextureGroupCallSpec(input.input, SourceGroupSelection(input.group), uv,
+            outputs = LargeSequence.of(tonal, mask, weave, pile, relief, rough), name = ArtistValues.literal(label),
+        ))
+        val grain = fields.divide(fields.subtract(cloth.output(tonal), scalar(1.0)), scalar(range))
+        val fibre = fields.multiply(grain, scalar(contrast))
+        val damask = fields.multiply(fields.subtract(cloth.output(mask), scalar(0.5)), scalar(2.0 * motif))
+        val gain = fields.add(fields.add(scalar(1.0), fibre), damask)
+        val clothWeave = fields.multiply(cloth.output(weave), scalar(surface.get(keys.weave).value))
+        val fibreHeight = fields.multiply(grain, scalar(surface.get(keys.fibreHeight).inMeters()))
+        val height = fields.add(fields.add(clothWeave, cloth.output(pile)), fields.add(cloth.output(relief), fibreHeight))
+        return ClothResponse(gain, height, cloth.output(rough))
+    }
+
+    // Ordinary seating has one fabric. The original dye is independent of the diagnostic photo colour socket.
+    val ordinary = response(primary, "Saved primary Texture",
+        surface.get(keys.motif).value, surface.get(keys.contrast).value, surface.get(keys.fibre).value)
+    val firstDye = seatingUpholsteryColour(surface.get(keys.colour))
+    var regionalDye: ShaderFieldSpec<LinearRgba>? = null
+    val selected = if (secondary == null) ordinary else {
+        val region = values[schema.region].value
+        val regionKeys = schema.regionFields
+        require(region.get(regionKeys.type) == "FLOAT" && region.get(regionKeys.domain) == "POINT" &&
+            region.get(regionKeys.missing).value == 0.0 && region.get(regionKeys.queen).value == 0.0 &&
+            region.get(regionKeys.priest).value == 1.0 && region.get(regionKeys.minimum).value == 0.0 &&
+            region.get(regionKeys.maximum).value == 1.0)
+
+        // Both dye and cloth signals use the same clamped geometry attribute in the shared material.
+        val selector = fields.clamp(fields.attribute(AttributeFieldSpec(
+            ArtistValues.literal(region.get(regionKeys.attribute)), ShaderFieldOutput.Scalar,
+            AttributeFieldDomain.Geometry, AttributeOutput.Factor,
+        )), scalar(region.get(regionKeys.minimum).value), scalar(region.get(regionKeys.maximum).value))
+        val priest = response(secondary, "Saved Priest lotus Texture",
+            surface.get(keys.secondaryMotif).value, surface.get(keys.secondaryContrast).value, surface.get(keys.secondaryFibre).value)
+        val secondDye = seatingUpholsteryColour(surface.get(keys.secondaryColour))
+        regionalDye = fields.mixColour(selector, firstDye, secondDye)
+        fun select(first: SeatingScalar, second: SeatingScalar) =
+            fields.add(first, fields.multiply(fields.subtract(second, first), selector))
+        ClothResponse(select(ordinary.gain, priest.gain), select(ordinary.height, priest.height), select(ordinary.roughness, priest.roughness))
+    }
+
+    // The final Multiply receives the measured pigment and scalar cloth gain. Both normals share one physical Bump.
+    val clothGain = fields.scalarToColour(selected.gain)
+    val pigment = regionalDye?.let { dye ->
+        fields.mixColour(scalar(1.0), dye, clothGain, method = ColourMixMethod.NativeMultiplyRGB)
+    } ?: fields.mixColour(scalar(1.0), firstDye, clothGain, method = ColourMixMethod.NativeMultiplyRGB)
+    val baseline = scalar(surface.get(keys.roughness).value)
+    val roughness = fields.add(selected.roughness, baseline)
+    val bump = appearance.bumpNormal(BumpSpec(selected.height, scalar(surface.get(keys.bump).value), length(1.0),
+        name = ArtistValues.literal("Saved Texture physical surface height")))
+
+    val base = PrincipledSpec(ArtistValues.literal(name), fields.input(pigment), scalar(surface.get(keys.metallic).value),
+        fields.input(roughness, baseline), scalar(surface.get(keys.ior).value), scalar(0.0),
+        sheen = SheenSpec(scalar(surface.get(keys.sheen).value), seatingUpholsteryColour(surface.get(keys.sheenTint)),
+            scalar(surface.get(keys.sheenRoughness).value)),
+        shaderName = ArtistValues.literal("Measured $name"),
+        subsurface = SubsurfaceSpec(scale = length(0.05)),
+        specularTint = seatingUpholsteryColour(surface.get(keys.specularTint)),
+        specularIorLevel = scalar(surface.get(keys.specularIor).value),
+    )
+    val coat = CoatSpec.patch(weight = ShaderValue.Literal(scalar(surface.get(keys.coat).value)))
+    return appearance.principled(PrincipledSpec.patch(SpecPatchBase.ExistingDeclared(base), coat = coat),
+        PrincipledNormalBinding(PrincipledNormalTarget.Normal, ShaderValue.Link(bump)),
+        PrincipledNormalBinding(PrincipledNormalTarget.CoatNormal, ShaderValue.Link(bump)),
+    )
+}
