@@ -1,0 +1,111 @@
+package artwork.thenali.textures.roof_beam_floral_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelColourTransfer
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelDecodeSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ImageInputSource
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RasterTextureProjection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderImageSampleSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ADD
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.GREATER_THAN
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.LESS_THAN
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
+import aurora.dreamiverse.sarga.libraries.contracts.blender.LinearRgba
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.internal.runtime.ArtistValueAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+
+private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
+
+private val coordinates = TextureInputSpec(
+    SocketId("uv"), SocketName("UV"), ShaderFieldOutput.ScalarVector, domain = CoordinateSpaceId("roof-beam-floral"),
+)
+
+internal val roofBeamChannels = listOf("base_color", "paint_mask", "roughness", "height")
+
+/** Declares the exact original paint interface, including a plain Float height socket. */
+internal fun roofBeamFloralInterface() = TextureGroupInterface(
+    listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
+    roofBeamChannels.map { name ->
+        val type = if (name == "base_color") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
+        TextureOutputSlot(SocketId(name), SocketName(name), type)
+    },
+)
+
+/**
+ * Builds the original fascia paint graph. The native mask limits paint to V, while
+ * the UV samplers retain horizontal repeat and the measured ground colour and roughness.
+ */
+internal class RoofBeamFloralShader(private val fields: PreparedBlenderFields) {
+    /**
+     * Wires the four packed PNGs to the native group. Height uses the image mask and
+     * measured amplitude. Roughness outside the painted strip stays at the ground value.
+     */
+    fun group(
+        images: Map<String, ImageInputSource.GroupMember>, roughness: Double, height: Double, background: LinearRgba,
+    ): TextureGroupSpec {
+        val uv = ShaderFieldSpec.Input(coordinates)
+        val y = fields.component(uv, Axis.Y)
+        val above = math(GREATER_THAN, y.link(), number(-1e-6))
+        val below = math(LESS_THAN, y.link(), number(1.000001))
+        val inside = math(MULTIPLY, above.link(), below.link())
+
+        // Each channel keeps the original named Blender sampler and its Linear and Repeat settings.
+        val samples = images.mapValues { (name, image) ->
+            fields.sampleImageChannels(ShaderImageSampleSpec(
+                image, CoordinateSpec.ScalarVectorInput(uv), RasterTextureProjection.Flat, ImageFilter.LINEAR,
+                ImageExtend.REPEAT, TypedImageChannel.Colour, ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer),
+            ), ArtistValues.literal(name)).colour
+        }
+        val base = fields.mixColour(inside, ArtistValueAccess.literal(background), samples.getValue("base_color"))
+        val paint = math(MULTIPLY, fields.colourToScalar(samples.getValue("paint_mask")).link(), inside.link())
+        val amplitude = math(MULTIPLY, fields.colourToScalar(samples.getValue("height")).link(), number(height))
+        val relief = math(MULTIPLY, amplitude.link(), inside.link())
+
+        // Blend the authored roughness to the constant ground only beyond the vertical strip.
+        val painted = math(MULTIPLY, fields.colourToScalar(samples.getValue("roughness")).link(), inside.link())
+        val outside = math(SUBTRACT, number(1.0), inside.link())
+        val ground = math(MULTIPLY, outside.link(), number(roughness))
+        val finished = math(ADD, painted.link(), ground.link())
+        return TextureGroupSpec(
+            ArtistValues.literal("beam_floral"), LargeSequence.of(coordinates),
+            LargeSequence.of(output("base_color", base), output("paint_mask", paint),
+                output("roughness", finished), output("height", relief)),
+            TextureGroupMethod.OrderedNativeFieldsV1, fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        )
+    }
+
+    /** Declares a native Math node in the original operand order. */
+    private fun math(operation: ScalarMathOperation, vararg operands: ShaderValue<FiniteScalar>) =
+        fields.arithmetic(ArithmeticFieldSpec.Scalar(operation, operands.map { ArithmeticOperand.Exact(it) }))
+
+    private fun ScalarField.link() = ShaderValue.Link(this)
+    private fun number(value: Double) = ShaderValue.Literal(ArtistValues.scalar(value))
+    private fun <T : Any> output(name: String, field: ShaderFieldSpec<T>) =
+        TextureOutputSpec(SocketId(name), SocketName(name), field.output, field)
+}

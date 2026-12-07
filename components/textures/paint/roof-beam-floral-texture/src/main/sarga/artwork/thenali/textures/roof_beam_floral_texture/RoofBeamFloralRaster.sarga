@@ -1,0 +1,276 @@
+package artwork.thenali.textures.roof_beam_floral_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.PixelCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.PixelPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.BoundaryRule
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HomographyMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HomographySpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSampleCentres
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSampleMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSamplingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PackedFileImageSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PackedPngPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngRasterChannels
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngRasterFilter
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngRasterPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RegisteredPixelMapping
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.homography
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.packedFile
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.png
+import java.util.Arrays
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.pow
+
+/** Bakes the four original packed PNGs from the same corrected and uncorrected paint fields. */
+internal fun roofBeamFloralRaster(
+    images: PreparedImages, source: RasterField<EncodedColour>, storage: OwnedBufferStore,
+    values: Measurements, schema: RoofBeamFloralTextureSchema, family: ConfigurationRecord, variant: ConfigurationRecord,
+): Map<String, ImageRecipe> {
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val resolution = values[schema.resolution].value
+    val width = Math.toIntExact(resolution[0L])
+    val height = Math.toIntExact(resolution[1L])
+    require(width > 1 && height > 1)
+    val count = Math.multiplyExact(width, height)
+    val grid = ImageGridSpec(
+        ArtistValues.pixelExtent(ArtistValues.literal(width.toLong()), ArtistValues.literal(height.toLong())),
+        ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft,
+    )
+
+    // Solve the original eight equations through Sarga, then use the immutable coefficients in the raster loop.
+    val points = family.get(schema.familyFields.corners).toList().map { it[0L].value to it[1L].value }
+    fun pixel(x: Double, y: Double) = ArtistValues.literal(
+        PixelPoint2(PixelCoordinate(OriginalNumericValue.Floating(x)), PixelCoordinate(OriginalNumericValue.Floating(y))),
+        Types.pixelPoint2, registry, context,
+    )
+    fun uv(u: Double, v: Double) = ArtistValues.literal(
+        UVPoint2(UVCoordinate(OriginalNumericValue.Floating(u)), UVCoordinate(OriginalNumericValue.Floating(v))),
+        Types.uvPoint2, registry, context,
+    )
+    val mapping = images.homography(HomographySpec(
+        LargeSequence.inline(points.map { pixel(it.first, it.second) }),
+        LargeSequence.of(uv(0.0, 0.0), uv(1.0, 0.0), uv(1.0, 1.0), uv(0.0, 1.0)),
+        HomographyMethod.EightEquationDGESVV1, ImageSamplingSpec(
+            grid, ArtistValues.literal(ImageSampleMethod.Linear), ArtistValues.literal(BoundaryRule.Clamp),
+            ArtistValues.literal(ImageSampleCentres.Integer), RegisteredPixelMapping.InclusiveUVSourceArrayProjectiveV1,
+        ),
+    ))
+    val matrix = requireNotNull(mapping.report).inverseMap.value.toList().flatMap { row -> row.toList().map { it.value } }
+    val shape = source.grid.shape
+    val right = Math.toIntExact(shape.width - 1L)
+    val bottom = Math.toIntExact(shape.height - 1L)
+    val leftCrop = (floor(points.minOf { it.first }).toInt() - 1).coerceIn(0, right)
+    val rightCrop = (ceil(points.maxOf { it.first }).toInt() + 1).coerceIn(0, right)
+    val topCrop = (floor(points.minOf { it.second }).toInt() - 1).coerceIn(0, bottom)
+    val bottomCrop = (ceil(points.maxOf { it.second }).toInt() + 1).coerceIn(0, bottom)
+    val cropWidth = rightCrop - leftCrop + 1
+    val cropHeight = bottomCrop - topCrop + 1
+    val cropWords = Math.multiplyExact(3, Math.multiplyExact(cropWidth, cropHeight))
+    val faceWords = Math.multiplyExact(3, count)
+
+    // Account for the exact Float32 crop, the Float64 face and the scanline-sized numeric work arrays.
+    val work = cropWords.toLong() * Float.SIZE_BYTES + (faceWords.toLong() + 10L * (width + height)) * Double.SIZE_BYTES
+    return storage.capacity.reserve("resident", work).use {
+        val crop = FloatArray(cropWords)
+        for (row in topCrop..bottomCrop) {
+            storage.checkActive()
+            for (column in leftCrop..rightCrop) {
+                val rgb = source[row.toLong(), column.toLong()]
+                val index = ((row - topCrop) * cropWidth + column - leftCrop) * 3
+                crop[index] = rgb.red.value.toFloat()
+                crop[index + 1] = rgb.green.value.toFloat()
+                crop[index + 2] = rgb.blue.value.toFloat()
+            }
+        }
+        source.checkActive()
+
+        // Preserve the Float32 linspace and the original multiply/divide association before projection.
+        val controls = schema.variantFields
+        val fieldWidth = variant.get(controls.fieldWidth).inMeters().toFloat()
+        val artWidth = variant.get(controls.artWidth).inMeters().toFloat()
+        val depthRatio = (variant.get(controls.fieldDepth).inMeters() / variant.get(controls.artDepth).inMeters()).toFloat()
+        require(fieldWidth > 0.0f && artWidth > 0.0f && depthRatio > 0.0f)
+        val uStep = 1.0 / (width - 1)
+        val vStep = 1.0 / (height - 1)
+        val us = FloatArray(width) { column -> ((column * uStep).toFloat() - 0.5f) * fieldWidth / artWidth + 0.5f }
+        val vs = FloatArray(height) { row -> (row * vStep - 0.5).toFloat() * depthRatio + 0.5f }
+        val background = values[schema.background].value.toList().map { it.value }
+        val face = DoubleArray(faceWords)
+        fun cropWord(x: Int, y: Int, channel: Int): Double {
+            require(x in leftCrop..rightCrop && y in topCrop..bottomCrop) { "Fascia sample falls outside the captured source crop." }
+            return crop[((y - topCrop) * cropWidth + x - leftCrop) * 3 + channel].toDouble()
+        }
+
+        for (row in 0 until height) {
+            storage.checkActive()
+            val v = vs[row].toDouble()
+            for (column in 0 until width) {
+                val at = (row * width + column) * 3
+                val u = us[column].toDouble()
+                if (u !in 0.0..1.0 || v !in 0.0..1.0) {
+                    for (channel in 0..2) face[at + channel] = background[channel]
+                    continue
+                }
+                val den = matrix[6] * u + matrix[7] * v + 1.0
+                val x = ((matrix[0] * u + matrix[1] * v + matrix[2]) / den).coerceIn(0.0, right.toDouble())
+                val y = ((matrix[3] * u + matrix[4] * v + matrix[5]) / den).coerceIn(0.0, bottom.toDouble())
+                val x0 = x.toInt()
+                val y0 = y.toInt()
+                val x1 = minOf(x0 + 1, right)
+                val y1 = minOf(y0 + 1, bottom)
+                val wx = x - x0
+                val wy = y - y0
+                for (channel in 0..2) {
+                    val top = cropWord(x0, y0, channel) * (1.0 - wx) + cropWord(x1, y0, channel) * wx
+                    val bottomValue = cropWord(x0, y1, channel) * (1.0 - wx) + cropWord(x1, y1, channel) * wx
+                    face[at + channel] = top * (1.0 - wy) + bottomValue * wy
+                }
+            }
+        }
+
+        // Edge gain applies only to sRGB albedo. Paint, roughness and height use the uncorrected face.
+        val gains = roofBeamEdgeGains(face, width, height, values[schema.edgeShadow].value, schema.edgeFields, storage)
+        fun scalarField(value: (Int) -> Double) = images.fromScalarRows(grid,
+            LargeSequence.borrowed(count.toLong(), storage::checkActive) { index -> FiniteScalar(value(index.toInt())) })
+        fun corrected(channel: Int) = scalarField { index ->
+            val value = srgbToLinear(face[index * 3 + channel]) * gains[index % width]
+            linearToSrgb(value.coerceIn(0.0, 1.0))
+        }
+        fun paintMask(index: Int) = ((face[index * 3] - face[index * 3 + 2] + 0.02) / 0.15).coerceIn(0.0, 1.0)
+        val roughness = values[schema.roughness].value.value
+        val variation = values[schema.variation].value.value
+
+        fun pack(channel: String, field: RasterField<*>, rgb: Boolean): ImageRecipe {
+            val encoded = images.png(field, PngRasterPackingSpec(
+                if (rgb) PngRasterChannels.RGB else PngRasterChannels.ScalarRepeatRGB, PngRasterFilter.UpEveryRow,
+            ))
+            return images.packedFile(PackedFileImageSpec(
+                encoded, grid.extent, PackedPngPath("packed/beam_floral_$channel.png"),
+                if (rgb) ImageColourSpace.DisplaySrgb else ImageColourSpace.NonColor,
+                fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+            ))
+        }
+
+        val mask = scalarField(::paintMask)
+        linkedMapOf(
+            "base_color" to pack("base_color", images.encodedColour(corrected(0), corrected(1), corrected(2)), true),
+            "paint_mask" to pack("paint_mask", mask, false),
+            "roughness" to pack("roughness", scalarField { (roughness + (paintMask(it) - 0.5) * variation).coerceIn(0.0, 1.0) }, false),
+            "height" to pack("height", mask, false),
+        )
+    }
+}
+
+/**
+ * Estimates the illumination from measured blue pixels. Missing columns interpolate between
+ * their nearest samples, then the original edge-padded box filter and smoothstep limit the gain.
+ */
+private fun roofBeamEdgeGains(
+    face: DoubleArray, width: Int, height: Int, controls: ConfigurationRecord, fields: RoofBeamEdgeShadow,
+    storage: OwnedBufferStore,
+): DoubleArray {
+    val vertical = controls.get(fields.vertical).toList().map { it.value }
+    val interior = controls.get(fields.interior).toList().map { it.value }
+    require(vertical.all { it in 0.0..1.0 } && interior.all { it in 0.0..1.0 })
+    val y0 = (vertical[0] * height).toInt()
+    val y1 = (vertical[1] * height).toInt()
+    val lo = (interior[0] * width).toInt()
+    val hi = (interior[1] * width).toInt()
+    require(y0 < y1 && lo < hi)
+
+    val ratio = controls.get(fields.blueOverRed).value
+    val observed = DoubleArray(width) { Double.NaN }
+    val samples = DoubleArray(y1 - y0)
+    val valid = IntArray(width)
+    var validCount = 0
+
+    // Collect each column's blue-pigment luminance and calculate the median in its original domain.
+    for (column in 0 until width) {
+        storage.checkActive()
+        var count = 0
+        for (row in y0 until y1) {
+            val at = (row * width + column) * 3
+            val red = face[at]
+            val blue = face[at + 2]
+            if (blue > ratio * maxOf(red, 1e-8)) {
+                samples[count++] = srgbToLinear(red) * 0.2126 + srgbToLinear(face[at + 1]) * 0.7152 + srgbToLinear(blue) * 0.0722
+            }
+        }
+        if (count > 0) {
+            observed[column] = median(samples, count)
+            valid[validCount++] = column
+        }
+    }
+    require(validCount > 0) { "No blue-pigment illumination samples." }
+
+    // Match NumPy's constant endpoints and linear interpolation through missing columns.
+    var interval = 0
+    val interpolated = DoubleArray(width) { column ->
+        while (interval + 1 < validCount && valid[interval + 1] < column) interval++
+        when {
+            column <= valid[0] -> observed[valid[0]]
+            column >= valid[validCount - 1] -> observed[valid[validCount - 1]]
+            else -> {
+                val a = valid[interval]
+                val b = valid[interval + 1]
+                if (column == b) observed[b] else
+                    (observed[b] - observed[a]) / (b - a) * (column - a) + observed[a]
+            }
+        }
+    }
+    val target = median(interpolated.copyOfRange(lo, hi), hi - lo)
+    val radius = Math.toIntExact(controls.get(fields.radius))
+    val kernel = Math.addExact(Math.multiplyExact(2, radius), 1)
+    require(radius >= 0)
+    val coefficient = 1.0 / kernel
+    val maximum = controls.get(fields.maximumGain).value
+    val edgeBand = maxOf(1.0, width * controls.get(fields.edgeBand).value)
+
+    // Convolve with edge extension, clamp the gain, and apply the source cubic edge weight.
+    return DoubleArray(width) { column ->
+        storage.checkActive()
+        var smooth = 0.0
+        for (offset in -radius..radius) {
+            smooth += interpolated[(column.toLong() + offset).coerceIn(0L, width - 1L).toInt()] * coefficient
+        }
+        val gain = (target / maxOf(smooth, 1e-8)).coerceIn(1.0, maximum)
+        val taper = (1.0 - minOf(column, width - 1 - column) / edgeBand).coerceIn(0.0, 1.0)
+        1.0 + (gain - 1.0) * (taper * taper * (3.0 - 2.0 * taper))
+    }
+}
+
+/** Reduces only the populated prefix and preserves NumPy's even-count mean. */
+private fun median(values: DoubleArray, count: Int): Double {
+    Arrays.sort(values, 0, count)
+    val middle = count / 2
+    return if (count % 2 == 0) (values[middle - 1] + values[middle]) / 2.0 else values[middle]
+}
+
+internal fun srgbToLinear(value: Double): Double =
+    if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
+
+private fun linearToSrgb(value: Double): Double =
+    if (value <= 0.0031308) value * 12.92 else 1.055 * value.pow(1.0 / 2.4) - 0.055
