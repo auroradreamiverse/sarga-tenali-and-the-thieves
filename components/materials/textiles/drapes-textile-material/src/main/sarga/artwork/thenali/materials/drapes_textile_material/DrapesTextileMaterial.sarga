@@ -1,119 +1,127 @@
 package artwork.thenali.materials.drapes_textile_material
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ShaderGraphPolicy
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.sourceArtifactsProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import java.security.MessageDigest
+import java.util.HexFormat
 
-// [TEN005-01] Full separate measured schema, original identity and exact frozen ports.
-class DrapesTextileMaterial : ArtistBlenderComponent<DrapesTextileMaterialSchema>(DrapesTextileMaterialSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-drapes-textile-material", "1.0.0")
-    private val in_silk_weave = inputPort("silk_weave", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-drapes-texture", "1.0.0", "silk_weave"), cardinality = Cardinality.exactly(1L))
-    private val in_embroidery_pattern = inputPort("embroidery_pattern", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-drapes-texture", "1.0.0", "embroidery_pattern"), cardinality = Cardinality.exactly(1L))
-    private val out_crimson_silk = output("crimson_silk", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.drapes_textile_material.crimson_silk")), cardinality = Cardinality.exactly(1L))
-    private val out_gold_thread = output("gold_thread", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.drapes_textile_material.gold_thread")), cardinality = Cardinality.exactly(1L))
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
-    // [TEN005-03] Original names/entities, full actual source records and both independent geometry contracts.
-    private val materialRoles = roleFamily("surfaces", schema.surfaces, rowBindings(schema.surfaces_record) {
-        roleRow(entityId = fromRow(schema.surfaces__entity_id), nativeName = fromRow(schema.surfaces__name), properties = roleProperties(
-            property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-drapes-textile-material")),
-            property("aurora_component_type", NativeMetadataType.Text, text("material")), snapshot,
-            sourceArtifactsProperty("aurora_source_artifacts_json", schema.sourceOccurrences, ConfigurationFormat.JSONSortedKeys),
-            snapshotProperty("aurora_geometry_region_contract_json", SchemaSelection("values.region_binding"), ConfigurationFormat.JSONSortedKeys),
-            snapshotProperty("aurora_geometry_surface_contract_json", SchemaSelection("values.geometry_surface_contract"), ConfigurationFormat.JSONSortedKeys)))
-    })
-    private fun outputFor(entity: String) = when (entity) {
-        "tenali.court.furnishings.material.drapes_textile_material.crimson_silk" -> out_crimson_silk
-        "tenali.court.furnishings.material.drapes_textile_material.gold_thread" -> out_gold_thread
-        else -> error("Undeclared material entity")
-    }
+internal const val drapesMaterialId = "tenali-court-drapes-textile-material"
+private const val drapesTextureId = "tenali-court-drapes-texture"
+private const val materialEntity = "tenali.court.furnishings.material.drapes_textile_material"
+private const val expectedParameters = "7ecb82f9dda8d44ed6b1c1a3e8a3d9d2d5a462fa1cf8fc38b577a6ff5387a001"
+// The pinned SDK publishes the same source record with its sorted JSON spacing.
+private const val expectedStoredParameters = "54c0b47594b12278104c0202376bdc082f1b5d7857b16ea882b621a2271ed67f"
+private val textureNames = listOf("silk_weave", "embroidery_pattern")
+private val surfaceNames = listOf("crimson_silk", "gold_thread")
+
+/**
+ * Creates the crimson silk and gold-thread materials from the two exact saved drape textures.
+ * Each material retains the original UV and embroidery rules and the admitted texture receipts.
+ */
+class DrapesTextileMaterial : ArtistBlenderComponent<DrapesTextileMaterialSchema>(
+    DrapesTextileMaterialSchema::class,
+) {
+    private val silk = textureInput("silk_weave", drapesTextureInterface)
+    private val embroidery = textureInput("embroidery_pattern", drapesTextureInterface)
+    private val parameters = snapshot("aurora_parameters_json", "/values")
+    private val silkRole = materialRole("crimson_silk")
+    private val goldRole = materialRole("gold_thread")
+
+    val out_crimson_silk = materialOutput("crimson_silk", silkRole)
+    val out_gold_thread = materialOutput("gold_thread", goldRole)
+
+    /** Resolves the frozen texture references and writes the two original material graphs in order. */
     override fun buildChoice() = artistBuild {
-        // [TEN005-02] [SURF-02] Every row is independently checked; SDK deduplicates native source containers by actual digest.
-        requireScene(SceneRequirement.NativeObjectCountEquals(0L))
-        requireSources(measurements.settings(schema.sourceRequirements))
-        for (row in measurements.rows(schema.surfaces)) {
-            val s = row.values
-            val ownedGraph = appearance.graph(materialRoles.at(row), ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
-                val uvField = fields.coordinates(CoordinateSpec.UVDefault)
-                val uv = CoordinateSpec.Input(uvField)
-                // [TEN005-04] [SURF-01] Ordinary equations below retain native operations, shared inputs and exact literal/default presence.
-                val embroideryUVField = fields.coordinates(CoordinateSpec.UV(measurements.value(schema.embroideryUvLayer)))
-                val embroideryUV = CoordinateSpec.Input(embroideryUVField)
-                val selectedEmbroideryUV = if (s[schema.surfaces__name] == "gold_thread") uv else embroideryUV
-
-                val embroideryFields = fields.savedGroup(TextureGroupCallSpec(input = in_embroidery_pattern,
-                    selection = measurements.settings(schema.groupSelection(in_embroidery_pattern)), coordinates = selectedEmbroideryUV, bindings = TextureGroupBindings.Empty,
-                    outputs = SpecList.of(schema.socketGoldMask, schema.socketColourVariation, schema.socketThreadHeight, schema.socketReliefHeight), name = text("Actual saved embroidery_pattern"), occurrence = OccurrenceId.of(row, "embroidery")))
-                val embroidery_gold_mask = embroideryFields.output(schema.socketGoldMask)
-                val embroidery_colour_variation = embroideryFields.output(schema.socketColourVariation)
-                val embroidery_thread_height = embroideryFields.output(schema.socketThreadHeight)
-                val embroidery_relief_height = embroideryFields.output(schema.socketReliefHeight)
-                val goldGrain = fields.divide(fields.subtract(embroidery_colour_variation, scalar(1.0)), measurements.value(schema.gold_source_colour_range))
-                val goldGain = fields.add(scalar(1.0), fields.multiply(goldGrain, measurements.value(schema.gold_fibre_colour_peak_to_peak)))
-                val goldPigment = fields.mix(MixFieldSpec(factor = scalar(1.0), left = measurements.value(schema.gold_base_color_linear), right = fields.input(goldGain), method = ColourMixMethod.Multiply))
-                // [TEN005-05] Thread-only and silk branches keep original pigment, metallic, roughness and physical height equations.
-                var finish: SurfaceRecipe
-                var height: ShaderFieldSpec<Length>
-                if (s[schema.surfaces__name] == "gold_thread") {
-                    height = fields.add(embroidery_thread_height, fields.multiply(goldGrain, measurements.value(schema.gold_source_fibre_height_peak_to_peak_m)))
-                    finish = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured drape " + s[schema.surfaces__name]),
-                        ior = measurements.value(schema.ior), baseColour = fields.input(goldPigment),
-                        metallic = measurements.value(schema.gold_metallic), roughness = measurements.value(schema.gold_roughness)), SurfaceDefaultsRef.NativeFresh)
-                } else {
-
-                    val silkFields = fields.savedGroup(TextureGroupCallSpec(input = in_silk_weave,
-                        selection = measurements.settings(schema.groupSelection(in_silk_weave)), coordinates = uv, bindings = TextureGroupBindings.Empty,
-                        outputs = SpecList.of(schema.socketColourVariation, schema.socketDamaskMask, schema.socketRoughnessVariation, schema.socketWeaveHeight, schema.socketReliefHeight), name = text("Actual saved silk_weave"), occurrence = OccurrenceId.of(row, "silk")))
-                    val silk_colour_variation = silkFields.output(schema.socketColourVariation)
-                    val silk_damask_mask = silkFields.output(schema.socketDamaskMask)
-                    val silk_roughness_variation = silkFields.output(schema.socketRoughnessVariation)
-                    val silk_weave_height = silkFields.output(schema.socketWeaveHeight)
-                    val silk_relief_height = silkFields.output(schema.socketReliefHeight)
-                    val lining = fields.clamp(fields.attribute(AttributeFieldSpec(measurements.value(schema.liningAttribute),
-                        ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault)), method = NativeClampNodeV1)
-                    val region = fields.clamp(fields.attribute(AttributeFieldSpec(measurements.value(schema.embroideryAttribute),
-                        ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault)), method = NativeClampNodeV1)
-                    val geometric = fields.clamp(fields.attribute(AttributeFieldSpec(measurements.value(schema.geometryEmbroideryAttribute),
-                        ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault)), method = NativeClampNodeV1)
-                    val mask = fields.multiply(embroidery_gold_mask, fields.multiply(region, fields.subtract(scalar(1.0), lining)))
-                    val grain = fields.divide(fields.subtract(silk_colour_variation, scalar(1.0)), measurements.value(schema.silk_source_colour_range))
-                    val damask = fields.multiply(fields.subtract(silk_damask_mask, scalar(0.5)), fields.subtract(scalar(1.0), lining))
-                    val gain = fields.add(scalar(1.0), fields.add(fields.multiply(grain, measurements.value(schema.silk_fibre_colour_peak_to_peak)), fields.multiply(damask, measurements.value(schema.silk_damask_colour_peak_to_peak))))
-                    val dyed = fields.mix(MixFieldSpec(factor = scalar(1.0), left = measurements.value(schema.silk_base_color_linear), right = fields.input(gain), method = ColourMixMethod.Multiply))
-                    val colour = fields.mixColour(mask, dyed, goldPigment)
-                    val metallic = fields.multiply(mask, measurements.value(schema.gold_metallic))
-                    val roughBase = fields.add(measurements.value(schema.silk_roughness), fields.multiply(mask, measurements.value(schema.gold_roughness) - measurements.value(schema.silk_roughness)))
-                    val roughness = fields.add(roughBase, fields.multiply(silk_roughness_variation, measurements.value(schema.roughness_variation_weight)))
-                    val sheen = fields.multiply(fields.subtract(scalar(1.0), mask), measurements.value(schema.silk_sheen))
-                    val specular = fields.mixColour(mask, measurements.value(schema.silk_specular_tint_linear), literal(LinearRgba.WHITE))
-                    val silkHeight = fields.add(fields.multiply(silk_weave_height, measurements.value(schema.silk_analytic_weave_weight)), fields.add(fields.multiply(silk_relief_height, fields.subtract(scalar(1.0), lining)), fields.multiply(grain, measurements.value(schema.silk_source_fibre_height_peak_to_peak_m))))
-                    val goldHeight = fields.add(fields.add(embroidery_thread_height, fields.multiply(goldGrain, measurements.value(schema.gold_source_fibre_height_peak_to_peak_m))), fields.multiply(embroidery_relief_height, fields.subtract(scalar(1.0), geometric)))
-                    height = fields.add(fields.multiply(silkHeight, fields.subtract(scalar(1.0), mask)), fields.multiply(goldHeight, mask))
-                    finish = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured drape " + s[schema.surfaces__name]),
-                        ior = measurements.value(schema.ior), baseColour = fields.input(colour), metallic = fields.input(metallic), roughness = fields.input(roughness),
-                        sheen = SheenSpec(fields.input(sheen), measurements.value(schema.silk_sheen_tint_linear), measurements.value(schema.silk_sheen_roughness)),
-                        specularTint = fields.input(specular)), SurfaceDefaultsRef.NativeFresh)
-                }
-                // [TEN005-06] One exact physical Bump; omitted fresh Principled sockets stay unassigned.
-                appearance.finish(finish, SurfaceFinishSpec(bump = BumpSpec(height,
-                    measurements.value(schema.normal_strength), literal(Length.metres(1.0)), name = text("Exact saved physical drape cloth / thread height"))))
-            }
-            val material = materialize(ownedGraph, materialRoles.at(row) )
-            output(outputFor(s[schema.surfaces__entity_id]), material)
+        val values = measurements
+        val declarations = values[schema.bindings].value
+        val outputs = values[schema.outputs].value
+        require(outputs.toList().map { it.get(schema.surfaceFields.name) } == surfaceNames)
+        for ((index, name) in surfaceNames.withIndex()) {
+            require(outputs[index.toLong()].get(schema.surfaceFields.entity) == "$materialEntity.$name")
         }
-        requireScene(SceneRequirement.NativeObjectCountEquals(0L))
+
+        // Each declared texture is checked against its selected saved group before the shader reads it.
+        val silkInput = input(silk).single()
+        val embroideryInput = input(embroidery).single()
+        listOf(silkInput, embroideryInput).forEachIndexed { index, texture ->
+            requireTexture(declarations[index.toLong()], textureNames[index], texture)
+        }
+        val sources = sourceArtifactsProperty("aurora_source_artifacts_json", LargeSequence.of(
+            assemblies.source(silk.key, 0L), assemblies.source(embroidery.key, 0L),
+        ), ConfigurationFormat.JSONSortedKeys)
+        val region = values[schema.geometryRegion].value
+        require(region.get(schema.regionFields.type) == "FLOAT" && region.get(schema.regionFields.domain) == "POINT" &&
+            region.get(schema.regionFields.missing).value == 0.0 && region.get(schema.regionFields.embroidered).value == 1.0 &&
+            region.get(schema.regionFields.lined).value == 1.0 && region.get(schema.regionFields.raised).value == 1.0)
+
+        // Both shaders share the same source receipts, even when gold reads only the embroidery group.
+        val inputs = DrapesTextureInputs(silk, silkInput.address, embroidery, embroideryInput.address)
+        for ((index, role) in listOf(silkRole, goldRole).withIndex()) {
+            val name = surfaceNames[index]
+            val recipe = appearance.graph(role, ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
+                drapesSurface(appearance, this@artistBuild.fields, values, schema, inputs, name)
+            }
+            val material = createMaterial(recipe, role, roleProperties(sources))
+            output(if (name == "crimson_silk") out_crimson_silk else out_gold_thread, material)
+        }
     }
-    // [TEN005-07] Stored metadata is provenance; edited-native shader reconstruction remains unsupported.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    /** Captures the same current material parameter record as the source builder. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    /** Requires the original input declaration and matching exact observed texture entity and owner. */
+    private fun requireTexture(binding: ConfigurationRecord, name: String, texture: ArtworkTextureGroup) {
+        val keys = schema.textureFields
+        val entity = "tenali.court.furnishings.texture.drapes_texture.$name"
+        require(binding.get(keys.input) == name && binding.get(keys.component) == drapesTextureId &&
+            binding.get(keys.version) == "1.0.0" && binding.get(keys.output) == name && binding.get(keys.entity) == entity &&
+            binding.get(keys.measurement) == "court_drapes_texture" && binding.get(keys.parameters) == expectedParameters)
+        fun textProperty(key: String) =
+            (texture.descriptor.properties.properties.single { it.name == key }.value as NativeMetadataValue.Text).value
+        require(texture.address.outputPortId.value == name && textProperty("aurora_entity_id") == entity &&
+            textProperty("aurora_component_id") == drapesTextureId)
+        val captured = textProperty("aurora_parameters_json").toByteArray(Charsets.UTF_8)
+        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(captured))
+        require(digest == expectedStoredParameters) { "Saved drape texture measurement differs for $name." }
     }
+
+    /** Keeps the original visible name and binds the exact exported material entity independently. */
+    private fun materialRole(name: String) = role(name, roleRow(
+        constant("$materialEntity.$name"), constant(name), roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant(drapesMaterialId)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("material")),
+            property("aurora_entity_id", NativeMetadataType.Text, constant("$materialEntity.$name")),
+            parameters,
+            snapshot("aurora_geometry_region_contract_json", "/values/region_binding"),
+            snapshot("aurora_geometry_surface_contract_json", "/values/geometry_surface_contract"),
+        ),
+    ))
+
+    private fun snapshot(name: String, selection: String) = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text(name), FieldPath.parse(selection), ConfigurationFormat.JSONSortedKeys,
+    ))
 }

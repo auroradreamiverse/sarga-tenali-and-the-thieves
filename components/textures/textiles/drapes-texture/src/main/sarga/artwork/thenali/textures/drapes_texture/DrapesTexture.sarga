@@ -33,6 +33,7 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
@@ -122,8 +123,8 @@ class DrapesTexture : ArtistBlenderComponent<DrapesTextureSchema>(DrapesTextureS
     private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
         MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
     ))
-    private val silk = textureRole("silk_weave")
-    private val embroidery = textureRole("embroidery_pattern")
+    private val silk = textureRole("silk_weave", schema.silkExportEntities)
+    private val embroidery = textureRole("embroidery_pattern", schema.embroideryExportEntities)
     private val silkField = fieldRole("silk_weave", 0L)
     private val embroideryField = fieldRole("embroidery_pattern", 1L)
     private val silkPhoto = photoRole("silk-craft")
@@ -217,12 +218,24 @@ class DrapesTexture : ArtistBlenderComponent<DrapesTextureSchema>(DrapesTextureS
         ports.input(name, sourceContract, 1L, CardinalityMax.Finite(1L), setOf(BindingForm.EXISTING_RESOURCE)), null, null,
     ) { ArtworkProjection.resource(sourceContract) }
 
-    /** Keeps the project entity ID, Blender display name and ordered authored sockets on the group. */
-    private fun textureRole(name: String) = role(name, roleRow(
+    /**
+     * Keeps the original exported entity and socket record on each saved group.
+     * Reuse combines those declarations with the verified texture file and digest.
+     */
+    private fun textureRole(name: String, entities: SchemaField<LargeSequence<String>>) = role(name, roleRow(
         constant("$drapesEntity.$name"), constant(name), roleProperties(
             property("aurora_component_id", NativeMetadataType.Text, constant(drapesComponentId)),
             property("aurora_component_type", NativeMetadataType.Text, constant("texture")),
             property("aurora_entity_id", NativeMetadataType.Text, constant("$drapesEntity.$name")),
+            property("input_id", NativeMetadataType.Text, constant(name)),
+            property("component_id", NativeMetadataType.Text, constant(drapesComponentId)),
+            property("component_version", NativeMetadataType.Text, constant("1.0.0")),
+            property("output_name", NativeMetadataType.Text, constant(name)),
+            property("blend_path", NativeMetadataType.Text, constant(
+                "assets/thenali/royal_court/furnishings/1.0.0/textures/drapes-texture_$name.blend",
+            )),
+            property("entity_ids", NativeMetadataType.primitiveList(schema.outputEntityList), from(entities)),
+            property("sockets", NativeMetadataType.primitiveList(schema.channelList), from(schema.channels)),
             property("source_sha256", NativeMetadataType.Text, constant(craftPin)),
             property("aurora_sockets_json", NativeMetadataType.encodedField(schema.channels, ConfigurationFormat.JSON),
                 from(schema.channels)),
