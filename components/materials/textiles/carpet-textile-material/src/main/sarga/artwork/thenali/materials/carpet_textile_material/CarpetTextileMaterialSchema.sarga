@@ -1,471 +1,112 @@
 package artwork.thenali.materials.carpet_textile_material
 
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.ConfigurationSchema
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.IntegerType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.LengthType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.ListType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.RecordType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.ScalarType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.StringType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.FieldPath
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourceNumericKind
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourcePrefixRun
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourceProperty
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourceShape
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
-// [TEN002-01] Schema owns all typed fields and the complete frozen required/branch/tuple/range contract.
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val rgb = ListType(scalar, minimum = 3L, maximum = 3L)
+private val text = StringType(1L)
+
+/** Identifies an exact texture producer, output, entity and immutable measurement record. */
+class CarpetMaterialTextureSource : ConfigurationSchema() {
+    val input = required("input_id", text)
+    val component = required("component_id", text)
+    val version = required("version", text)
+    val output = required("source_output", text)
+    val entity = required("entity_id", text)
+    val measurement = required("measurement_id", text)
+    val parameters = required("parameters_sha256", text)
+}
+
+/** The authored light-space colours retained alongside the working linear values. */
+class CarpetSourceColours : ConfigurationSchema() {
+    val pile = required("pile", rgb)
+    val gold = required("gold", rgb)
+    val backing = required("backing", rgb)
+}
+
+/** Specifies which geometry attribute suppresses duplicate raised embroidery relief. */
+class CarpetGeometryRegion : ConfigurationSchema() {
+    val attribute = required("geometry_embroidery_attribute", text)
+    val type = required("type", text)
+    val domain = required("domain", text)
+    val missing = required("default_missing_value", scalar)
+    val raised = required("raised_geometry_present_value", scalar)
+}
+
+/** Captures the exact original gold atlas dimensions and physical development bounds. */
+class CarpetGeometrySurface : ConfigurationSchema() {
+    val texture = required("texture_entity_id", text)
+    val width = required("physical_width_m", metres)
+    val length = required("developed_length_m", metres)
+    val origin = required("uv_origin", text)
+    val relief = required("gold_relief_m", metres)
+    val policy = required("policy", text)
+    val mask = required("mask_image_entity_id", text)
+    val dimensions = required("field_dimensions_px", ListType(IntegerType(), minimum = 2L, maximum = 2L))
+    val bounds = required("physical_bounds_x_s_m", ListType(metres, minimum = 4L, maximum = 4L))
+    val channels = required("field_channels", ListType(text, minimum = 4L, maximum = 4L))
+    val maskIndex = required("mask_channel_index", IntegerType())
+    val motifCount = required("actual_motif_count", IntegerType())
+    val toneScale = required("gold_tone_scale", scalar)
+}
+
+/** Stores one material's original visible name and stable entity. */
+class CarpetMaterialSurface : ConfigurationSchema() {
+    val name = required("name", text)
+    val entity = required("entity_id", text)
+}
+
+/** Admits the complete original material record and all three source texture declarations. */
 class CarpetTextileMaterialSchema : ConfigurationSchema() {
-    val visual_authority = field("values.visual_authority", StringType(), required = false)
-    val texture_bindings_record = RecordType("texture_bindings")
-    val texture_bindings__input_id = texture_bindings_record.field("input_id", ModelInputType(), presence = FieldPresence
-        .OPTIONAL)
-    val texture_bindings__component_id = texture_bindings_record.field("component_id", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val texture_bindings__version = texture_bindings_record.field("version", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val texture_bindings__source_output = texture_bindings_record.field("source_output", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val texture_bindings__entity_id = texture_bindings_record.field("entity_id", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val texture_bindings__measurement_id = texture_bindings_record.field("measurement_id", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val texture_bindings__parameters_sha256 = texture_bindings_record.field("parameters_sha256", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val texture_bindings = field(
-        "values.texture_bindings",
-        ListType(texture_bindings_record, minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val source_colours_srgb_record = RecordType("source_colours_srgb")
-    val source_colours_srgb__pile = source_colours_srgb_record.field(
-        "pile",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val source_colours_srgb__gold = source_colours_srgb_record.field(
-        "gold",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val source_colours_srgb__backing = source_colours_srgb_record.field(
-        "backing",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val source_colours_srgb = field(
-        "values.source_colours_srgb",
-        source_colours_srgb_record,
-        required = false
-    )
-    val pile_base_color_linear = field(
-        "values.pile_base_color_linear",
-        ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne),
-        required = false
-    )
-    val gold_base_color_linear = field(
-        "values.gold_base_color_linear",
-        ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne),
-        required = false
-    )
-    val backing_base_color_linear = field(
-        "values.backing_base_color_linear",
-        ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne),
-        required = false
-    )
-    val pile_roughness = field(
-        "values.pile_roughness",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val pile_sheen = field(
-        "values.pile_sheen",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val pile_sheen_roughness = field(
-        "values.pile_sheen_roughness",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val pile_specular_tint_linear = field(
-        "values.pile_specular_tint_linear",
-        ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne),
-        required = false
-    )
-    val pile_sheen_tint_linear = field(
-        "values.pile_sheen_tint_linear",
-        ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne),
-        required = false
-    )
-    val pile_fibre_colour_peak_to_peak = field(
-        "values.pile_fibre_colour_peak_to_peak",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val pile_damask_colour_peak_to_peak = field(
-        "values.pile_damask_colour_peak_to_peak",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val pile_analytic_weave_weight = field(
-        "values.pile_analytic_weave_weight",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val pile_height_weight = field(
-        "values.pile_height_weight",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val pile_source_fibre_height_peak_to_peak_m = field(
-        "values.pile_source_fibre_height_peak_to_peak_m",
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val pile_source_colour_range = field(
-        "values.pile_source_colour_range",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val backing_colour_peak_to_peak = field(
-        "values.backing_colour_peak_to_peak",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val backing_source_colour_range = field(
-        "values.backing_source_colour_range",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val backing_roughness = field(
-        "values.backing_roughness",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val gold_metallic = field(
-        "values.gold_metallic",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val gold_roughness = field(
-        "values.gold_roughness",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val ior = field(
-        "values.ior",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val normal_strength = field(
-        "values.normal_strength",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val region_binding_record = RecordType("region_binding")
-    val region_binding__geometry_embroidery_attribute = region_binding_record.field("geometry_embroidery_attribute", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val region_binding__type = region_binding_record.field("type", StringType(), required = false)
-    val region_binding__domain = region_binding_record.field("domain", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val region_binding__default_missing_value = region_binding_record.field(
-        "default_missing_value",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val region_binding__raised_geometry_present_value = region_binding_record.field(
-        "raised_geometry_present_value",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val region_binding = field("values.region_binding", region_binding_record, required = false)
-    val geometry_surface_contract_record = RecordType("geometry_surface_contract")
-    val geometry_surface_contract__texture_entity_id = geometry_surface_contract_record.field("texture_entity_id", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val geometry_surface_contract__physical_width_m = geometry_surface_contract_record.field(
-        "physical_width_m",
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val geometry_surface_contract__developed_length_m = geometry_surface_contract_record.field(
-        "developed_length_m",
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val geometry_surface_contract__uv_origin = geometry_surface_contract_record.field("uv_origin", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val geometry_surface_contract__gold_relief_m = geometry_surface_contract_record.field("gold_relief_m", LengthType(LengthUnit
-        .METRE), required = false)
-    val geometry_surface_contract__policy = geometry_surface_contract_record.field("policy", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val geometry_surface_contract__mask_image_entity_id = geometry_surface_contract_record.field("mask_image_entity_id", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val geometry_surface_contract__field_dimensions_px = geometry_surface_contract_record.field(
-        "field_dimensions_px",
-        ListType(IntegerType(), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val geometry_surface_contract__physical_bounds_x_s_m = geometry_surface_contract_record.field(
-        "physical_bounds_x_s_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 4L, maximum = 4L),
-        required = false
-    )
-    val geometry_surface_contract__field_channels = geometry_surface_contract_record.field(
-        "field_channels",
-        ListType(StringType(), minimum = 4L, maximum = 4L),
-        required = false
-    )
-    val geometry_surface_contract__mask_channel_index = geometry_surface_contract_record.field("mask_channel_index", IntegerType
-        .int64(), required = false)
-    val geometry_surface_contract__actual_motif_count = geometry_surface_contract_record.field("actual_motif_count", IntegerType
-        .int64(), required = false)
-    val geometry_surface_contract__gold_tone_scale = geometry_surface_contract_record.field(
-        "gold_tone_scale",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val geometry_surface_contract = field(
-        "values.geometry_surface_contract",
-        geometry_surface_contract_record,
-        required = false
-    )
-    val surfaces_record = RecordType("surfaces")
-    val surfaces__name = surfaces_record.field("name", StringType(), required = false)
-    val surfaces__entity_id = surfaces_record.field("entity_id", StringType(), required = false)
-    val surfaces = field(
-        "values.surfaces",
-        ListType(surfaces_record, minimum = 3L, maximum = 3L),
-        required = false
-    )
-    // 07 p34 typed socket set; every projection is checked against its one owned saved-group call.
-    val socketGoldTone = TypedSocketKey(SocketName("gold_tone"), ScalarType.binary64(), Output)
-    val socketGoldMask = TypedSocketKey(SocketName("gold_mask"), ScalarType.binary64(), Output)
-    val socketThreadHeight = TypedSocketKey(SocketName("thread_height"), LengthType(LengthUnit.METRE), Output)
-    val socketReliefHeight = TypedSocketKey(SocketName("relief_height"), LengthType(LengthUnit.METRE), Output)
-    val socketColourVariation = TypedSocketKey(SocketName("colour_variation"), ScalarType.binary64(), Output)
-    val socketWeaveHeight = TypedSocketKey(SocketName("weave_height"), LengthType(LengthUnit.METRE), Output)
-    val socketDamaskMask = TypedSocketKey(SocketName("damask_mask"), ScalarType.binary64(), Output)
-    val socketPileHeight = TypedSocketKey(SocketName("pile_height"), LengthType(LengthUnit.METRE), Output)
+    private val values = scope("values")
+    private val textures = RecordType(CarpetMaterialTextureSource::class)
+    private val region = RecordType(CarpetGeometryRegion::class)
+    private val surfaces = RecordType(CarpetMaterialSurface::class)
 
-    val sourceOccurrences = DeclaredInputOccurrenceRef.rows(texture_bindings, rowBindings(texture_bindings_record) {
-        DeclaredInputOccurrenceRef.bind(input = fromRow(texture_bindings__input_id), output = fromRow(texture_bindings__source_output), entity = fromRow(texture_bindings__entity_id))
-    })
-    val sourceRequirements = SourceRequirement.rows(texture_bindings, rowBindings(texture_bindings_record) {
-        SourceRequirement.bind(source = admittedInputBinding(fromRow(texture_bindings__input_id)), expectations = SourceExpectations.bind(checks = specRows(
-            SourceCheck.MetadataEquals.bind(ArtifactSourceKey.ProducerComponentId, fromRow(texture_bindings__component_id)),
-            SourceCheck.MetadataEquals.bind(ArtifactSourceKey.ProducerVersion, fromRow(texture_bindings__version)),
-            SourceCheck.MetadataEquals.bind(ArtifactSourceKey.OutputId, fromRow(texture_bindings__source_output)),
-            SourceCheck.MetadataEquals.bind(ArtifactSourceKey.EntityId, fromRow(texture_bindings__entity_id)),
-            SourceCheck.MetadataEquals.bind(MetadataKey.nativeProperty<String>("aurora_component_id"), fromRow(texture_bindings__component_id)),
-            SourceCheck.ConfigurationHash.bind(MetadataKey.configurationSnapshot("aurora_parameters_json"), fromRow(texture_bindings__parameters_sha256), CanonicalJSONSortedCompactUTF8SHA256)),
-            selection = ExactlyOneEntity, sourceBytes = VerifyActualArtifactDigest, containers = AppendAllGroupsDeduplicateByDigest))
-    })
-    fun groupSelection(port: InputPortKey<ArtworkTextureGroup>) = lastRowBinding(texture_bindings,
-        key = texture_bindings__input_id, equals = constant(port), rows = rowBindings(texture_bindings_record) {
-            SourceGroupSelection.bind(entity = fromRow(texture_bindings__entity_id), group = GroupIdentity.bind(
-                component = fromRow(texture_bindings__component_id), version = fromRow(texture_bindings__version), output = fromRow(texture_bindings__source_output)))
-        })
-    val geometryEmbroideryAttribute = field("values.region_binding.geometry_embroidery_attribute", StringType())
+    internal val textureFields get() = textures.schema
+    internal val regionFields get() = region.schema
+    internal val surfaceFields get() = surfaces.schema
 
-    private val sourceShape0 = SourceShape.Text()
-    private val sourceShape1 = SourceShape.Reject
-    private val sourceShape2 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("input_id", sourceShape0),
-            SourceProperty("component_id", sourceShape0),
-            SourceProperty("version", sourceShape0),
-            SourceProperty("source_output", sourceShape0),
-            SourceProperty("entity_id", sourceShape0),
-            SourceProperty("measurement_id", sourceShape0),
-            SourceProperty("parameters_sha256", sourceShape0)
-        ),
-        required = setOf(
-            "input_id",
-            "component_id",
-            "version",
-            "source_output",
-            "entity_id",
-            "measurement_id",
-            "parameters_sha256"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape3 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape2, 3L)),
-        items = sourceShape1,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape4 = SourceShape.Numeric(kind = SourceNumericKind.NUMBER)
-    private val sourceShape5 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape4, 3L)),
-        items = sourceShape1,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape6 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("pile", sourceShape5),
-            SourceProperty("gold", sourceShape5),
-            SourceProperty("backing", sourceShape5)
-        ),
-        required = setOf("pile", "gold", "backing"),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape7 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("geometry_embroidery_attribute", sourceShape0),
-            SourceProperty("type", sourceShape0),
-            SourceProperty("domain", sourceShape0),
-            SourceProperty("default_missing_value", sourceShape4),
-            SourceProperty("raised_geometry_present_value", sourceShape4)
-        ),
-        required = setOf(
-            "geometry_embroidery_attribute",
-            "type",
-            "domain",
-            "default_missing_value",
-            "raised_geometry_present_value"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape8 = SourceShape.Numeric(kind = SourceNumericKind.INTEGER)
-    private val sourceShape9 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape8, 2L)),
-        items = sourceShape1,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape10 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape4, 4L)),
-        items = sourceShape1,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape11 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape0, 4L)),
-        items = sourceShape1,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape12 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("texture_entity_id", sourceShape0),
-            SourceProperty("physical_width_m", sourceShape4),
-            SourceProperty("developed_length_m", sourceShape4),
-            SourceProperty("uv_origin", sourceShape0),
-            SourceProperty("gold_relief_m", sourceShape4),
-            SourceProperty("policy", sourceShape0),
-            SourceProperty("mask_image_entity_id", sourceShape0),
-            SourceProperty("field_dimensions_px", sourceShape9),
-            SourceProperty("physical_bounds_x_s_m", sourceShape10),
-            SourceProperty("field_channels", sourceShape11),
-            SourceProperty("mask_channel_index", sourceShape8),
-            SourceProperty("actual_motif_count", sourceShape8),
-            SourceProperty("gold_tone_scale", sourceShape4)
-        ),
-        required = setOf(
-            "texture_entity_id",
-            "physical_width_m",
-            "developed_length_m",
-            "uv_origin",
-            "gold_relief_m",
-            "policy",
-            "mask_image_entity_id",
-            "field_dimensions_px",
-            "physical_bounds_x_s_m",
-            "field_channels",
-            "mask_channel_index",
-            "actual_motif_count",
-            "gold_tone_scale"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape13 = SourceShape.ObjectShape(
-        properties = listOf(SourceProperty("name", sourceShape0), SourceProperty("entity_id", sourceShape0)),
-        required = setOf("name", "entity_id"),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape14 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape13, 3L)),
-        items = sourceShape1,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape15 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("visual_authority", sourceShape0),
-            SourceProperty("texture_bindings", sourceShape3),
-            SourceProperty("source_colours_srgb", sourceShape6),
-            SourceProperty("pile_base_color_linear", sourceShape5),
-            SourceProperty("gold_base_color_linear", sourceShape5),
-            SourceProperty("backing_base_color_linear", sourceShape5),
-            SourceProperty("pile_roughness", sourceShape4),
-            SourceProperty("pile_sheen", sourceShape4),
-            SourceProperty("pile_sheen_roughness", sourceShape4),
-            SourceProperty("pile_specular_tint_linear", sourceShape5),
-            SourceProperty("pile_sheen_tint_linear", sourceShape5),
-            SourceProperty("pile_fibre_colour_peak_to_peak", sourceShape4),
-            SourceProperty("pile_damask_colour_peak_to_peak", sourceShape4),
-            SourceProperty("pile_analytic_weave_weight", sourceShape4),
-            SourceProperty("pile_height_weight", sourceShape4),
-            SourceProperty("pile_source_fibre_height_peak_to_peak_m", sourceShape4),
-            SourceProperty("pile_source_colour_range", sourceShape4),
-            SourceProperty("backing_colour_peak_to_peak", sourceShape4),
-            SourceProperty("backing_source_colour_range", sourceShape4),
-            SourceProperty("backing_roughness", sourceShape4),
-            SourceProperty("gold_metallic", sourceShape4),
-            SourceProperty("gold_roughness", sourceShape4),
-            SourceProperty("ior", sourceShape4),
-            SourceProperty("normal_strength", sourceShape4),
-            SourceProperty("region_binding", sourceShape7),
-            SourceProperty("geometry_surface_contract", sourceShape12),
-            SourceProperty("surfaces", sourceShape14)
-        ),
-        required = setOf(
-            "visual_authority",
-            "texture_bindings",
-            "source_colours_srgb",
-            "pile_base_color_linear",
-            "gold_base_color_linear",
-            "backing_base_color_linear",
-            "pile_roughness",
-            "pile_sheen",
-            "pile_sheen_roughness",
-            "pile_specular_tint_linear",
-            "pile_sheen_tint_linear",
-            "pile_fibre_colour_peak_to_peak",
-            "pile_damask_colour_peak_to_peak",
-            "pile_analytic_weave_weight",
-            "pile_height_weight",
-            "pile_source_fibre_height_peak_to_peak_m",
-            "pile_source_colour_range",
-            "backing_colour_peak_to_peak",
-            "backing_source_colour_range",
-            "backing_roughness",
-            "gold_metallic",
-            "gold_roughness",
-            "ior",
-            "normal_strength",
-            "region_binding",
-            "geometry_surface_contract",
-            "surfaces"
-        ),
-        additionalProperties = sourceShape1
-    )
+    val authority = values.required("visual_authority", text)
+    val bindings = values.required("texture_bindings", ListType(textures, minimum = 3L, maximum = 3L))
+    val sourceColours = values.required("source_colours_srgb", RecordType(CarpetSourceColours::class))
+    val pileColour = values.required("pile_base_color_linear", rgb)
+    val goldColour = values.required("gold_base_color_linear", rgb)
+    val backingColour = values.required("backing_base_color_linear", rgb)
+    val pileRoughness = values.required("pile_roughness", scalar)
+    val sheen = values.required("pile_sheen", scalar)
+    val sheenRoughness = values.required("pile_sheen_roughness", scalar)
+    val pileSpecularTint = values.required("pile_specular_tint_linear", rgb)
+    val pileSheenTint = values.required("pile_sheen_tint_linear", rgb)
+    val pileFibreColour = values.required("pile_fibre_colour_peak_to_peak", scalar)
+    val pileDamaskColour = values.required("pile_damask_colour_peak_to_peak", scalar)
+    val pileWeaveWeight = values.required("pile_analytic_weave_weight", scalar)
+    val pileHeightWeight = values.required("pile_height_weight", scalar)
+    val pileFibreHeight = values.required("pile_source_fibre_height_peak_to_peak_m", metres)
+    val pileColourRange = values.required("pile_source_colour_range", scalar)
+    val backingColourWeight = values.required("backing_colour_peak_to_peak", scalar)
+    val backingColourRange = values.required("backing_source_colour_range", scalar)
+    val backingRoughness = values.required("backing_roughness", scalar)
+    val goldMetallic = values.required("gold_metallic", scalar)
+    val goldRoughness = values.required("gold_roughness", scalar)
+    val ior = values.required("ior", scalar)
+    val normalStrength = values.required("normal_strength", scalar)
+    val geometryRegion = values.required("region_binding", region)
+    val geometrySurface = values.required("geometry_surface_contract", RecordType(CarpetGeometrySurface::class))
+    val outputs = values.required("surfaces", ListType(surfaces, minimum = 3L, maximum = 3L))
+
     init {
-        fixed("schema_version", IntegerType(), 1L)
-        field("measurement_id", StringType())
-        fixed("component.id", StringType(), "tenali-court-carpet-textile-material")
-        fixed("component.version", StringType(), "1.0.0")
-        constrainSource(FieldPath.parse("values"), sourceShape15)
-        rejectUndeclaredAttributes()
+        metadata("schema_version", "measurement_id", "component")
+        constructionValues("values")
     }
 }

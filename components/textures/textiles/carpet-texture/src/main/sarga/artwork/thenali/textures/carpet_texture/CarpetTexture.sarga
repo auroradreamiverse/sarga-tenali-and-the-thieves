@@ -38,7 +38,9 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.model.Configu
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
@@ -124,9 +126,9 @@ class CarpetTexture : ArtistBlenderComponent<CarpetTextureSchema>(CarpetTextureS
     private val craftFile = photoPort("source-image-1")
 
     private val parameters = snapshot("aurora_parameters_json", "/values")
-    private val pile = textureRole("pile_weave", "pile", overviewPin)
-    private val gold = textureRole("gold_pattern", "gold", overviewPin)
-    private val backing = textureRole("backing_weave", "backing", craftPin)
+    private val pile = textureRole("pile_weave", "pile", overviewPin, schema.pileEntities, schema.pileSockets)
+    private val gold = textureRole("gold_pattern", "gold", overviewPin, schema.goldEntities, schema.goldSockets)
+    private val backing = textureRole("backing_weave", "backing", craftPin, schema.backingEntities, schema.backingSockets)
     private val pileRelief = fieldRole("carpet_pile_weave_periodic_field", "pile_weave.field", overviewPin)
     private val backingRelief = fieldRole("carpet_backing_weave_periodic_field", "backing_weave.field", craftPin)
     private val embroideryAtlas = fieldRole("carpet_physical_gold_layout", "gold_pattern.layout", overviewPin,
@@ -248,12 +250,27 @@ class CarpetTexture : ArtistBlenderComponent<CarpetTextureSchema>(CarpetTextureS
         ports.input(name, sourceContract, 1L, CardinalityMax.Finite(1L), setOf(BindingForm.EXISTING_RESOURCE)), null, null,
     ) { ArtworkProjection.resource(sourceContract) }
 
-    /** Sets the stable entity identifier separately from the native group name. */
-    private fun textureRole(name: String, variant: String, pin: String) = role(name, roleRow(
+    /**
+     * Gives each saved texture the original runner declaration for its output.
+     * The SDK combines these declaration values with the actual admitted file and digest at reuse time.
+     */
+    private fun textureRole(
+        name: String, variant: String, pin: String, entities: SchemaField<LargeSequence<String>>,
+        sockets: SchemaField<LargeSequence<String>>,
+    ) = role(name, roleRow(
         constant("$carpetEntity.$name"), constant(name), roleProperties(
             property("aurora_component_id", NativeMetadataType.Text, constant(carpetComponentId)),
             property("aurora_component_type", NativeMetadataType.Text, constant("texture")),
             property("aurora_entity_id", NativeMetadataType.Text, constant("$carpetEntity.$name")),
+            property("input_id", NativeMetadataType.Text, constant(name)),
+            property("component_id", NativeMetadataType.Text, constant(carpetComponentId)),
+            property("component_version", NativeMetadataType.Text, constant("1.0.0")),
+            property("output_name", NativeMetadataType.Text, constant(name)),
+            property("blend_path", NativeMetadataType.Text, constant(
+                "assets/thenali/royal_court/furnishings/1.0.0/textures/carpet-texture_$name.blend",
+            )),
+            property("entity_ids", NativeMetadataType.primitiveList(schema.savedOutputEntities), from(entities)),
+            property("sockets", NativeMetadataType.primitiveList(schema.savedOutputSockets), from(sockets)),
             property("source_sha256", NativeMetadataType.Text, constant(pin)),
             parameters,
             snapshot("variant_parameters_json", "/values/$variant"),

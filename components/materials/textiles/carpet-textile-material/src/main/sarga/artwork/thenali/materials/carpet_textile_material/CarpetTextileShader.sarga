@@ -1,0 +1,173 @@
+package artwork.thenali.materials.carpet_textile_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDescriptor
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SheenSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkInputKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldDomain
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ColourMixMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.clamp
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.blender.model.BlenderNodeGroupAsset
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeAddress
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SurfaceRecipe
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+
+private typealias CarpetScalar = ShaderFieldSpec<FiniteScalar>
+private typealias CarpetGroupPort = ArtworkInputKey<BlenderNodeGroupAsset, ArtworkTextureGroup>
+
+/** Identifies the three actually admitted ordered texture groups, independent of their Blender labels. */
+internal data class CarpetTextureInputs(
+    val pile: CarpetGroupPort, val pileAddress: NativeAddress,
+    val gold: CarpetGroupPort, val goldAddress: NativeAddress,
+    val backing: CarpetGroupPort, val backingAddress: NativeAddress,
+)
+
+private fun inputInterface(vararg names: String) = TextureGroupInterface(
+    listOf(TextureInputSlot(SocketId("coordinates"), SocketName("Coordinates (metres)"),
+        ShaderFieldOutput.ScalarVector, null, CoordinateSpaceId("uv"))),
+    names.map { name ->
+        val type = if ("colour" in name) ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
+        TextureOutputSlot(SocketId(name), SocketName(name), type)
+    },
+)
+
+internal val carpetPileInterface = inputInterface("reference_colour", "damask_mask", "weave_height", "pile_height", "colour_variation")
+internal val carpetGoldInterface = inputInterface(
+    "gold_mask", "motif_mask", "border_mask", "relief_height", "thread_height",
+    "reference_motif_colour", "reference_border_colour", "gold_tone",
+)
+internal val carpetBackingInterface = inputInterface("reference_colour", "weave_height", "colour_variation")
+
+/**
+ * Builds one original material using the native Principled patch and exact saved field calls.
+ * All saved groups use the same Blender UV vector carrying the carpet's developed metre coordinates.
+ */
+internal fun carpetSurface(
+    appearance: BlenderArtwork.Appearance, fields: PreparedBlenderFields, values: Measurements,
+    schema: CarpetTextileMaterialSchema, inputs: CarpetTextureInputs, name: String,
+): SurfaceRecipe<MaterialDescriptor, MaterialDescriptor> {
+    val uv = CoordinateSpec.ScalarVectorInput(fields.coordinates(CoordinateSpec.UVDefault))
+    fun scalarKey(name: String) = TypedSocketKey(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+    fun call(port: CarpetGroupPort, address: NativeAddress, name: String, vararg outputs: TypedSocketKey<*>) =
+        fields.savedGroup(TextureGroupCallSpec(port, SourceGroupSelection(address), uv,
+            outputs = LargeSequence.inline(outputs.toList()), name = ArtistValues.literal("Actual saved $name")))
+    val tone = scalarKey("gold_tone")
+    val mask = scalarKey("gold_mask")
+    val thread = scalarKey("thread_height")
+    val relief = scalarKey("relief_height")
+    // The original texture publishes grayscale variation on an RGBA socket.
+    val variation = TypedSocketKey(SocketId("colour_variation"), SocketName("colour_variation"),
+        ShaderFieldOutput.Colour, SocketDirection.OUTPUT)
+    val weave = scalarKey("weave_height")
+    val pile = scalarKey("pile_height")
+    val damask = scalarKey("damask_mask")
+
+    val scalar = ArtistValues::scalar
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val bumpDistance = ArtistValues.literal(Length.meters(1.0), Types.length, registry, context)
+    fun colour(components: LargeSequence<FiniteScalar>) =
+        ObservedRgbVector(components[0L].value, components[1L].value, components[2L].value).asLinearRGB()
+    fun pigment(source: LargeSequence<FiniteScalar>, gain: CarpetScalar) =
+        fields.mixColour(scalar(1.0), colour(source), fields.scalarToColour(gain), method = ColourMixMethod.NativeMultiplyRGB)
+    fun bump(height: CarpetScalar) = appearance.bumpNormal(BumpSpec(height, values[schema.normalStrength],
+        bumpDistance, name = ArtistValues.literal("Actual saved metre-scale carpet pile / yarn")))
+
+    // The source creates this gold group and its pigment multiply for each material.
+    val gold = call(inputs.gold, inputs.goldAddress, "gold_pattern", tone, mask, thread, relief)
+    val goldPigment = pigment(values[schema.goldColour].value, gold.output(tone))
+    val ior = values[schema.ior]
+    val nativeShaderName = ArtistValues.literal("Measured carpet $name")
+    // The original leaves subsurface inactive and retains Blender's 0.05-metre socket value.
+    val subsurface = SubsurfaceSpec(scale = ArtistValues.literal(Length.meters(.05), Types.length, registry, context))
+
+    return when (name) {
+        "gold_yarn" -> appearance.principled(
+            PrincipledSpec(ArtistValues.literal(name), fields.input(goldPigment), values[schema.goldMetallic],
+                values[schema.goldRoughness], ior, scalar(0.0), shaderName = nativeShaderName, subsurface = subsurface),
+            bump(gold.output(thread)),
+        )
+        "woven_backing" -> {
+            val cloth = call(inputs.backing, inputs.backingAddress, "backing_weave", variation, weave)
+            val grain = fields.divide(fields.subtract(fields.colourToScalar(cloth.output(variation)), scalar(1.0)), values[schema.backingColourRange])
+            val gain = fields.add(scalar(1.0), fields.multiply(grain, values[schema.backingColourWeight]))
+            val backingPigment = pigment(values[schema.backingColour].value, gain)
+            appearance.principled(
+                PrincipledSpec(ArtistValues.literal(name), fields.input(backingPigment), scalar(0.0),
+                    values[schema.backingRoughness], ior, scalar(0.0), shaderName = nativeShaderName, subsurface = subsurface),
+                bump(cloth.output(weave)),
+            )
+        }
+        else -> {
+            val cloth = call(inputs.pile, inputs.pileAddress, "pile_weave", variation, damask, weave, pile)
+            val goldMask = gold.output(mask)
+            val grain = fields.divide(fields.subtract(fields.colourToScalar(cloth.output(variation)), scalar(1.0)), values[schema.pileColourRange])
+            val fibre = fields.multiply(grain, values[schema.pileFibreColour])
+            val damaskColour = fields.multiply(fields.subtract(cloth.output(damask), scalar(.5)), values[schema.pileDamaskColour])
+            val dyed = pigment(values[schema.pileColour].value, fields.add(scalar(1.0), fields.add(fibre, damaskColour)))
+            val base = fields.mixColour(goldMask, dyed, goldPigment)
+            val metallic = fields.multiply(goldMask, values[schema.goldMetallic])
+            val roughnessDelta = values[schema.goldRoughness].value.value - values[schema.pileRoughness].value.value
+            val roughness = fields.add(values[schema.pileRoughness], fields.multiply(goldMask, scalar(roughnessDelta)))
+            val tint = fields.mixColour(goldMask, colour(values[schema.pileSpecularTint].value),
+                ObservedRgbVector(1.0, 1.0, 1.0).asLinearRGB())
+            val sheen = fields.multiply(fields.subtract(scalar(1.0), goldMask), values[schema.sheen])
+
+            // The numeric geometry attribute suppresses duplicate raised relief while retaining yarn micro-height.
+            val region = values[schema.geometryRegion].value
+            val raised = fields.clamp(fields.attribute(AttributeFieldSpec(
+                ArtistValues.literal(region.get(schema.regionFields.attribute)), ShaderFieldOutput.Scalar,
+                AttributeFieldDomain.Geometry, AttributeOutput.Factor,
+            )))
+            val fibreHeight = fields.multiply(grain, scalar(values[schema.pileFibreHeight].value.inMeters()))
+            val pileHeight = fields.add(fields.multiply(cloth.output(weave), values[schema.pileWeaveWeight]),
+                fields.add(fields.multiply(cloth.output(pile), values[schema.pileHeightWeight]), fibreHeight))
+            val pileOnly = fields.multiply(pileHeight, fields.subtract(scalar(1.0), goldMask))
+            val yarn = fields.multiply(gold.output(thread), goldMask)
+            val embroidery = fields.multiply(gold.output(relief), fields.subtract(scalar(1.0), raised))
+            val height = fields.add(pileOnly, fields.add(yarn, embroidery))
+            appearance.principled(
+                PrincipledSpec(ArtistValues.literal(name), fields.input(base), fields.input(metallic),
+                    fields.input(roughness), ior, scalar(0.0), shaderName = nativeShaderName, subsurface = subsurface,
+                    specularTint = fields.input(tint),
+                    sheen = SheenSpec(fields.input(sheen), colour(values[schema.pileSheenTint].value),
+                        values[schema.sheenRoughness])),
+                bump(height),
+            )
+        }
+    }
+}
