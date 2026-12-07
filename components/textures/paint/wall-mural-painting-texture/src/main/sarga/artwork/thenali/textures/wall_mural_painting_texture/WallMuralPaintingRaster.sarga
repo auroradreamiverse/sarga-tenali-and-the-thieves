@@ -1,0 +1,134 @@
+package artwork.thenali.textures.wall_mural_painting_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageRowOrder
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+import kotlin.math.floor
+
+/** One corner of the original affine crop in the original PNG's pixel lattice. */
+internal data class MuralPixel(val x: Double, val y: Double) {
+    operator fun plus(other: MuralPixel) = MuralPixel(x + other.x, y + other.y)
+    operator fun minus(other: MuralPixel) = MuralPixel(x - other.x, y - other.y)
+}
+
+/** Linear-light paint and the complementary data masks in two independently packed images. */
+internal data class WallMuralImages(val paint: ImageRecipe, val masks: ImageRecipe)
+
+/**
+ * Recreates the mural's authored affine sampling and chroma math from the pinned PNG.
+ * Only the crop and its bilinear neighbours are read from the SDK source. Both output
+ * images are packed through the SDK in the original row order and at full size.
+ */
+internal fun bakeWallMural(
+    images: PreparedImages, storage: OwnedBufferStore, source: RasterField<EncodedColour>,
+    quad: List<MuralPixel>, width: Int, height: Int, low: Double, high: Double,
+): WallMuralImages {
+    require(quad.size == 4 && width > 0 && height > 0 && high > low)
+
+    // Bound the admitted pixel read to the exact crop and its bilinear neighbours.
+    val origin = quad[0]
+    val along = quad[1] - origin
+    val across = quad[3] - origin
+    val corners = listOf(origin, origin + along, origin + across, origin + along + across)
+    val left = floor(corners.minOf { it.x } - 0.5).toInt()
+    val top = floor(corners.minOf { it.y } - 0.5).toInt()
+    val right = floor(corners.maxOf { it.x } - 0.5).toInt() + 1
+    val bottom = floor(corners.maxOf { it.y } - 0.5).toInt() + 1
+    val sourceSize = source.grid.shape
+    require(left >= 0 && top >= 0 && right < sourceSize.width && bottom < sourceSize.height)
+    val stride = Math.addExact(Math.subtractExact(right, left), 1)
+    val count = Math.multiplyExact(Math.multiplyExact(stride, Math.addExact(Math.subtractExact(bottom, top), 1)), 3)
+    val resident = Math.addExact(count.toLong() * Float.SIZE_BYTES, width.toLong() * 3 * Double.SIZE_BYTES)
+
+    return storage.capacity.reserve("resident", resident).use {
+        val words = FloatArray(count)
+        var index = 0
+        for (row in top..bottom) {
+            storage.checkActive()
+            for (column in left..right) {
+                val pixel = source[row.toLong(), column.toLong()]
+                words[index++] = pixel.red.value.toFloat()
+                words[index++] = pixel.green.value.toFloat()
+                words[index++] = pixel.blue.value.toFloat()
+            }
+        }
+        source.checkActive()
+
+        // Each output row is calculated once per pass in the original reversed Y order.
+        val projectedRow = DoubleArray(Math.multiplyExact(width, 3))
+        var previousRow = -1L
+        fun sample(row: Long, column: Long, component: Int): Double {
+            if (previousRow != row) {
+                storage.checkActive()
+                val v = (1f - (row.toFloat() + .5f) / height.toFloat()).toDouble()
+                for (col in 0 until width) {
+                    val u = ((col.toFloat() + .5f) / width.toFloat()).toDouble()
+                    val x = origin.x + u * along.x + v * across.x - .5
+                    val y = origin.y + u * along.y + v * across.y - .5
+                    val ix = x.toInt()
+                    val iy = y.toInt()
+                    val wx = x - ix
+                    val wy = y - iy
+                    val cell = ((iy - top) * stride + ix - left) * 3
+                    for (ch in 0..2) {
+                        val above = words[cell + ch] * (1.0 - wx) + words[cell + 3 + ch] * wx
+                        val below = words[cell + stride * 3 + ch] * (1.0 - wx) + words[cell + stride * 3 + 3 + ch] * wx
+                        projectedRow[col * 3 + ch] = above * (1.0 - wy) + below * wy
+                    }
+                }
+                previousRow = row
+            }
+            return projectedRow[column.toInt() * 3 + component]
+        }
+
+        val extent = ArtistValues.pixelExtent(ArtistValues.literal(width.toLong()), ArtistValues.literal(height.toLong()))
+        val grid = ImageGridSpec(extent, ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft)
+        val area = Math.multiplyExact(width.toLong(), height.toLong())
+        fun field(read: (Long, Long) -> Double) = RasterChannelSource.Field(images.fromScalarRows(grid,
+            LargeSequence.borrowed(area, storage::checkActive) { i -> FiniteScalar(read(i / width, i % width)) }))
+
+        // The paint is linear light. The gold/blue masks use the unconverted sRGB red-blue difference.
+        fun linear(value: Double) = if (value <= .04045) value / 12.92 else Math.pow((value + .055) / 1.055, 2.4)
+        fun paint(channel: Int) = field { row, col -> linear(sample(row, col, channel)) }
+        fun gold(row: Long, col: Long): Double {
+            val t = ((sample(row, col, 0) - sample(row, col, 2) - low) / (high - low)).coerceIn(0.0, 1.0)
+            return t * t * (3.0 - 2.0 * t)
+        }
+        fun pack(
+            suffix: String, meaning: PixelMeaning, encoding: ChannelEncoding,
+            red: RasterChannelSource, green: RasterChannelSource, blue: RasterChannelSource,
+        ) = images.nativeFloatRGBA(NativeFloatRGBASpec(
+            ChannelPackingSpec(red, green, blue, RasterChannelSource.Constant(ArtistValues.scalar(1.0)), encoding),
+            ImageGridSpec(extent, ChannelLayout.RGBA, NumericPrecision.Binary32, PixelOrigin.TopLeft), meaning,
+            NativeImageUpdate.BeforePack, NativePackedImage.OpenExrFloat32ZipV1, ImageLogicalPath("packed/$muralLabel.$suffix.exr"),
+            nativeColourSpace = ImageColourSpace.NonColor, rowOrder = NativeImageRowOrder.PreserveRasterRowsInNativeBuffer,
+            fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        ))
+        WallMuralImages(
+            pack("base_color", PixelMeaning.LinearColour, ChannelEncoding.LinearRGB, paint(0), paint(1), paint(2)),
+            pack("regions", PixelMeaning.MaskData, ChannelEncoding.RawScalar, field(::gold),
+                field { row, col -> 1.0 - gold(row, col) }, RasterChannelSource.Constant(ArtistValues.scalar(0.0))),
+        )
+    }
+}
