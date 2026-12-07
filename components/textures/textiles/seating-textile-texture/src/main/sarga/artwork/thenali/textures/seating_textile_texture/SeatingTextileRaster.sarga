@@ -1,0 +1,85 @@
+package artwork.thenali.textures.seating_textile_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NormalizationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PercentileRangeSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PeriodicReliefSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelScalarInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterHighpassSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterPercentileClip
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterSourceDetailProfiles
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterWindowSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterZeroSpan
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+
+/**
+ * The original computations use only the red plane of each exact source crop. Keep its
+ * native Float32 source words through the periodic edge correction and Gaussian high-pass.
+ */
+internal class SeatingTextileRaster(
+    private val images: PreparedImages,
+    percentiles: LargeSequence<FiniteScalar>,
+) {
+    private val profile = RasterSourceDetailProfiles.NumpyV1
+    private val normalization = NormalizationSpec.LinearPercentileSpanV1(
+        PercentileRangeSpec(ArtistValues.scalar(percentiles[0L].value), ArtistValues.scalar(percentiles[1L].value)),
+        RasterPercentileClip.ZeroToOne, RasterZeroSpan.Reject,
+    )
+
+    /** Stores motif in red and the grain in both green and blue, with the original opaque alpha. */
+    fun field(
+        name: String, source: RasterField<EncodedColour>, roi: LargeSequence<Long>,
+        grainSigma: Double, motifSigma: Double, hasMotif: Boolean,
+    ): ImageRecipe {
+        val red = cropRed(source, roi)
+        val periodic = images.periodicRelief(PeriodicReliefSpec(red, profile))
+        val grain = RasterChannelSource.Field(detail(periodic, grainSigma))
+        val motif = if (hasMotif) RasterChannelSource.Field(detail(periodic, motifSigma))
+        else RasterChannelSource.Constant(ArtistValues.scalar(0.0))
+        return pack("packed/${name}_owned_field.png", red.grid, motif, grain, grain)
+    }
+
+    /** Keeps the larger floral pattern as an independent measured crop and grayscale image. */
+    fun macro(name: String, source: RasterField<EncodedColour>, roi: LargeSequence<Long>, sigma: Double): ImageRecipe {
+        val red = cropRed(source, roi)
+        val periodic = images.periodicRelief(PeriodicReliefSpec(red, profile))
+        val motif = RasterChannelSource.Field(detail(periodic, sigma))
+        return pack("packed/${name}_macro_field.png", red.grid, motif, motif, motif)
+    }
+
+    private fun cropRed(source: RasterField<EncodedColour>, roi: LargeSequence<Long>) = images.channel(images.crop(
+        source, RasterWindowSpec(ArtistValues.literal(roi[0L]), ArtistValues.literal(roi[1L]),
+            ArtistValues.pixelExtent(ArtistValues.literal(roi[2L] - roi[0L]), ArtistValues.literal(roi[3L] - roi[1L]))),
+    ), RasterChannel.R)
+
+    private fun detail(periodic: RasterField<*>, sigma: Double) = images.normalize(
+        images.highpass(periodic, RasterHighpassSpec(PixelScalarInput(ArtistValues.scalar(sigma)), profile)), normalization,
+    )
+
+    private fun pack(
+        path: String, grid: ImageGridSpec, red: RasterChannelSource, green: RasterChannelSource, blue: RasterChannelSource,
+    ) = images.nativeFloatRGBA(NativeFloatRGBASpec(
+        ChannelPackingSpec(red, green, blue, RasterChannelSource.Constant(ArtistValues.scalar(1.0)), ChannelEncoding.RawScalar),
+        ImageGridSpec(grid.extent, ChannelLayout.RGBA, NumericPrecision.Binary32, PixelOrigin.TopLeft),
+        PixelMeaning.MaskData, NativeImageUpdate.PreserveSourceStage, NativePackedImage.OpenExrFloat32ZipV1, ImageLogicalPath(path),
+    ))
+}
