@@ -1,2142 +1,312 @@
 package artwork.thenali.models.general_seating
 
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+private val degrees = AngleType(AngleUnit.DEGREE, precision)
+private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val text = StringType(1L)
+private val count = IntegerType.int64()
+private val metricPair = ListType(metres, minimum = 2L, maximum = 2L)
+private val metricTriple = ListType(metres, minimum = 3L, maximum = 3L)
+private val basis = ListType(scalar, minimum = 3L, maximum = 3L)
 
+/** The eight approved source images retain their original logical names and byte digests. */
+class GeneralSeatingReference : ConfigurationSchema() {
+    val path = required("path", text)
+    val digest = required("sha256", text)
+}
 
+/** A material input identifies its exact saved occurrence, revision, entity and parameter digest. */
+class GeneralSeatingMaterial : ConfigurationSchema() {
+    val input = required("input_id", text)
+    val component = required("component_id", text)
+    val version = required("version", text)
+    val output = required("source_output", text)
+    val entity = required("entity_id", text)
+    val digest = required("parameters_sha256", text)
+    val region = required("region", text)
+}
 
-import artwork.thenali.architecture.*
+/** One ordered position and yaw of the shared chair prototype. */
+class GeneralSeatingSeat : ConfigurationSchema() {
+    val id = required("id", text)
+    val centre = required("centre_xyz_m", metricTriple)
+    val yaw = required("yaw_deg", degrees)
+}
 
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+/** One measured lobe of the mirrored backrest ornament. */
+class GeneralSeatingLotusPetal : ConfigurationSchema() {
+    val tip = required("tip_x_z_m", metricPair)
+    val width = required("width_m", metres)
+}
 
-// [TEN037-02] Exact source paths, finite numbers, explicit metre/degree quantities and recursive ordered sequences.
-class GeneralSeatingSchema : ConfigurationSchema() {
-    val unitsLinear = field(
-        FieldPath.parse("/values/units/linear"),
-        StringType(),
-        required = false
-    )
-    val unitsRotation = field(
-        FieldPath.parse("/values/units/rotation"),
-        StringType(),
-        required = false
-    )
-    val originAxes = field(
-        FieldPath.parse("/values/origin_axes"),
-        StringType(),
-        required = false
-    )
-    val overallWidthDepthHeightM = field(
-        FieldPath.parse("/values/overall_width_depth_height_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val stoneBodyWidthDepthHeightM = field(
-        FieldPath.parse("/values/stone_body_width_depth_height_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val tiersCount = field(
-        FieldPath.parse("/values/tiers_count"),
-        IntegerType(),
-        required = false
-    )
-    val tierRiseM = field(
-        FieldPath.parse("/values/tier_rise_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val tierDepthM = field(
-        FieldPath.parse("/values/tier_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val tierTopZM = field(
-        FieldPath.parse("/values/tier_top_z_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 6L, maximum = 6L),
-        required = false
-    )
-    val seatsPerTier = field(
-        FieldPath.parse("/values/seats_per_tier"),
-        IntegerType(),
-        required = false
-    )
-    val seatsPerSideBankPerTier = field(
-        FieldPath.parse("/values/seats_per_side_bank_per_tier"),
-        IntegerType(),
-        required = false
-    )
-    val totalSeats = field(
-        FieldPath.parse("/values/total_seats"),
-        IntegerType(),
-        required = false
-    )
-    val seatPitchM = field(
-        FieldPath.parse("/values/seat_pitch_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val seatCentresItemType = RecordType("tenali-court-general-seating-seat_centresItem")
-    val seatCentresItemId = seatCentresItemType.field("id", StringType(), required = false)
-    val seatCentresItemCentreXyzM = seatCentresItemType.field(
-        "centre_xyz_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val seatCentresItemYawDeg = seatCentresItemType.field("yaw_deg", AngleType(AngleUnit.DEGREE), presence = FieldPresence
-        .OPTIONAL)
-    val seatCentres = field(
-        FieldPath.parse("/values/seat_centres"),
-        ListType(seatCentresItemType, minimum = 48L, maximum = 48L),
-        required = false
-    )
-    val centreStairWidthM = field(
-        FieldPath.parse("/values/centre_stair/width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val centreStairXRangeM = field(
-        FieldPath.parse("/values/centre_stair/x_range_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val centreStairRisersCount = field(
-        FieldPath.parse("/values/centre_stair/risers_count"),
-        IntegerType(),
-        required = false
-    )
-    val centreStairRiserHeightM = field(
-        FieldPath.parse("/values/centre_stair/riser_height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val centreStairTreadDepthM = field(
-        FieldPath.parse("/values/centre_stair/tread_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val centreStairStepsPerTier = field(
-        FieldPath.parse("/values/centre_stair/steps_per_tier"),
-        IntegerType(),
-        required = false
-    )
-    val centreStairRunM = field(
-        FieldPath.parse("/values/centre_stair/run_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val centreStairRiseM = field(
-        FieldPath.parse("/values/centre_stair/rise_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val centreStairNosingOverhangM = field(
-        FieldPath.parse("/values/centre_stair/nosing_overhang_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val centreStairNosingBevelM = field(
-        FieldPath.parse("/values/centre_stair/nosing_bevel_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val centreStairTreadRecessedJointPitchM = field(
-        FieldPath.parse("/values/centre_stair/tread_recessed_joint_pitch_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneProfilesSideStepProfileYzM = field(
-        FieldPath.parse("/values/stone_profiles/side_step_profile_yz_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 14L,
-            maximum = 14L
-        ),
-        required = false
-    )
-    val stoneProfilesTierNosingOverhangM = field(
-        FieldPath.parse("/values/stone_profiles/tier_nosing_overhang_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneProfilesTierEdgeBevelM = field(
-        FieldPath.parse("/values/stone_profiles/tier_edge_bevel_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneProfilesJointWidthM = field(
-        FieldPath.parse("/values/stone_profiles/joint_width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneProfilesVisibleTileSizeXyM = field(
-        FieldPath.parse("/values/stone_profiles/visible_tile_size_xy_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val stoneProfilesJointReliefM = field(
-        FieldPath.parse("/values/stone_profiles/joint_relief_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneProfilesBaseBandHeightM = field(
-        FieldPath.parse("/values/stone_profiles/base_band_height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneProfilesBaseDiamondFriezeHeightM = field(
-        FieldPath.parse("/values/stone_profiles/base_diamond_frieze_height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneProfilesBaseDiamondRepeatPitchM = field(
-        FieldPath.parse("/values/stone_profiles/base_diamond_repeat_pitch_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneProfilesBaseDiamondCarvingDepthM = field(
-        FieldPath.parse("/values/stone_profiles/base_diamond_carving_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneProfilesExternalEdgeRule = field(
-        FieldPath.parse("/values/stone_profiles/external_edge_rule"),
-        StringType(),
-        required = false
-    )
-    val stoneProfilesRearFinish = field(
-        FieldPath.parse("/values/stone_profiles/rear_finish"),
-        StringType(),
-        required = false
-    )
-    val stoneProfilesSideFinish = field(
-        FieldPath.parse("/values/stone_profiles/side_finish"),
-        StringType(),
-        required = false
-    )
-    val internalChairOverallWidthDepthHeightM = field(
-        FieldPath.parse("/values/internal_chair/overall_width_depth_height_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val internalChairSeatClearWidthDepthM = field(
-        FieldPath.parse("/values/internal_chair/seat_clear_width_depth_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val internalChairSeatTopZM = field(
-        FieldPath.parse("/values/internal_chair/seat_top_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairCushionThicknessM = field(
-        FieldPath.parse("/values/internal_chair/cushion_thickness_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairCushionCornerRadiusM = field(
-        FieldPath.parse("/values/internal_chair/cushion_corner_radius_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairCushionCrownM = field(
-        FieldPath.parse("/values/internal_chair/cushion_crown_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairArmTopZM = field(
-        FieldPath.parse("/values/internal_chair/arm_top_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairArmWidthM = field(
-        FieldPath.parse("/values/internal_chair/arm_width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairArmLengthM = field(
-        FieldPath.parse("/values/internal_chair/arm_length_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairWoodFrameSectionWidthDepthM = field(
-        FieldPath.parse("/values/internal_chair/wood_frame_section_width_depth_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val internalChairBackRakeDeg = field(
-        FieldPath.parse("/values/internal_chair/back_rake_deg"),
-        AngleType(AngleUnit.DEGREE),
-        required = false
-    )
-    val internalChairBackPaddingWidthHeightDepthM = field(
-        FieldPath.parse("/values/internal_chair/back_padding_width_height_depth_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val internalChairBackOuterProfileXzM = field(
-        FieldPath.parse("/values/internal_chair/back_outer_profile_xz_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 9L,
-            maximum = 9L
-        ),
-        required = false
-    )
-    val internalChairCrestLotusWidthHeightDepthM = field(
-        FieldPath.parse("/values/internal_chair/crest_lotus_width_height_depth_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val internalChairCrestRule = field(
-        FieldPath.parse("/values/internal_chair/crest_rule"),
-        StringType(),
-        required = false
-    )
-    val internalChairPostCapRadiusM = field(
-        FieldPath.parse("/values/internal_chair/post_cap_radius_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairLegHeightM = field(
-        FieldPath.parse("/values/internal_chair/leg_height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairLegRadiusZProfileM = field(
-        FieldPath.parse("/values/internal_chair/leg_radius_z_profile_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 19L,
-            maximum = 19L
-        ),
-        required = false
-    )
-    val internalChairFeetCentresXyM = field(
-        FieldPath.parse("/values/internal_chair/feet_centres_xy_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 4L,
-            maximum = 4L
-        ),
-        required = false
-    )
-    val internalChairApronHeightM = field(
-        FieldPath.parse("/values/internal_chair/apron_height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairBrassFastenerDiameterM = field(
-        FieldPath.parse("/values/internal_chair/brass_fastener_diameter_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairBrassFastenerReliefM = field(
-        FieldPath.parse("/values/internal_chair/brass_fastener_relief_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val internalChairRearFinish = field(
-        FieldPath.parse("/values/internal_chair/rear_finish"),
-        StringType(),
-        required = false
-    )
-    val chairToAisleEdgeGapM = field(
-        FieldPath.parse("/values/chair_to_aisle_edge_gap_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairToSectionOuterEdgeGapM = field(
-        FieldPath.parse("/values/chair_to_section_outer_edge_gap_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val rowFrontFloorClearDepthM = field(
-        FieldPath.parse("/values/row_front_floor_clear_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val rowRearChairEdgeClearM = field(
-        FieldPath.parse("/values/row_rear_chair_edge_clear_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val materialRegionsTiersStairsBaseSideRear = field(
-        FieldPath.parse("/values/material_regions/tiers_stairs_base_side_rear"),
-        StringType(),
-        required = false
-    )
-    val materialRegionsChairFrameArmsLegsLotus = field(
-        FieldPath.parse("/values/material_regions/chair_frame_arms_legs_lotus"),
-        StringType(),
-        required = false
-    )
-    val materialRegionsChairSeatBackPadding = field(
-        FieldPath.parse("/values/material_regions/chair_seat_back_padding"),
-        StringType(),
-        required = false
-    )
-    val materialRegionsSmallRoundFasteners = field(
-        FieldPath.parse("/values/material_regions/small_round_fasteners"),
-        StringType(),
-        required = false
-    )
-    val wholeObjectRule = field(
-        FieldPath.parse("/values/whole_object_rule"),
-        StringType(),
-        required = false
-    )
-    val visualAuthority = field(
-        FieldPath.parse("/values/visual_authority"),
-        StringType(),
-        required = false
-    )
-    val materialOwnership = field(
-        FieldPath.parse("/values/material_ownership"),
-        StringType(),
-        required = false
-    )
-    val surfaceBindingsItemType = RecordType("tenali-court-general-seating-surface_bindingsItem")
-    val surfaceBindingsItemInputId = surfaceBindingsItemType.field("input_id", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val surfaceBindingsItemComponentId = surfaceBindingsItemType.field("component_id", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val surfaceBindingsItemVersion = surfaceBindingsItemType.field("version", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val surfaceBindingsItemSourceOutput = surfaceBindingsItemType.field("source_output", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val surfaceBindingsItemEntityId = surfaceBindingsItemType.field("entity_id", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val surfaceBindingsItemParametersSha256 = surfaceBindingsItemType.field("parameters_sha256", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val surfaceBindingsItemRegion = surfaceBindingsItemType.field("region", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val surfaceBindings = field(
-        FieldPath.parse("/values/surface_bindings"),
-        ListType(surfaceBindingsItemType, minimum = 4L, maximum = 4L),
-        required = false
-    )
-    val sourcesItemType = RecordType("tenali-court-general-seating-sourcesItem")
-    val sourcesItemPath = sourcesItemType.field("path", StringType(), required = false)
-    val sourcesItemSha256 = sourcesItemType.field("sha256", StringType(), required = false)
-    val sources = field(
-        FieldPath.parse("/values/sources"),
-        ListType(sourcesItemType, minimum = 8L, maximum = 8L),
-        required = false
-    )
-    val entityNamespace = field(
-        FieldPath.parse("/values/entity_namespace"),
-        StringType(),
-        required = false
-    )
-    val resolutionRoundSegments = field(
-        FieldPath.parse("/values/resolution/round_segments"),
-        IntegerType(),
-        required = false
-    )
-    val resolutionSmallSegments = field(
-        FieldPath.parse("/values/resolution/small_segments"),
-        IntegerType(),
-        required = false
-    )
-    val resolutionSmallRings = field(
-        FieldPath.parse("/values/resolution/small_rings"),
-        IntegerType(),
-        required = false
-    )
-    val resolutionBevelSegments = field(
-        FieldPath.parse("/values/resolution/bevel_segments"),
-        IntegerType(),
-        required = false
-    )
-    val resolutionLeafLengthSamples = field(
-        FieldPath.parse("/values/resolution/leaf_length_samples"),
-        IntegerType(),
-        required = false
-    )
-    val resolutionLeafWidthSamples = field(
-        FieldPath.parse("/values/resolution/leaf_width_samples"),
-        IntegerType(),
-        required = false
-    )
-    val resolutionCurveResolution = field(
-        FieldPath.parse("/values/resolution/curve_resolution"),
-        IntegerType(),
-        required = false
-    )
-    val resolutionProfileSamplesPerInterval = field(
-        FieldPath.parse("/values/resolution/profile_samples_per_interval"),
-        IntegerType(),
-        required = false
-    )
-    val stoneConstructionBankXRangesM = field(
-        FieldPath.parse("/values/stone_construction/bank_x_ranges_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 2L,
-            maximum = 2L
-        ),
-        required = false
-    )
-    val stoneConstructionTreadThicknessM = field(
-        FieldPath.parse("/values/stone_construction/tread_thickness_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionTreadBottomEmbedM = field(
-        FieldPath.parse("/values/stone_construction/tread_bottom_embed_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionRiserFaceRecessFromNosingM = field(
-        FieldPath.parse("/values/stone_construction/riser_face_recess_from_nosing_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionTileJointGapM = field(
-        FieldPath.parse("/values/stone_construction/tile_joint_gap_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionSurfaceJointDepthM = field(
-        FieldPath.parse("/values/stone_construction/surface_joint_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionBaseBandDepthM = field(
-        FieldPath.parse("/values/stone_construction/base_band_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionBaseBandBottomZM = field(
-        FieldPath.parse("/values/stone_construction/base_band_bottom_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionBandMouldingHeightM = field(
-        FieldPath.parse("/values/stone_construction/band_moulding_height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionDiamondStrokeRadiusM = field(
-        FieldPath.parse("/values/stone_construction/diamond_stroke_radius_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionDiamondOuterWidthHeightM = field(
-        FieldPath.parse("/values/stone_construction/diamond_outer_width_height_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val stoneConstructionDiamondInnerWidthHeightM = field(
-        FieldPath.parse("/values/stone_construction/diamond_inner_width_height_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val stoneConstructionDiamondCentreZM = field(
-        FieldPath.parse("/values/stone_construction/diamond_centre_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionBooleanSolver = field(
-        FieldPath.parse("/values/stone_construction/boolean_solver"),
-        StringType(),
-        required = false
-    )
-    val stoneConstructionMinimumRemovedVolumeM3 = field(
-        FieldPath.parse("/values/stone_construction/minimum_removed_volume_m3"),
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val stoneConstructionExternalBoundsPolicy = field(
-        FieldPath.parse("/values/stone_construction/external_bounds_policy"),
-        StringType(),
-        required = false
-    )
-    val stoneConstructionMassOuterSideRecessM = field(
-        FieldPath.parse("/values/stone_construction/mass_outer_side_recess_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionMassRearRecessM = field(
-        FieldPath.parse("/values/stone_construction/mass_rear_recess_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionBasePanelSurfaceRecessM = field(
-        FieldPath.parse("/values/stone_construction/base_panel_surface_recess_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionBaseFootMouldingHeightM = field(
-        FieldPath.parse("/values/stone_construction/base_foot_moulding_height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val stoneConstructionBaseFootMouldingBevelM = field(
-        FieldPath.parse("/values/stone_construction/base_foot_moulding_bevel_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPrototypeFrontAxis = field(
-        FieldPath.parse("/values/chair_geometry/prototype_front_axis"),
-        StringType(),
-        required = false
-    )
-    val chairGeometryChairCentresApplySavedYaw = field(
-        FieldPath.parse("/values/chair_geometry/chair_centres_apply_saved_yaw"),
-        BooleanType(),
-        required = false
-    )
-    val chairGeometryBackPlaneBaseYM = field(
-        FieldPath.parse("/values/chair_geometry/back_plane_base_y_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryBackPlaneBaseZM = field(
-        FieldPath.parse("/values/chair_geometry/back_plane_base_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryBackFrameDepthM = field(
-        FieldPath.parse("/values/chair_geometry/back_frame_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPostCentresXM = field(
-        FieldPath.parse("/values/chair_geometry/post_centres_x_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryPostWidthM = field(
-        FieldPath.parse("/values/chair_geometry/post_width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPostDepthM = field(
-        FieldPath.parse("/values/chair_geometry/post_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPostBottomTopZM = field(
-        FieldPath.parse("/values/chair_geometry/post_bottom_top_z_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryPostCapCentreZM = field(
-        FieldPath.parse("/values/chair_geometry/post_cap_centre_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPostCapRadiusM = field(
-        FieldPath.parse("/values/chair_geometry/post_cap_radius_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryCrestBaseZM = field(
-        FieldPath.parse("/values/chair_geometry/crest_base_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryCrestOutlineXzM = field(
-        FieldPath.parse("/values/chair_geometry/crest_outline_xz_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 11L,
-            maximum = 11L
-        ),
-        required = false
-    )
-    val chairGeometryCrestBevelM = field(
-        FieldPath.parse("/values/chair_geometry/crest_bevel_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPaddingCentreZM = field(
-        FieldPath.parse("/values/chair_geometry/padding_centre_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPaddingWidthHeightDepthM = field(
-        FieldPath.parse("/values/chair_geometry/padding_width_height_depth_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val chairGeometryPaddingFrontLiftM = field(
-        FieldPath.parse("/values/chair_geometry/padding_front_lift_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPaddingRearLiftM = field(
-        FieldPath.parse("/values/chair_geometry/padding_rear_lift_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPaddingBevelM = field(
-        FieldPath.parse("/values/chair_geometry/padding_bevel_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryPaddingFrameOverlapM = field(
-        FieldPath.parse("/values/chair_geometry/padding_frame_overlap_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometrySeatBaseTopZM = field(
-        FieldPath.parse("/values/chair_geometry/seat_base_top_z_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometrySeatWidthDepthM = field(
-        FieldPath.parse("/values/chair_geometry/seat_width_depth_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometrySeatCrownM = field(
-        FieldPath.parse("/values/chair_geometry/seat_crown_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometrySeatCornerRadiusM = field(
-        FieldPath.parse("/values/chair_geometry/seat_corner_radius_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometrySeatDeckSizeXyzM = field(
-        FieldPath.parse("/values/chair_geometry/seat_deck_size_xyz_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val chairGeometrySeatDeckCentreZM = field(
-        FieldPath.parse("/values/chair_geometry/seat_deck_centre_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryFrontRearApronYM = field(
-        FieldPath.parse("/values/chair_geometry/front_rear_apron_y_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryApronXSpanM = field(
-        FieldPath.parse("/values/chair_geometry/apron_x_span_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryApronDepthM = field(
-        FieldPath.parse("/values/chair_geometry/apron_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryApronZRangeM = field(
-        FieldPath.parse("/values/chair_geometry/apron_z_range_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryArmCentresXM = field(
-        FieldPath.parse("/values/chair_geometry/arm_centres_x_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryArmYRangeM = field(
-        FieldPath.parse("/values/chair_geometry/arm_y_range_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryArmBottomTopZM = field(
-        FieldPath.parse("/values/chair_geometry/arm_bottom_top_z_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryArmWidthM = field(
-        FieldPath.parse("/values/chair_geometry/arm_width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryArmBevelM = field(
-        FieldPath.parse("/values/chair_geometry/arm_bevel_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryFrontSupportCentreYM = field(
-        FieldPath.parse("/values/chair_geometry/front_support_centre_y_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryFrontSupportZRangeM = field(
-        FieldPath.parse("/values/chair_geometry/front_support_z_range_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryFrontSupportWidthDepthM = field(
-        FieldPath.parse("/values/chair_geometry/front_support_width_depth_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryCornerBlockSizeXyzM = field(
-        FieldPath.parse("/values/chair_geometry/corner_block_size_xyz_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val chairGeometryCornerBlockCentreZM = field(
-        FieldPath.parse("/values/chair_geometry/corner_block_centre_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryFrontBrassYM = field(
-        FieldPath.parse("/values/chair_geometry/front_brass_y_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometrySideBrassXM = field(
-        FieldPath.parse("/values/chair_geometry/side_brass_x_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryFrontFastenerZM = field(
-        FieldPath.parse("/values/chair_geometry/front_fastener_z_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometrySideFastenerZM = field(
-        FieldPath.parse("/values/chair_geometry/side_fastener_z_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryLotusCentreXZM = field(
-        FieldPath.parse("/values/chair_geometry/lotus_centre_x_z_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryLotusPetalsItemType = RecordType("tenali-court-general-seating-chair_geometry-lotus_petalsItem")
-    val chairGeometryLotusPetalsItemTipXZM = chairGeometryLotusPetalsItemType.field(
-        "tip_x_z_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryLotusPetalsItemWidthM = chairGeometryLotusPetalsItemType.field("width_m", LengthType(LengthUnit
-        .METRE), required = false)
-    val chairGeometryLotusPetals = field(
-        FieldPath.parse("/values/chair_geometry/lotus_petals"),
-        ListType(chairGeometryLotusPetalsItemType, minimum = 5L, maximum = 5L),
-        required = false
-    )
-    val chairGeometryLotusDepthM = field(
-        FieldPath.parse("/values/chair_geometry/lotus_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryLotusCurlM = field(
-        FieldPath.parse("/values/chair_geometry/lotus_curl_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryLotusRootEmbedM = field(
-        FieldPath.parse("/values/chair_geometry/lotus_root_embed_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryLotusCentreBeadRadiusM = field(
-        FieldPath.parse("/values/chair_geometry/lotus_centre_bead_radius_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryWoodEdgeBevelM = field(
-        FieldPath.parse("/values/chair_geometry/wood_edge_bevel_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryWoodMappingPolicy = field(
-        FieldPath.parse("/values/chair_geometry/wood_mapping_policy"),
-        StringType(),
-        required = false
-    )
-    val chairGeometryBackPanelWidthHeightDepthM = field(
-        FieldPath.parse("/values/chair_geometry/back_panel_width_height_depth_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val chairGeometrySideFastenerXMPerZ = field(
-        FieldPath.parse("/values/chair_geometry/side_fastener_x_m_per_z"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryCushionSubdivideCuts = field(
-        FieldPath.parse("/values/chair_geometry/cushion_subdivide_cuts"),
-        IntegerType(),
-        required = false
-    )
-    val chairGeometrySideFastenerYMPerZ = field(
-        FieldPath.parse("/values/chair_geometry/side_fastener_y_m_per_z"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val chairGeometryCrestBeadRadiusM = field(
-        FieldPath.parse("/values/chair_geometry/crest_bead_radius_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val chairGeometryCrestBezierSectionsXzM = field(
-        FieldPath.parse("/values/chair_geometry/crest_bezier_sections_xz_m"),
-        ListType(
-            ListType(
-                ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-                minimum = 4L,
-                maximum = 4L
-            ),
-            minimum = 6L,
-            maximum = 6L
-        ),
-        required = false
-    )
-    val chairGeometryBackPanelCentreZM = field(
-        FieldPath.parse("/values/chair_geometry/back_panel_centre_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val visualDimensionRefinement = field(
-        FieldPath.parse("/values/visual_dimension_refinement"),
-        StringType(),
-        required = false
-    )
-    val clothUvPolicyMethod = field(
-        FieldPath.parse("/values/cloth_uv_policy/method"),
-        StringType(),
-        required = false
-    )
-    val clothUvPolicyPrimaryAxisXyz = field(
-        FieldPath.parse("/values/cloth_uv_policy/primary_axis_xyz"),
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val clothUvPolicyAlternateAxisXyz = field(
-        FieldPath.parse("/values/cloth_uv_policy/alternate_axis_xyz"),
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val clothUvPolicyAlternateAxisDotThreshold = field(
-        FieldPath.parse("/values/cloth_uv_policy/alternate_axis_dot_threshold"),
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val clothUvPolicyMaximumSavedMetricEdgeErrorM = field(
-        FieldPath.parse("/values/cloth_uv_policy/maximum_saved_metric_edge_error_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val overviewElevationRefinementFinalAuthorityPath = field(
-        FieldPath.parse("/values/overview_elevation_refinement/final_authority/path"),
-        StringType(),
-        required = false
-    )
-    val overviewElevationRefinementFinalAuthoritySha256 = field(
-        FieldPath.parse("/values/overview_elevation_refinement/final_authority/sha256"),
-        StringType(),
-        required = false
-    )
-    val overviewElevationRefinementVerifiedReadOnlyContext = field(
-        FieldPath.parse("/values/overview_elevation_refinement/verified_read_only_context"),
-        StringType(),
-        required = false
-    )
-    val overviewElevationRefinementCameraPositionXyzM = field(
-        FieldPath.parse("/values/overview_elevation_refinement/camera_position_xyz_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val overviewElevationRefinementFocalLengthPx = field(
-        FieldPath.parse("/values/overview_elevation_refinement/focal_length_px"),
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val overviewElevationRefinementPrincipalXyPx = field(
-        FieldPath.parse("/values/overview_elevation_refinement/principal_xy_px"),
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val overviewElevationRefinementEarlierActualBackRowCrestYPxRange = field(
-        FieldPath.parse("/values/overview_elevation_refinement/earlier_actual_back_row_crest_y_px_range"),
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val overviewElevationRefinementApprovedOverviewGalleryUpperRedAndCrestReadingYPxRange = field(
-        FieldPath.parse(
-            "/values/overview_elevation_refinement/approved_overview_gallery_upper_red_and_crest_reading_y_px_range"
-        ),
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val overviewElevationRefinementSelectedStoneTopZM = field(
-        FieldPath.parse("/values/overview_elevation_refinement/selected_stone_top_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val overviewElevationRefinementSelectedWholeTopZM = field(
-        FieldPath.parse("/values/overview_elevation_refinement/selected_whole_top_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val overviewElevationRefinementReason = field(
-        FieldPath.parse("/values/overview_elevation_refinement/reason"),
-        StringType(),
-        required = false
-    )
-    val chairJoinerySurfaceRefinement = field(
-        FieldPath.parse("/values/chair_joinery_surface_refinement"),
-        StringType(),
-        required = false
-    )
-    val placementInterfacePlacementOwner = field(
-        FieldPath.parse("/values/placement_interface/placement_owner"),
-        StringType(),
-        required = false
-    )
-    val placementInterfaceSourcePublicStripOwner = field(
-        FieldPath.parse("/values/placement_interface/source_public_strip_owner"),
-        StringType(),
-        required = false
-    )
-    val placementInterfaceSourceColonnadeOwner = field(
-        FieldPath.parse("/values/placement_interface/source_colonnade_owner"),
-        StringType(),
-        required = false
-    )
-    val placementInterfaceSourceGeometryPolicy = field(
-        FieldPath.parse("/values/placement_interface/source_geometry_policy"),
-        StringType(),
-        required = false
-    )
-    val placementInterfaceSectionsCount = field(
-        FieldPath.parse("/values/placement_interface/sections_count"),
-        IntegerType(),
-        required = false
-    )
-    val placementInterfaceSectionsPerSide = field(
-        FieldPath.parse("/values/placement_interface/sections_per_side"),
-        IntegerType(),
-        required = false
-    )
-    val placementInterfaceSeatsPerSection = field(
-        FieldPath.parse("/values/placement_interface/seats_per_section"),
-        IntegerType(),
-        required = false
-    )
-    val placementInterfaceCourtGeneralSeatsTotal = field(
-        FieldPath.parse("/values/placement_interface/court_general_seats_total"),
-        IntegerType(),
-        required = false
-    )
-    val placementInterfaceInstancesItemType = RecordType("tenali-court-general-seating-placement_interface-instancesItem")
-    val placementInterfaceInstancesItemId = placementInterfaceInstancesItemType.field("id", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val placementInterfaceInstancesItemSide = placementInterfaceInstancesItemType.field("side", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val placementInterfaceInstancesItemTranslationXyzM = placementInterfaceInstancesItemType.field(
-        "translation_xyz_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val placementInterfaceInstancesItemRotationXyzDeg = placementInterfaceInstancesItemType.field(
-        "rotation_xyz_deg",
-        ListType(AngleType(AngleUnit.DEGREE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val placementInterfaceInstancesItemScaleXyz = placementInterfaceInstancesItemType.field(
-        "scale_xyz",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val placementInterfaceInstancesItemWorldXBoundsM = placementInterfaceInstancesItemType.field(
-        "world_x_bounds_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val placementInterfaceInstancesItemWorldYBoundsM = placementInterfaceInstancesItemType.field(
-        "world_y_bounds_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val placementInterfaceInstances = field(
-        FieldPath.parse("/values/placement_interface/instances"),
-        ListType(placementInterfaceInstancesItemType, minimum = 8L, maximum = 8L),
-        required = false
-    )
-    val placementInterfacePillarAxesXM = field(
-        FieldPath.parse("/values/placement_interface/pillar_axes_x_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val placementInterfacePillarStationsYM = field(
-        FieldPath.parse("/values/placement_interface/pillar_stations_y_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 5L, maximum = 5L),
-        required = false
-    )
-    val placementInterfacePublicStripBoundsXyzM = field(
-        FieldPath.parse("/values/placement_interface/public_strip_bounds_xyz_m"),
-        ListType(
-            ListType(
-                ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-                minimum = 3L,
-                maximum = 3L
-            ),
-            minimum = 2L,
-            maximum = 2L
-        ),
-        required = false
-    )
-    val placementInterfaceFrontAccessAisleXRangesM = field(
-        FieldPath.parse("/values/placement_interface/front_access_aisle_x_ranges_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 2L,
-            maximum = 2L
-        ),
-        required = false
-    )
-    val placementInterfaceAisleWidthM = field(
-        FieldPath.parse("/values/placement_interface/aisle_width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val placementInterfaceAisleToGalleryBufferM = field(
-        FieldPath.parse("/values/placement_interface/aisle_to_gallery_buffer_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val placementInterfaceGalleryDepthM = field(
-        FieldPath.parse("/values/placement_interface/gallery_depth_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val placementInterfacePublicStripWidthM = field(
-        FieldPath.parse("/values/placement_interface/public_strip_width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val placementInterfaceSectionGapsYM = field(
-        FieldPath.parse("/values/placement_interface/section_gaps_y_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val placementInterfaceGalleryEndToCorrespondingNominalPillarFaceYClearM = field(
-        FieldPath.parse("/values/placement_interface/gallery_end_to_corresponding_nominal_pillar_face_y_clear_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 4L, maximum = 4L),
-        required = false
-    )
-    val placementInterfaceMinimumColumnFaceYClearM = field(
-        FieldPath.parse("/values/placement_interface/minimum_column_face_y_clear_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val placementInterfaceMinimumGalleryToNominalPillarOuterXClearM = field(
-        FieldPath.parse("/values/placement_interface/minimum_gallery_to_nominal_pillar_outer_x_clear_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val placementInterfaceFrontRearPublicStripYRangeM = field(
-        FieldPath.parse("/values/placement_interface/front_rear_public_strip_y_range_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val placementInterfaceOriginFramePolicy = field(
-        FieldPath.parse("/values/placement_interface/origin_frame_policy"),
-        StringType(),
-        required = false
-    )
-    val placementInterfacePlacementRefinement = field(
-        FieldPath.parse("/values/placement_interface/placement_refinement"),
-        StringType(),
-        required = false
-    )
-    val placementInterfaceRule = field(
-        FieldPath.parse("/values/placement_interface_rule"),
-        StringType(),
-        required = false
-    )
-    // Pure typed aliases to ORIGINALfields/row owners;Common resolves this transient view,never project JSON.
-    val artistBindings=sourceViewBindings(
-        sourceField("units/linear",from(unitsLinear)),
-        sourceField("units/rotation",from(unitsRotation)),
-        sourceField("origin_axes",from(originAxes)),
-        sourceField("overall_width_depth_height_m",from(overallWidthDepthHeightM)),
-        sourceField("stone_body_width_depth_height_m",from(stoneBodyWidthDepthHeightM)),
-        sourceField("tiers_count",from(tiersCount)),
-        sourceField("tier_rise_m",from(tierRiseM)),
-        sourceField("tier_depth_m",from(tierDepthM)),
-        sourceField("tier_top_z_m",from(tierTopZM)),
-        sourceField("seats_per_tier",from(seatsPerTier)),
-        sourceField("seats_per_side_bank_per_tier",from(seatsPerSideBankPerTier)),
-        sourceField("total_seats",from(totalSeats)),
-        sourceField("seat_pitch_m",from(seatPitchM)),
-        sourceRows("seat_centres",from(seatCentres),rowBindings(seatCentresItemType) {
-                sourceViewBindings(
-            sourceField("id",fromRow(seatCentresItemId)),
-            sourceField("centre_xyz_m",fromRow(seatCentresItemCentreXyzM)),
-            sourceField("yaw_deg",fromRow(seatCentresItemYawDeg))
-                )
-            }),
-        sourceField("centre_stair/width_m",from(centreStairWidthM)),
-        sourceField("centre_stair/x_range_m",from(centreStairXRangeM)),
-        sourceField("centre_stair/risers_count",from(centreStairRisersCount)),
-        sourceField("centre_stair/riser_height_m",from(centreStairRiserHeightM)),
-        sourceField("centre_stair/tread_depth_m",from(centreStairTreadDepthM)),
-        sourceField("centre_stair/steps_per_tier",from(centreStairStepsPerTier)),
-        sourceField("centre_stair/run_m",from(centreStairRunM)),
-        sourceField("centre_stair/rise_m",from(centreStairRiseM)),
-        sourceField("centre_stair/nosing_overhang_m",from(centreStairNosingOverhangM)),
-        sourceField("centre_stair/nosing_bevel_m",from(centreStairNosingBevelM)),
-        sourceField("centre_stair/tread_recessed_joint_pitch_m",from(centreStairTreadRecessedJointPitchM)),
-        sourceField("stone_profiles/side_step_profile_yz_m",from(stoneProfilesSideStepProfileYzM)),
-        sourceField("stone_profiles/tier_nosing_overhang_m",from(stoneProfilesTierNosingOverhangM)),
-        sourceField("stone_profiles/tier_edge_bevel_m",from(stoneProfilesTierEdgeBevelM)),
-        sourceField("stone_profiles/joint_width_m",from(stoneProfilesJointWidthM)),
-        sourceField("stone_profiles/visible_tile_size_xy_m",from(stoneProfilesVisibleTileSizeXyM)),
-        sourceField("stone_profiles/joint_relief_m",from(stoneProfilesJointReliefM)),
-        sourceField("stone_profiles/base_band_height_m",from(stoneProfilesBaseBandHeightM)),
-        sourceField("stone_profiles/base_diamond_frieze_height_m",from(stoneProfilesBaseDiamondFriezeHeightM)),
-        sourceField("stone_profiles/base_diamond_repeat_pitch_m",from(stoneProfilesBaseDiamondRepeatPitchM)),
-        sourceField("stone_profiles/base_diamond_carving_depth_m",from(stoneProfilesBaseDiamondCarvingDepthM)),
-        sourceField("stone_profiles/external_edge_rule",from(stoneProfilesExternalEdgeRule)),
-        sourceField("stone_profiles/rear_finish",from(stoneProfilesRearFinish)),
-        sourceField("stone_profiles/side_finish",from(stoneProfilesSideFinish)),
-        sourceField("internal_chair/overall_width_depth_height_m",from(internalChairOverallWidthDepthHeightM)),
-        sourceField("internal_chair/seat_clear_width_depth_m",from(internalChairSeatClearWidthDepthM)),
-        sourceField("internal_chair/seat_top_z_m",from(internalChairSeatTopZM)),
-        sourceField("internal_chair/cushion_thickness_m",from(internalChairCushionThicknessM)),
-        sourceField("internal_chair/cushion_corner_radius_m",from(internalChairCushionCornerRadiusM)),
-        sourceField("internal_chair/cushion_crown_m",from(internalChairCushionCrownM)),
-        sourceField("internal_chair/arm_top_z_m",from(internalChairArmTopZM)),
-        sourceField("internal_chair/arm_width_m",from(internalChairArmWidthM)),
-        sourceField("internal_chair/arm_length_m",from(internalChairArmLengthM)),
-        sourceField("internal_chair/wood_frame_section_width_depth_m",from(internalChairWoodFrameSectionWidthDepthM)),
-        sourceField("internal_chair/back_rake_deg",from(internalChairBackRakeDeg)),
-        sourceField("internal_chair/back_padding_width_height_depth_m",from(internalChairBackPaddingWidthHeightDepthM)),
-        sourceField("internal_chair/back_outer_profile_xz_m",from(internalChairBackOuterProfileXzM)),
-        sourceField("internal_chair/crest_lotus_width_height_depth_m",from(internalChairCrestLotusWidthHeightDepthM)),
-        sourceField("internal_chair/crest_rule",from(internalChairCrestRule)),
-        sourceField("internal_chair/post_cap_radius_m",from(internalChairPostCapRadiusM)),
-        sourceField("internal_chair/leg_height_m",from(internalChairLegHeightM)),
-        sourceField("internal_chair/leg_radius_z_profile_m",from(internalChairLegRadiusZProfileM)),
-        sourceField("internal_chair/feet_centres_xy_m",from(internalChairFeetCentresXyM)),
-        sourceField("internal_chair/apron_height_m",from(internalChairApronHeightM)),
-        sourceField("internal_chair/brass_fastener_diameter_m",from(internalChairBrassFastenerDiameterM)),
-        sourceField("internal_chair/brass_fastener_relief_m",from(internalChairBrassFastenerReliefM)),
-        sourceField("internal_chair/rear_finish",from(internalChairRearFinish)),
-        sourceField("chair_to_aisle_edge_gap_m",from(chairToAisleEdgeGapM)),
-        sourceField("chair_to_section_outer_edge_gap_m",from(chairToSectionOuterEdgeGapM)),
-        sourceField("row_front_floor_clear_depth_m",from(rowFrontFloorClearDepthM)),
-        sourceField("row_rear_chair_edge_clear_m",from(rowRearChairEdgeClearM)),
-        sourceField("material_regions/tiers_stairs_base_side_rear",from(materialRegionsTiersStairsBaseSideRear)),
-        sourceField("material_regions/chair_frame_arms_legs_lotus",from(materialRegionsChairFrameArmsLegsLotus)),
-        sourceField("material_regions/chair_seat_back_padding",from(materialRegionsChairSeatBackPadding)),
-        sourceField("material_regions/small_round_fasteners",from(materialRegionsSmallRoundFasteners)),
-        sourceField("whole_object_rule",from(wholeObjectRule)),
-        sourceField("visual_authority",from(visualAuthority)),
-        sourceField("material_ownership",from(materialOwnership)),
-        sourceRows("surface_bindings",from(surfaceBindings),rowBindings(surfaceBindingsItemType) {
-                sourceViewBindings(
-            sourceField("input_id",fromRow(surfaceBindingsItemInputId)),
-            sourceField("component_id",fromRow(surfaceBindingsItemComponentId)),
-            sourceField("version",fromRow(surfaceBindingsItemVersion)),
-            sourceField("source_output",fromRow(surfaceBindingsItemSourceOutput)),
-            sourceField("entity_id",fromRow(surfaceBindingsItemEntityId)),
-            sourceField("parameters_sha256",fromRow(surfaceBindingsItemParametersSha256)),
-            sourceField("region",fromRow(surfaceBindingsItemRegion))
-                )
-            }),
-        sourceRows("sources",from(sources),rowBindings(sourcesItemType) {
-                sourceViewBindings(
-            sourceField("path",fromRow(sourcesItemPath)),
-            sourceField("sha256",fromRow(sourcesItemSha256))
-                )
-            }),
-        sourceField("entity_namespace",from(entityNamespace)),
-        sourceField("resolution/round_segments",from(resolutionRoundSegments)),
-        sourceField("resolution/small_segments",from(resolutionSmallSegments)),
-        sourceField("resolution/small_rings",from(resolutionSmallRings)),
-        sourceField("resolution/bevel_segments",from(resolutionBevelSegments)),
-        sourceField("resolution/leaf_length_samples",from(resolutionLeafLengthSamples)),
-        sourceField("resolution/leaf_width_samples",from(resolutionLeafWidthSamples)),
-        sourceField("resolution/curve_resolution",from(resolutionCurveResolution)),
-        sourceField("resolution/profile_samples_per_interval",from(resolutionProfileSamplesPerInterval)),
-        sourceField("stone_construction/bank_x_ranges_m",from(stoneConstructionBankXRangesM)),
-        sourceField("stone_construction/tread_thickness_m",from(stoneConstructionTreadThicknessM)),
-        sourceField("stone_construction/tread_bottom_embed_m",from(stoneConstructionTreadBottomEmbedM)),
-        sourceField("stone_construction/riser_face_recess_from_nosing_m",from(stoneConstructionRiserFaceRecessFromNosingM)),
-        sourceField("stone_construction/tile_joint_gap_m",from(stoneConstructionTileJointGapM)),
-        sourceField("stone_construction/surface_joint_depth_m",from(stoneConstructionSurfaceJointDepthM)),
-        sourceField("stone_construction/base_band_depth_m",from(stoneConstructionBaseBandDepthM)),
-        sourceField("stone_construction/base_band_bottom_z_m",from(stoneConstructionBaseBandBottomZM)),
-        sourceField("stone_construction/band_moulding_height_m",from(stoneConstructionBandMouldingHeightM)),
-        sourceField("stone_construction/diamond_stroke_radius_m",from(stoneConstructionDiamondStrokeRadiusM)),
-        sourceField("stone_construction/diamond_outer_width_height_m",from(stoneConstructionDiamondOuterWidthHeightM)),
-        sourceField("stone_construction/diamond_inner_width_height_m",from(stoneConstructionDiamondInnerWidthHeightM)),
-        sourceField("stone_construction/diamond_centre_z_m",from(stoneConstructionDiamondCentreZM)),
-        sourceField("stone_construction/boolean_solver",from(stoneConstructionBooleanSolver)),
-        sourceField("stone_construction/minimum_removed_volume_m3",from(stoneConstructionMinimumRemovedVolumeM3)),
-        sourceField("stone_construction/external_bounds_policy",from(stoneConstructionExternalBoundsPolicy)),
-        sourceField("stone_construction/mass_outer_side_recess_m",from(stoneConstructionMassOuterSideRecessM)),
-        sourceField("stone_construction/mass_rear_recess_m",from(stoneConstructionMassRearRecessM)),
-        sourceField("stone_construction/base_panel_surface_recess_m",from(stoneConstructionBasePanelSurfaceRecessM)),
-        sourceField("stone_construction/base_foot_moulding_height_m",from(stoneConstructionBaseFootMouldingHeightM)),
-        sourceField("stone_construction/base_foot_moulding_bevel_m",from(stoneConstructionBaseFootMouldingBevelM)),
-        sourceField("chair_geometry/prototype_front_axis",from(chairGeometryPrototypeFrontAxis)),
-        sourceField("chair_geometry/chair_centres_apply_saved_yaw",from(chairGeometryChairCentresApplySavedYaw)),
-        sourceField("chair_geometry/back_plane_base_y_m",from(chairGeometryBackPlaneBaseYM)),
-        sourceField("chair_geometry/back_plane_base_z_m",from(chairGeometryBackPlaneBaseZM)),
-        sourceField("chair_geometry/back_frame_depth_m",from(chairGeometryBackFrameDepthM)),
-        sourceField("chair_geometry/post_centres_x_m",from(chairGeometryPostCentresXM)),
-        sourceField("chair_geometry/post_width_m",from(chairGeometryPostWidthM)),
-        sourceField("chair_geometry/post_depth_m",from(chairGeometryPostDepthM)),
-        sourceField("chair_geometry/post_bottom_top_z_m",from(chairGeometryPostBottomTopZM)),
-        sourceField("chair_geometry/post_cap_centre_z_m",from(chairGeometryPostCapCentreZM)),
-        sourceField("chair_geometry/post_cap_radius_m",from(chairGeometryPostCapRadiusM)),
-        sourceField("chair_geometry/crest_base_z_m",from(chairGeometryCrestBaseZM)),
-        sourceField("chair_geometry/crest_outline_xz_m",from(chairGeometryCrestOutlineXzM)),
-        sourceField("chair_geometry/crest_bevel_m",from(chairGeometryCrestBevelM)),
-        sourceField("chair_geometry/padding_centre_z_m",from(chairGeometryPaddingCentreZM)),
-        sourceField("chair_geometry/padding_width_height_depth_m",from(chairGeometryPaddingWidthHeightDepthM)),
-        sourceField("chair_geometry/padding_front_lift_m",from(chairGeometryPaddingFrontLiftM)),
-        sourceField("chair_geometry/padding_rear_lift_m",from(chairGeometryPaddingRearLiftM)),
-        sourceField("chair_geometry/padding_bevel_m",from(chairGeometryPaddingBevelM)),
-        sourceField("chair_geometry/padding_frame_overlap_m",from(chairGeometryPaddingFrameOverlapM)),
-        sourceField("chair_geometry/seat_base_top_z_m",from(chairGeometrySeatBaseTopZM)),
-        sourceField("chair_geometry/seat_width_depth_m",from(chairGeometrySeatWidthDepthM)),
-        sourceField("chair_geometry/seat_crown_m",from(chairGeometrySeatCrownM)),
-        sourceField("chair_geometry/seat_corner_radius_m",from(chairGeometrySeatCornerRadiusM)),
-        sourceField("chair_geometry/seat_deck_size_xyz_m",from(chairGeometrySeatDeckSizeXyzM)),
-        sourceField("chair_geometry/seat_deck_centre_z_m",from(chairGeometrySeatDeckCentreZM)),
-        sourceField("chair_geometry/front_rear_apron_y_m",from(chairGeometryFrontRearApronYM)),
-        sourceField("chair_geometry/apron_x_span_m",from(chairGeometryApronXSpanM)),
-        sourceField("chair_geometry/apron_depth_m",from(chairGeometryApronDepthM)),
-        sourceField("chair_geometry/apron_z_range_m",from(chairGeometryApronZRangeM)),
-        sourceField("chair_geometry/arm_centres_x_m",from(chairGeometryArmCentresXM)),
-        sourceField("chair_geometry/arm_y_range_m",from(chairGeometryArmYRangeM)),
-        sourceField("chair_geometry/arm_bottom_top_z_m",from(chairGeometryArmBottomTopZM)),
-        sourceField("chair_geometry/arm_width_m",from(chairGeometryArmWidthM)),
-        sourceField("chair_geometry/arm_bevel_m",from(chairGeometryArmBevelM)),
-        sourceField("chair_geometry/front_support_centre_y_m",from(chairGeometryFrontSupportCentreYM)),
-        sourceField("chair_geometry/front_support_z_range_m",from(chairGeometryFrontSupportZRangeM)),
-        sourceField("chair_geometry/front_support_width_depth_m",from(chairGeometryFrontSupportWidthDepthM)),
-        sourceField("chair_geometry/corner_block_size_xyz_m",from(chairGeometryCornerBlockSizeXyzM)),
-        sourceField("chair_geometry/corner_block_centre_z_m",from(chairGeometryCornerBlockCentreZM)),
-        sourceField("chair_geometry/front_brass_y_m",from(chairGeometryFrontBrassYM)),
-        sourceField("chair_geometry/side_brass_x_m",from(chairGeometrySideBrassXM)),
-        sourceField("chair_geometry/front_fastener_z_m",from(chairGeometryFrontFastenerZM)),
-        sourceField("chair_geometry/side_fastener_z_m",from(chairGeometrySideFastenerZM)),
-        sourceField("chair_geometry/lotus_centre_x_z_m",from(chairGeometryLotusCentreXZM)),
-        sourceRows("chair_geometry/lotus_petals",from(chairGeometryLotusPetals),rowBindings(chairGeometryLotusPetalsItemType) {
-                sourceViewBindings(
-            sourceField("tip_x_z_m",fromRow(chairGeometryLotusPetalsItemTipXZM)),
-            sourceField("width_m",fromRow(chairGeometryLotusPetalsItemWidthM))
-                )
-            }),
-        sourceField("chair_geometry/lotus_depth_m",from(chairGeometryLotusDepthM)),
-        sourceField("chair_geometry/lotus_curl_m",from(chairGeometryLotusCurlM)),
-        sourceField("chair_geometry/lotus_root_embed_m",from(chairGeometryLotusRootEmbedM)),
-        sourceField("chair_geometry/lotus_centre_bead_radius_m",from(chairGeometryLotusCentreBeadRadiusM)),
-        sourceField("chair_geometry/wood_edge_bevel_m",from(chairGeometryWoodEdgeBevelM)),
-        sourceField("chair_geometry/wood_mapping_policy",from(chairGeometryWoodMappingPolicy)),
-        sourceField("chair_geometry/back_panel_width_height_depth_m",from(chairGeometryBackPanelWidthHeightDepthM)),
-        sourceField("chair_geometry/side_fastener_x_m_per_z",from(chairGeometrySideFastenerXMPerZ)),
-        sourceField("chair_geometry/cushion_subdivide_cuts",from(chairGeometryCushionSubdivideCuts)),
-        sourceField("chair_geometry/side_fastener_y_m_per_z",from(chairGeometrySideFastenerYMPerZ)),
-        sourceField("chair_geometry/crest_bead_radius_m",from(chairGeometryCrestBeadRadiusM)),
-        sourceField("chair_geometry/crest_bezier_sections_xz_m",from(chairGeometryCrestBezierSectionsXzM)),
-        sourceField("chair_geometry/back_panel_centre_z_m",from(chairGeometryBackPanelCentreZM)),
-        sourceField("visual_dimension_refinement",from(visualDimensionRefinement)),
-        sourceField("cloth_uv_policy/method",from(clothUvPolicyMethod)),
-        sourceField("cloth_uv_policy/primary_axis_xyz",from(clothUvPolicyPrimaryAxisXyz)),
-        sourceField("cloth_uv_policy/alternate_axis_xyz",from(clothUvPolicyAlternateAxisXyz)),
-        sourceField("cloth_uv_policy/alternate_axis_dot_threshold",from(clothUvPolicyAlternateAxisDotThreshold)),
-        sourceField("cloth_uv_policy/maximum_saved_metric_edge_error_m",from(clothUvPolicyMaximumSavedMetricEdgeErrorM)),
-        sourceField("overview_elevation_refinement/final_authority/path",from(overviewElevationRefinementFinalAuthorityPath)),
-        sourceField("overview_elevation_refinement/final_authority/sha256",from(overviewElevationRefinementFinalAuthoritySha256)),
-        sourceField("overview_elevation_refinement/verified_read_only_context",from(overviewElevationRefinementVerifiedReadOnlyContext)),
-        sourceField("overview_elevation_refinement/camera_position_xyz_m",from(overviewElevationRefinementCameraPositionXyzM)),
-        sourceField("overview_elevation_refinement/focal_length_px",from(overviewElevationRefinementFocalLengthPx)),
-        sourceField("overview_elevation_refinement/principal_xy_px",from(overviewElevationRefinementPrincipalXyPx)),
-        sourceField("overview_elevation_refinement/earlier_actual_back_row_crest_y_px_range",from(overviewElevationRefinementEarlierActualBackRowCrestYPxRange)),
-        sourceField("overview_elevation_refinement/approved_overview_gallery_upper_red_and_crest_reading_y_px_range",from(overviewElevationRefinementApprovedOverviewGalleryUpperRedAndCrestReadingYPxRange)),
-        sourceField("overview_elevation_refinement/selected_stone_top_z_m",from(overviewElevationRefinementSelectedStoneTopZM)),
-        sourceField("overview_elevation_refinement/selected_whole_top_z_m",from(overviewElevationRefinementSelectedWholeTopZM)),
-        sourceField("overview_elevation_refinement/reason",from(overviewElevationRefinementReason)),
-        sourceField("chair_joinery_surface_refinement",from(chairJoinerySurfaceRefinement)),
-        sourceField("placement_interface/placement_owner",from(placementInterfacePlacementOwner)),
-        sourceField("placement_interface/source_public_strip_owner",from(placementInterfaceSourcePublicStripOwner)),
-        sourceField("placement_interface/source_colonnade_owner",from(placementInterfaceSourceColonnadeOwner)),
-        sourceField("placement_interface/source_geometry_policy",from(placementInterfaceSourceGeometryPolicy)),
-        sourceField("placement_interface/sections_count",from(placementInterfaceSectionsCount)),
-        sourceField("placement_interface/sections_per_side",from(placementInterfaceSectionsPerSide)),
-        sourceField("placement_interface/seats_per_section",from(placementInterfaceSeatsPerSection)),
-        sourceField("placement_interface/court_general_seats_total",from(placementInterfaceCourtGeneralSeatsTotal)),
-        sourceRows("placement_interface/instances",from(placementInterfaceInstances),rowBindings(placementInterfaceInstancesItemType) {
-                sourceViewBindings(
-            sourceField("id",fromRow(placementInterfaceInstancesItemId)),
-            sourceField("side",fromRow(placementInterfaceInstancesItemSide)),
-            sourceField("translation_xyz_m",fromRow(placementInterfaceInstancesItemTranslationXyzM)),
-            sourceField("rotation_xyz_deg",fromRow(placementInterfaceInstancesItemRotationXyzDeg)),
-            sourceField("scale_xyz",fromRow(placementInterfaceInstancesItemScaleXyz)),
-            sourceField("world_x_bounds_m",fromRow(placementInterfaceInstancesItemWorldXBoundsM)),
-            sourceField("world_y_bounds_m",fromRow(placementInterfaceInstancesItemWorldYBoundsM))
-                )
-            }),
-        sourceField("placement_interface/pillar_axes_x_m",from(placementInterfacePillarAxesXM)),
-        sourceField("placement_interface/pillar_stations_y_m",from(placementInterfacePillarStationsYM)),
-        sourceField("placement_interface/public_strip_bounds_xyz_m",from(placementInterfacePublicStripBoundsXyzM)),
-        sourceField("placement_interface/front_access_aisle_x_ranges_m",from(placementInterfaceFrontAccessAisleXRangesM)),
-        sourceField("placement_interface/aisle_width_m",from(placementInterfaceAisleWidthM)),
-        sourceField("placement_interface/aisle_to_gallery_buffer_m",from(placementInterfaceAisleToGalleryBufferM)),
-        sourceField("placement_interface/gallery_depth_m",from(placementInterfaceGalleryDepthM)),
-        sourceField("placement_interface/public_strip_width_m",from(placementInterfacePublicStripWidthM)),
-        sourceField("placement_interface/section_gaps_y_m",from(placementInterfaceSectionGapsYM)),
-        sourceField("placement_interface/gallery_end_to_corresponding_nominal_pillar_face_y_clear_m",from(placementInterfaceGalleryEndToCorrespondingNominalPillarFaceYClearM)),
-        sourceField("placement_interface/minimum_column_face_y_clear_m",from(placementInterfaceMinimumColumnFaceYClearM)),
-        sourceField("placement_interface/minimum_gallery_to_nominal_pillar_outer_x_clear_m",from(placementInterfaceMinimumGalleryToNominalPillarOuterXClearM)),
-        sourceField("placement_interface/front_rear_public_strip_y_range_m",from(placementInterfaceFrontRearPublicStripYRangeM)),
-        sourceField("placement_interface/origin_frame_policy",from(placementInterfaceOriginFramePolicy)),
-        sourceField("placement_interface/placement_refinement",from(placementInterfacePlacementRefinement)),
-        sourceField("placement_interface_rule",from(placementInterfaceRule))
-    )
+/** Masonry bank bounds, joints, lower mouldings and cutting controls. */
+class GeneralSeatingTierStone : ConfigurationSchema() {
+    val bankXRangesM = required("bank_x_ranges_m", ListType(metricPair, minimum = 1L))
+    val treadThicknessM = required("tread_thickness_m", metres)
+    val treadBottomEmbedM = required("tread_bottom_embed_m", metres)
+    val riserFaceRecessFromNosingM = required("riser_face_recess_from_nosing_m", metres)
+    val tileJointGapM = required("tile_joint_gap_m", metres)
+    val surfaceJointDepthM = required("surface_joint_depth_m", metres)
+    val baseBandDepthM = required("base_band_depth_m", metres)
+    val baseBandBottomZM = required("base_band_bottom_z_m", metres)
+    val bandMouldingHeightM = required("band_moulding_height_m", metres)
+    val diamondStrokeRadiusM = required("diamond_stroke_radius_m", metres)
+    val diamondOuterWidthHeightM = required("diamond_outer_width_height_m", metricPair)
+    val diamondInnerWidthHeightM = required("diamond_inner_width_height_m", metricPair)
+    val diamondCentreZM = required("diamond_centre_z_m", metres)
+    val booleanSolver = required("boolean_solver", text)
+    val minimumRemovedVolumeM3 = required("minimum_removed_volume_m3", scalar)
+    val massOuterSideRecessM = required("mass_outer_side_recess_m", metres)
+    val massRearRecessM = required("mass_rear_recess_m", metres)
+    val basePanelSurfaceRecessM = required("base_panel_surface_recess_m", metres)
+    val baseFootMouldingHeightM = required("base_foot_moulding_height_m", metres)
+    val baseFootMouldingBevelM = required("base_foot_moulding_bevel_m", metres)
 
-    private val sourceShape0 = SourceShape.Text()
-    private val sourceShape1 = SourceShape.Reject
-    private val sourceShape2 = SourceShape.ObjectShape(
-        properties = listOf(SourceProperty("linear", sourceShape0), SourceProperty("rotation", sourceShape0)),
-        required = setOf("linear", "rotation"),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape3 = SourceShape.Numeric(kind = SourceNumericKind.NUMBER)
-    private val sourceShape4 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape3, 3L)),
-        items = sourceShape1,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape5 = SourceShape.Numeric(kind = SourceNumericKind.INTEGER)
-    private val sourceShape6 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape3, 6L)),
-        items = sourceShape1,
-        minimumCount = 6L,
-        maximumCount = 6L
-    )
-    private val sourceShape7 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("id", sourceShape0),
-            SourceProperty("centre_xyz_m", sourceShape4),
-            SourceProperty("yaw_deg", sourceShape3)
-        ),
-        required = setOf("id", "centre_xyz_m", "yaw_deg"),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape8 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape7, 48L)),
-        items = sourceShape1,
-        minimumCount = 48L,
-        maximumCount = 48L
-    )
-    private val sourceShape9 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape3, 2L)),
-        items = sourceShape1,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape10 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("width_m", sourceShape3),
-            SourceProperty("x_range_m", sourceShape9),
-            SourceProperty("risers_count", sourceShape5),
-            SourceProperty("riser_height_m", sourceShape3),
-            SourceProperty("tread_depth_m", sourceShape3),
-            SourceProperty("steps_per_tier", sourceShape5),
-            SourceProperty("run_m", sourceShape3),
-            SourceProperty("rise_m", sourceShape3),
-            SourceProperty("nosing_overhang_m", sourceShape3),
-            SourceProperty("nosing_bevel_m", sourceShape3),
-            SourceProperty("tread_recessed_joint_pitch_m", sourceShape3)
-        ),
-        required = setOf(
-            "width_m",
-            "x_range_m",
-            "risers_count",
-            "riser_height_m",
-            "tread_depth_m",
-            "steps_per_tier",
-            "run_m",
-            "rise_m",
-            "nosing_overhang_m",
-            "nosing_bevel_m",
-            "tread_recessed_joint_pitch_m"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape11 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape9, 14L)),
-        items = sourceShape1,
-        minimumCount = 14L,
-        maximumCount = 14L
-    )
-    private val sourceShape12 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("side_step_profile_yz_m", sourceShape11),
-            SourceProperty("tier_nosing_overhang_m", sourceShape3),
-            SourceProperty("tier_edge_bevel_m", sourceShape3),
-            SourceProperty("joint_width_m", sourceShape3),
-            SourceProperty("visible_tile_size_xy_m", sourceShape9),
-            SourceProperty("joint_relief_m", sourceShape3),
-            SourceProperty("base_band_height_m", sourceShape3),
-            SourceProperty("base_diamond_frieze_height_m", sourceShape3),
-            SourceProperty("base_diamond_repeat_pitch_m", sourceShape3),
-            SourceProperty("base_diamond_carving_depth_m", sourceShape3),
-            SourceProperty("external_edge_rule", sourceShape0),
-            SourceProperty("rear_finish", sourceShape0),
-            SourceProperty("side_finish", sourceShape0)
-        ),
-        required = setOf(
-            "side_step_profile_yz_m",
-            "tier_nosing_overhang_m",
-            "tier_edge_bevel_m",
-            "joint_width_m",
-            "visible_tile_size_xy_m",
-            "joint_relief_m",
-            "base_band_height_m",
-            "base_diamond_frieze_height_m",
-            "base_diamond_repeat_pitch_m",
-            "base_diamond_carving_depth_m",
-            "external_edge_rule",
-            "rear_finish",
-            "side_finish"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape13 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape9, 9L)),
-        items = sourceShape1,
-        minimumCount = 9L,
-        maximumCount = 9L
-    )
-    private val sourceShape14 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape9, 19L)),
-        items = sourceShape1,
-        minimumCount = 19L,
-        maximumCount = 19L
-    )
-    private val sourceShape15 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape9, 4L)),
-        items = sourceShape1,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape16 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("overall_width_depth_height_m", sourceShape4),
-            SourceProperty("seat_clear_width_depth_m", sourceShape9),
-            SourceProperty("seat_top_z_m", sourceShape3),
-            SourceProperty("cushion_thickness_m", sourceShape3),
-            SourceProperty("cushion_corner_radius_m", sourceShape3),
-            SourceProperty("cushion_crown_m", sourceShape3),
-            SourceProperty("arm_top_z_m", sourceShape3),
-            SourceProperty("arm_width_m", sourceShape3),
-            SourceProperty("arm_length_m", sourceShape3),
-            SourceProperty("wood_frame_section_width_depth_m", sourceShape9),
-            SourceProperty("back_rake_deg", sourceShape3),
-            SourceProperty("back_padding_width_height_depth_m", sourceShape4),
-            SourceProperty("back_outer_profile_xz_m", sourceShape13),
-            SourceProperty("crest_lotus_width_height_depth_m", sourceShape4),
-            SourceProperty("crest_rule", sourceShape0),
-            SourceProperty("post_cap_radius_m", sourceShape3),
-            SourceProperty("leg_height_m", sourceShape3),
-            SourceProperty("leg_radius_z_profile_m", sourceShape14),
-            SourceProperty("feet_centres_xy_m", sourceShape15),
-            SourceProperty("apron_height_m", sourceShape3),
-            SourceProperty("brass_fastener_diameter_m", sourceShape3),
-            SourceProperty("brass_fastener_relief_m", sourceShape3),
-            SourceProperty("rear_finish", sourceShape0)
-        ),
-        required = setOf(
-            "overall_width_depth_height_m",
-            "seat_clear_width_depth_m",
-            "seat_top_z_m",
-            "cushion_thickness_m",
-            "cushion_corner_radius_m",
-            "cushion_crown_m",
-            "arm_top_z_m",
-            "arm_width_m",
-            "arm_length_m",
-            "wood_frame_section_width_depth_m",
-            "back_rake_deg",
-            "back_padding_width_height_depth_m",
-            "back_outer_profile_xz_m",
-            "crest_lotus_width_height_depth_m",
-            "crest_rule",
-            "post_cap_radius_m",
-            "leg_height_m",
-            "leg_radius_z_profile_m",
-            "feet_centres_xy_m",
-            "apron_height_m",
-            "brass_fastener_diameter_m",
-            "brass_fastener_relief_m",
-            "rear_finish"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape17 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("tiers_stairs_base_side_rear", sourceShape0),
-            SourceProperty("chair_frame_arms_legs_lotus", sourceShape0),
-            SourceProperty("chair_seat_back_padding", sourceShape0),
-            SourceProperty("small_round_fasteners", sourceShape0)
-        ),
-        required = setOf(
-            "tiers_stairs_base_side_rear",
-            "chair_frame_arms_legs_lotus",
-            "chair_seat_back_padding",
-            "small_round_fasteners"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape18 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("input_id", sourceShape0),
-            SourceProperty("component_id", sourceShape0),
-            SourceProperty("version", sourceShape0),
-            SourceProperty("source_output", sourceShape0),
-            SourceProperty("entity_id", sourceShape0),
-            SourceProperty("parameters_sha256", sourceShape0),
-            SourceProperty("region", sourceShape0)
-        ),
-        required = setOf(
-            "input_id",
-            "component_id",
-            "version",
-            "source_output",
-            "entity_id",
-            "parameters_sha256",
-            "region"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape19 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape18, 4L)),
-        items = sourceShape1,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape20 = SourceShape.ObjectShape(
-        properties = listOf(SourceProperty("path", sourceShape0), SourceProperty("sha256", sourceShape0)),
-        required = setOf("path", "sha256"),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape21 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape20, 8L)),
-        items = sourceShape1,
-        minimumCount = 8L,
-        maximumCount = 8L
-    )
-    private val sourceShape22 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("round_segments", sourceShape5),
-            SourceProperty("small_segments", sourceShape5),
-            SourceProperty("small_rings", sourceShape5),
-            SourceProperty("bevel_segments", sourceShape5),
-            SourceProperty("leaf_length_samples", sourceShape5),
-            SourceProperty("leaf_width_samples", sourceShape5),
-            SourceProperty("curve_resolution", sourceShape5),
-            SourceProperty("profile_samples_per_interval", sourceShape5)
-        ),
-        required = setOf(
-            "round_segments",
-            "small_segments",
-            "small_rings",
-            "bevel_segments",
-            "leaf_length_samples",
-            "leaf_width_samples",
-            "curve_resolution",
-            "profile_samples_per_interval"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape23 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape9, 2L)),
-        items = sourceShape1,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape24 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("bank_x_ranges_m", sourceShape23),
-            SourceProperty("tread_thickness_m", sourceShape3),
-            SourceProperty("tread_bottom_embed_m", sourceShape3),
-            SourceProperty("riser_face_recess_from_nosing_m", sourceShape3),
-            SourceProperty("tile_joint_gap_m", sourceShape3),
-            SourceProperty("surface_joint_depth_m", sourceShape3),
-            SourceProperty("base_band_depth_m", sourceShape3),
-            SourceProperty("base_band_bottom_z_m", sourceShape3),
-            SourceProperty("band_moulding_height_m", sourceShape3),
-            SourceProperty("diamond_stroke_radius_m", sourceShape3),
-            SourceProperty("diamond_outer_width_height_m", sourceShape9),
-            SourceProperty("diamond_inner_width_height_m", sourceShape9),
-            SourceProperty("diamond_centre_z_m", sourceShape3),
-            SourceProperty("boolean_solver", sourceShape0),
-            SourceProperty("minimum_removed_volume_m3", sourceShape3),
-            SourceProperty("external_bounds_policy", sourceShape0),
-            SourceProperty("mass_outer_side_recess_m", sourceShape3),
-            SourceProperty("mass_rear_recess_m", sourceShape3),
-            SourceProperty("base_panel_surface_recess_m", sourceShape3),
-            SourceProperty("base_foot_moulding_height_m", sourceShape3),
-            SourceProperty("base_foot_moulding_bevel_m", sourceShape3)
-        ),
-        required = setOf(
-            "bank_x_ranges_m",
-            "tread_thickness_m",
-            "tread_bottom_embed_m",
-            "riser_face_recess_from_nosing_m",
-            "tile_joint_gap_m",
-            "surface_joint_depth_m",
-            "base_band_depth_m",
-            "base_band_bottom_z_m",
-            "band_moulding_height_m",
-            "diamond_stroke_radius_m",
-            "diamond_outer_width_height_m",
-            "diamond_inner_width_height_m",
-            "diamond_centre_z_m",
-            "boolean_solver",
-            "minimum_removed_volume_m3",
-            "external_bounds_policy",
-            "mass_outer_side_recess_m",
-            "mass_rear_recess_m",
-            "base_panel_surface_recess_m",
-            "base_foot_moulding_height_m",
-            "base_foot_moulding_bevel_m"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape25 = SourceShape.BooleanShape
-    private val sourceShape26 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape9, 11L)),
-        items = sourceShape1,
-        minimumCount = 11L,
-        maximumCount = 11L
-    )
-    private val sourceShape27 = SourceShape.ObjectShape(
-        properties = listOf(SourceProperty("tip_x_z_m", sourceShape9), SourceProperty("width_m", sourceShape3)),
-        required = setOf("tip_x_z_m", "width_m"),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape28 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape27, 5L)),
-        items = sourceShape1,
-        minimumCount = 5L,
-        maximumCount = 5L
-    )
-    private val sourceShape29 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape5, 1L), SourcePrefixRun(sourceShape3, 1L)),
-        items = sourceShape1,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape30 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape9, 3L), SourcePrefixRun(sourceShape29, 1L)),
-        items = sourceShape1,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape31 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape29, 1L), SourcePrefixRun(sourceShape9, 3L)),
-        items = sourceShape1,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape32 = SourceShape.ArrayShape(
-        prefixItems = listOf(
-            SourcePrefixRun(sourceShape15, 2L),
-            SourcePrefixRun(sourceShape30, 1L),
-            SourcePrefixRun(sourceShape31, 1L),
-            SourcePrefixRun(sourceShape15, 2L)
-        ),
-        items = sourceShape1,
-        minimumCount = 6L,
-        maximumCount = 6L
-    )
-    private val sourceShape33 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("prototype_front_axis", sourceShape0),
-            SourceProperty("chair_centres_apply_saved_yaw", sourceShape25),
-            SourceProperty("back_plane_base_y_m", sourceShape3),
-            SourceProperty("back_plane_base_z_m", sourceShape3),
-            SourceProperty("back_frame_depth_m", sourceShape3),
-            SourceProperty("post_centres_x_m", sourceShape9),
-            SourceProperty("post_width_m", sourceShape3),
-            SourceProperty("post_depth_m", sourceShape3),
-            SourceProperty("post_bottom_top_z_m", sourceShape9),
-            SourceProperty("post_cap_centre_z_m", sourceShape3),
-            SourceProperty("post_cap_radius_m", sourceShape3),
-            SourceProperty("crest_base_z_m", sourceShape3),
-            SourceProperty("crest_outline_xz_m", sourceShape26),
-            SourceProperty("crest_bevel_m", sourceShape3),
-            SourceProperty("padding_centre_z_m", sourceShape3),
-            SourceProperty("padding_width_height_depth_m", sourceShape4),
-            SourceProperty("padding_front_lift_m", sourceShape3),
-            SourceProperty("padding_rear_lift_m", sourceShape3),
-            SourceProperty("padding_bevel_m", sourceShape3),
-            SourceProperty("padding_frame_overlap_m", sourceShape3),
-            SourceProperty("seat_base_top_z_m", sourceShape9),
-            SourceProperty("seat_width_depth_m", sourceShape9),
-            SourceProperty("seat_crown_m", sourceShape3),
-            SourceProperty("seat_corner_radius_m", sourceShape3),
-            SourceProperty("seat_deck_size_xyz_m", sourceShape4),
-            SourceProperty("seat_deck_centre_z_m", sourceShape3),
-            SourceProperty("front_rear_apron_y_m", sourceShape9),
-            SourceProperty("apron_x_span_m", sourceShape3),
-            SourceProperty("apron_depth_m", sourceShape3),
-            SourceProperty("apron_z_range_m", sourceShape9),
-            SourceProperty("arm_centres_x_m", sourceShape9),
-            SourceProperty("arm_y_range_m", sourceShape9),
-            SourceProperty("arm_bottom_top_z_m", sourceShape9),
-            SourceProperty("arm_width_m", sourceShape3),
-            SourceProperty("arm_bevel_m", sourceShape3),
-            SourceProperty("front_support_centre_y_m", sourceShape3),
-            SourceProperty("front_support_z_range_m", sourceShape9),
-            SourceProperty("front_support_width_depth_m", sourceShape9),
-            SourceProperty("corner_block_size_xyz_m", sourceShape4),
-            SourceProperty("corner_block_centre_z_m", sourceShape3),
-            SourceProperty("front_brass_y_m", sourceShape3),
-            SourceProperty("side_brass_x_m", sourceShape3),
-            SourceProperty("front_fastener_z_m", sourceShape9),
-            SourceProperty("side_fastener_z_m", sourceShape9),
-            SourceProperty("lotus_centre_x_z_m", sourceShape9),
-            SourceProperty("lotus_petals", sourceShape28),
-            SourceProperty("lotus_depth_m", sourceShape3),
-            SourceProperty("lotus_curl_m", sourceShape3),
-            SourceProperty("lotus_root_embed_m", sourceShape3),
-            SourceProperty("lotus_centre_bead_radius_m", sourceShape3),
-            SourceProperty("wood_edge_bevel_m", sourceShape3),
-            SourceProperty("wood_mapping_policy", sourceShape0),
-            SourceProperty("back_panel_width_height_depth_m", sourceShape4),
-            SourceProperty("side_fastener_x_m_per_z", sourceShape9),
-            SourceProperty("cushion_subdivide_cuts", sourceShape5),
-            SourceProperty("side_fastener_y_m_per_z", sourceShape9),
-            SourceProperty("crest_bead_radius_m", sourceShape3),
-            SourceProperty("crest_bezier_sections_xz_m", sourceShape32),
-            SourceProperty("back_panel_centre_z_m", sourceShape3)
-        ),
-        required = setOf(
-            "prototype_front_axis",
-            "chair_centres_apply_saved_yaw",
-            "back_plane_base_y_m",
-            "back_plane_base_z_m",
-            "back_frame_depth_m",
-            "post_centres_x_m",
-            "post_width_m",
-            "post_depth_m",
-            "post_bottom_top_z_m",
-            "post_cap_centre_z_m",
-            "post_cap_radius_m",
-            "crest_base_z_m",
-            "crest_outline_xz_m",
-            "crest_bevel_m",
-            "padding_centre_z_m",
-            "padding_width_height_depth_m",
-            "padding_front_lift_m",
-            "padding_rear_lift_m",
-            "padding_bevel_m",
-            "padding_frame_overlap_m",
-            "seat_base_top_z_m",
-            "seat_width_depth_m",
-            "seat_crown_m",
-            "seat_corner_radius_m",
-            "seat_deck_size_xyz_m",
-            "seat_deck_centre_z_m",
-            "front_rear_apron_y_m",
-            "apron_x_span_m",
-            "apron_depth_m",
-            "apron_z_range_m",
-            "arm_centres_x_m",
-            "arm_y_range_m",
-            "arm_bottom_top_z_m",
-            "arm_width_m",
-            "arm_bevel_m",
-            "front_support_centre_y_m",
-            "front_support_z_range_m",
-            "front_support_width_depth_m",
-            "corner_block_size_xyz_m",
-            "corner_block_centre_z_m",
-            "front_brass_y_m",
-            "side_brass_x_m",
-            "front_fastener_z_m",
-            "side_fastener_z_m",
-            "lotus_centre_x_z_m",
-            "lotus_petals",
-            "lotus_depth_m",
-            "lotus_curl_m",
-            "lotus_root_embed_m",
-            "lotus_centre_bead_radius_m",
-            "wood_edge_bevel_m",
-            "wood_mapping_policy",
-            "back_panel_width_height_depth_m",
-            "side_fastener_x_m_per_z",
-            "cushion_subdivide_cuts",
-            "side_fastener_y_m_per_z",
-            "crest_bead_radius_m",
-            "crest_bezier_sections_xz_m",
-            "back_panel_centre_z_m"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape34 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("method", sourceShape0),
-            SourceProperty("primary_axis_xyz", sourceShape4),
-            SourceProperty("alternate_axis_xyz", sourceShape4),
-            SourceProperty("alternate_axis_dot_threshold", sourceShape3),
-            SourceProperty("maximum_saved_metric_edge_error_m", sourceShape3)
-        ),
-        required = setOf(
-            "method",
-            "primary_axis_xyz",
-            "alternate_axis_xyz",
-            "alternate_axis_dot_threshold",
-            "maximum_saved_metric_edge_error_m"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape35 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("final_authority", sourceShape20),
-            SourceProperty("verified_read_only_context", sourceShape0),
-            SourceProperty("camera_position_xyz_m", sourceShape4),
-            SourceProperty("focal_length_px", sourceShape3),
-            SourceProperty("principal_xy_px", sourceShape9),
-            SourceProperty("earlier_actual_back_row_crest_y_px_range", sourceShape9),
-            SourceProperty("approved_overview_gallery_upper_red_and_crest_reading_y_px_range", sourceShape9),
-            SourceProperty("selected_stone_top_z_m", sourceShape3),
-            SourceProperty("selected_whole_top_z_m", sourceShape3),
-            SourceProperty("reason", sourceShape0)
-        ),
-        required = setOf(
-            "final_authority",
-            "verified_read_only_context",
-            "camera_position_xyz_m",
-            "focal_length_px",
-            "principal_xy_px",
-            "earlier_actual_back_row_crest_y_px_range",
-            "approved_overview_gallery_upper_red_and_crest_reading_y_px_range",
-            "selected_stone_top_z_m",
-            "selected_whole_top_z_m",
-            "reason"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape36 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("id", sourceShape0),
-            SourceProperty("side", sourceShape0),
-            SourceProperty("translation_xyz_m", sourceShape4),
-            SourceProperty("rotation_xyz_deg", sourceShape4),
-            SourceProperty("scale_xyz", sourceShape4),
-            SourceProperty("world_x_bounds_m", sourceShape9),
-            SourceProperty("world_y_bounds_m", sourceShape9)
-        ),
-        required = setOf(
-            "id",
-            "side",
-            "translation_xyz_m",
-            "rotation_xyz_deg",
-            "scale_xyz",
-            "world_x_bounds_m",
-            "world_y_bounds_m"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape37 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape36, 8L)),
-        items = sourceShape1,
-        minimumCount = 8L,
-        maximumCount = 8L
-    )
-    private val sourceShape38 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape3, 5L)),
-        items = sourceShape1,
-        minimumCount = 5L,
-        maximumCount = 5L
-    )
-    private val sourceShape39 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape9, 3L)),
-        items = sourceShape1,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape40 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape39, 2L)),
-        items = sourceShape1,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape41 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape3, 4L)),
-        items = sourceShape1,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape42 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("placement_owner", sourceShape0),
-            SourceProperty("source_public_strip_owner", sourceShape0),
-            SourceProperty("source_colonnade_owner", sourceShape0),
-            SourceProperty("source_geometry_policy", sourceShape0),
-            SourceProperty("sections_count", sourceShape5),
-            SourceProperty("sections_per_side", sourceShape5),
-            SourceProperty("seats_per_section", sourceShape5),
-            SourceProperty("court_general_seats_total", sourceShape5),
-            SourceProperty("instances", sourceShape37),
-            SourceProperty("pillar_axes_x_m", sourceShape9),
-            SourceProperty("pillar_stations_y_m", sourceShape38),
-            SourceProperty("public_strip_bounds_xyz_m", sourceShape40),
-            SourceProperty("front_access_aisle_x_ranges_m", sourceShape23),
-            SourceProperty("aisle_width_m", sourceShape3),
-            SourceProperty("aisle_to_gallery_buffer_m", sourceShape3),
-            SourceProperty("gallery_depth_m", sourceShape3),
-            SourceProperty("public_strip_width_m", sourceShape3),
-            SourceProperty("section_gaps_y_m", sourceShape4),
-            SourceProperty("gallery_end_to_corresponding_nominal_pillar_face_y_clear_m", sourceShape41),
-            SourceProperty("minimum_column_face_y_clear_m", sourceShape3),
-            SourceProperty("minimum_gallery_to_nominal_pillar_outer_x_clear_m", sourceShape3),
-            SourceProperty("front_rear_public_strip_y_range_m", sourceShape9),
-            SourceProperty("origin_frame_policy", sourceShape0),
-            SourceProperty("placement_refinement", sourceShape0)
-        ),
-        required = setOf(
-            "placement_owner",
-            "source_public_strip_owner",
-            "source_colonnade_owner",
-            "source_geometry_policy",
-            "sections_count",
-            "sections_per_side",
-            "seats_per_section",
-            "court_general_seats_total",
-            "instances",
-            "pillar_axes_x_m",
-            "pillar_stations_y_m",
-            "public_strip_bounds_xyz_m",
-            "front_access_aisle_x_ranges_m",
-            "aisle_width_m",
-            "aisle_to_gallery_buffer_m",
-            "gallery_depth_m",
-            "public_strip_width_m",
-            "section_gaps_y_m",
-            "gallery_end_to_corresponding_nominal_pillar_face_y_clear_m",
-            "minimum_column_face_y_clear_m",
-            "minimum_gallery_to_nominal_pillar_outer_x_clear_m",
-            "front_rear_public_strip_y_range_m",
-            "origin_frame_policy",
-            "placement_refinement"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape43 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("units", sourceShape2),
-            SourceProperty("origin_axes", sourceShape0),
-            SourceProperty("overall_width_depth_height_m", sourceShape4),
-            SourceProperty("stone_body_width_depth_height_m", sourceShape4),
-            SourceProperty("tiers_count", sourceShape5),
-            SourceProperty("tier_rise_m", sourceShape3),
-            SourceProperty("tier_depth_m", sourceShape3),
-            SourceProperty("tier_top_z_m", sourceShape6),
-            SourceProperty("seats_per_tier", sourceShape5),
-            SourceProperty("seats_per_side_bank_per_tier", sourceShape5),
-            SourceProperty("total_seats", sourceShape5),
-            SourceProperty("seat_pitch_m", sourceShape3),
-            SourceProperty("seat_centres", sourceShape8),
-            SourceProperty("centre_stair", sourceShape10),
-            SourceProperty("stone_profiles", sourceShape12),
-            SourceProperty("internal_chair", sourceShape16),
-            SourceProperty("chair_to_aisle_edge_gap_m", sourceShape3),
-            SourceProperty("chair_to_section_outer_edge_gap_m", sourceShape3),
-            SourceProperty("row_front_floor_clear_depth_m", sourceShape3),
-            SourceProperty("row_rear_chair_edge_clear_m", sourceShape3),
-            SourceProperty("material_regions", sourceShape17),
-            SourceProperty("whole_object_rule", sourceShape0),
-            SourceProperty("visual_authority", sourceShape0),
-            SourceProperty("material_ownership", sourceShape0),
-            SourceProperty("surface_bindings", sourceShape19),
-            SourceProperty("sources", sourceShape21),
-            SourceProperty("entity_namespace", sourceShape0),
-            SourceProperty("resolution", sourceShape22),
-            SourceProperty("stone_construction", sourceShape24),
-            SourceProperty("chair_geometry", sourceShape33),
-            SourceProperty("visual_dimension_refinement", sourceShape0),
-            SourceProperty("cloth_uv_policy", sourceShape34),
-            SourceProperty("overview_elevation_refinement", sourceShape35),
-            SourceProperty("chair_joinery_surface_refinement", sourceShape0),
-            SourceProperty("placement_interface", sourceShape42),
-            SourceProperty("placement_interface_rule", sourceShape0)
-        ),
-        required = setOf(
-            "units",
-            "origin_axes",
-            "overall_width_depth_height_m",
-            "stone_body_width_depth_height_m",
-            "tiers_count",
-            "tier_rise_m",
-            "tier_depth_m",
-            "tier_top_z_m",
-            "seats_per_tier",
-            "seats_per_side_bank_per_tier",
-            "total_seats",
-            "seat_pitch_m",
-            "seat_centres",
-            "centre_stair",
-            "stone_profiles",
-            "internal_chair",
-            "chair_to_aisle_edge_gap_m",
-            "chair_to_section_outer_edge_gap_m",
-            "row_front_floor_clear_depth_m",
-            "row_rear_chair_edge_clear_m",
-            "material_regions",
-            "whole_object_rule",
-            "visual_authority",
-            "material_ownership",
-            "surface_bindings",
-            "sources",
-            "entity_namespace",
-            "resolution",
-            "stone_construction",
-            "chair_geometry",
-            "visual_dimension_refinement",
-            "cloth_uv_policy",
-            "overview_elevation_refinement",
-            "chair_joinery_surface_refinement",
-            "placement_interface",
-            "placement_interface_rule"
-        ),
-        additionalProperties = sourceShape1
-    )
+    init { metadata("external_bounds_policy") }
+}
+
+/** Paver dimensions, recessed joints and paired diamond carvings. */
+class GeneralSeatingStoneProfiles : ConfigurationSchema() {
+    val tierEdgeBevelM = required("tier_edge_bevel_m", metres)
+    val jointWidthM = required("joint_width_m", metres)
+    val visibleTileSizeXyM = required("visible_tile_size_xy_m", metricPair)
+    val baseBandHeightM = required("base_band_height_m", metres)
+    val baseDiamondRepeatPitchM = required("base_diamond_repeat_pitch_m", metres)
+    val baseDiamondCarvingDepthM = required("base_diamond_carving_depth_m", metres)
+
     init {
-        constrainSource(FieldPath.parse("/values"), sourceShape43)
-        fixed("schema_version", IntegerType(), 1L)
-        field("measurement_id", StringType())
-        fixed("component.id", StringType(), "tenali-court-general-seating")
-        fixed("component.version", StringType(), "1.0.0")
-        rejectUndeclaredAttributes()
+        metadata(
+            "side_step_profile_yz_m", "tier_nosing_overhang_m", "joint_relief_m",
+            "base_diamond_frieze_height_m", "external_edge_rule", "rear_finish",
+            "side_finish",
+        )
+    }
+}
+
+/** The independent stair mass and its ordered tread parts. */
+class GeneralSeatingStair : ConfigurationSchema() {
+    val widthM = required("width_m", metres)
+    val risersCount = required("risers_count", count)
+    val riserHeightM = required("riser_height_m", metres)
+    val treadDepthM = required("tread_depth_m", metres)
+    val nosingBevelM = required("nosing_bevel_m", metres)
+    val treadRecessedJointPitchM = required("tread_recessed_joint_pitch_m", metres)
+
+    init {
+        metadata(
+            "x_range_m", "steps_per_tier", "run_m",
+            "rise_m", "nosing_overhang_m",
+        )
+    }
+}
+
+/** Authored profile, lathe, leaf, bevel and tube sampling counts. */
+class GeneralSeatingResolution : ConfigurationSchema() {
+    val roundSegments = required("round_segments", count)
+    val smallSegments = required("small_segments", count)
+    val smallRings = required("small_rings", count)
+    val bevelSegments = required("bevel_segments", count)
+    val leafLengthSamples = required("leaf_length_samples", count)
+    val leafWidthSamples = required("leaf_width_samples", count)
+    val curveResolution = required("curve_resolution", count)
+    val profileSamplesPerInterval = required("profile_samples_per_interval", count)
+}
+
+/** The leg cross-sections, foot locations and chair frame rake. */
+class GeneralSeatingInternalChair : ConfigurationSchema() {
+    val backRakeDeg = required("back_rake_deg", degrees)
+    val legRadiusZProfileM = required("leg_radius_z_profile_m", ListType(metricPair, minimum = 1L))
+    val feetCentresXyM = required("feet_centres_xy_m", ListType(metricPair, minimum = 1L))
+    val brassFastenerDiameterM = required("brass_fastener_diameter_m", metres)
+    val brassFastenerReliefM = required("brass_fastener_relief_m", metres)
+
+    init {
+        metadata(
+            "overall_width_depth_height_m", "seat_clear_width_depth_m", "seat_top_z_m",
+            "cushion_thickness_m", "cushion_corner_radius_m", "cushion_crown_m",
+            "arm_top_z_m", "arm_width_m", "arm_length_m",
+            "wood_frame_section_width_depth_m", "back_padding_width_height_depth_m", "back_outer_profile_xz_m",
+            "crest_lotus_width_height_depth_m", "crest_rule", "post_cap_radius_m",
+            "leg_height_m", "apron_height_m", "rear_finish",
+        )
+    }
+}
+
+/** The measured chair parts, mirrored ornament and upholstery controls. */
+class GeneralSeatingChairParts : ConfigurationSchema() {
+    private val lotusPetal = RecordType(GeneralSeatingLotusPetal::class)
+    internal val lotusPetalFields get() = lotusPetal.schema
+
+    val backPlaneBaseYM = required("back_plane_base_y_m", metres)
+    val backPlaneBaseZM = required("back_plane_base_z_m", metres)
+    val backFrameDepthM = required("back_frame_depth_m", metres)
+    val postCentresXM = required("post_centres_x_m", metricPair)
+    val postWidthM = required("post_width_m", metres)
+    val postDepthM = required("post_depth_m", metres)
+    val postBottomTopZM = required("post_bottom_top_z_m", metricPair)
+    val postCapCentreZM = required("post_cap_centre_z_m", metres)
+    val postCapRadiusM = required("post_cap_radius_m", metres)
+    val crestBaseZM = required("crest_base_z_m", metres)
+    val crestBevelM = required("crest_bevel_m", metres)
+    val paddingCentreZM = required("padding_centre_z_m", metres)
+    val paddingWidthHeightDepthM = required("padding_width_height_depth_m", metricTriple)
+    val paddingFrontLiftM = required("padding_front_lift_m", metres)
+    val paddingRearLiftM = required("padding_rear_lift_m", metres)
+    val paddingBevelM = required("padding_bevel_m", metres)
+    val seatBaseTopZM = required("seat_base_top_z_m", metricPair)
+    val seatWidthDepthM = required("seat_width_depth_m", metricPair)
+    val seatCrownM = required("seat_crown_m", metres)
+    val seatCornerRadiusM = required("seat_corner_radius_m", metres)
+    val seatDeckSizeXyzM = required("seat_deck_size_xyz_m", metricTriple)
+    val seatDeckCentreZM = required("seat_deck_centre_z_m", metres)
+    val frontRearApronYM = required("front_rear_apron_y_m", metricPair)
+    val apronXSpanM = required("apron_x_span_m", metres)
+    val apronDepthM = required("apron_depth_m", metres)
+    val apronZRangeM = required("apron_z_range_m", metricPair)
+    val armCentresXM = required("arm_centres_x_m", metricPair)
+    val armYRangeM = required("arm_y_range_m", metricPair)
+    val armBottomTopZM = required("arm_bottom_top_z_m", metricPair)
+    val armWidthM = required("arm_width_m", metres)
+    val armBevelM = required("arm_bevel_m", metres)
+    val frontSupportCentreYM = required("front_support_centre_y_m", metres)
+    val frontSupportZRangeM = required("front_support_z_range_m", metricPair)
+    val frontSupportWidthDepthM = required("front_support_width_depth_m", metricPair)
+    val cornerBlockSizeXyzM = required("corner_block_size_xyz_m", metricTriple)
+    val cornerBlockCentreZM = required("corner_block_centre_z_m", metres)
+    val frontBrassYM = required("front_brass_y_m", metres)
+    val frontFastenerZM = required("front_fastener_z_m", ListType(metres, minimum = 1L))
+    val sideFastenerZM = required("side_fastener_z_m", ListType(metres, minimum = 1L))
+    val lotusCentreXZM = required("lotus_centre_x_z_m", metricPair)
+    val lotusPetals = required("lotus_petals", ListType(lotusPetal, minimum = 1L))
+    val lotusDepthM = required("lotus_depth_m", metres)
+    val lotusCurlM = required("lotus_curl_m", metres)
+    val lotusRootEmbedM = required("lotus_root_embed_m", metres)
+    val lotusCentreBeadRadiusM = required("lotus_centre_bead_radius_m", metres)
+    val woodEdgeBevelM = required("wood_edge_bevel_m", metres)
+    val backPanelWidthHeightDepthM = required("back_panel_width_height_depth_m", metricTriple)
+    val sideFastenerXMPerZ = required("side_fastener_x_m_per_z", ListType(metres, minimum = 1L))
+    val cushionSubdivideCuts = required("cushion_subdivide_cuts", count)
+    val sideFastenerYMPerZ = required("side_fastener_y_m_per_z", ListType(metres, minimum = 1L))
+    val crestBeadRadiusM = required("crest_bead_radius_m", metres)
+    val crestBezierSectionsXzM = required("crest_bezier_sections_xz_m", ListType(ListType(metricPair, minimum = 4L, maximum = 4L), minimum = 1L))
+    val backPanelCentreZM = required("back_panel_centre_z_m", metres)
+
+    init {
+        metadata(
+            "prototype_front_axis", "chair_centres_apply_saved_yaw", "crest_outline_xz_m",
+            "padding_frame_overlap_m", "side_brass_x_m", "wood_mapping_policy",
+        )
+    }
+}
+
+/** The two source tangent axes and the exact switching threshold. */
+class GeneralSeatingClothUv : ConfigurationSchema() {
+    val primaryAxisXyz = required("primary_axis_xyz", basis)
+    val alternateAxisXyz = required("alternate_axis_xyz", basis)
+    val alternateAxisDotThreshold = required("alternate_axis_dot_threshold", scalar)
+
+    init {
+        metadata(
+            "method", "maximum_saved_metric_edge_error_m",
+        )
+    }
+}
+
+/** Retains the gallery measurements, the native material bindings and the original source evidence. */
+class GeneralSeatingSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val reference = RecordType(GeneralSeatingReference::class)
+    private val material = RecordType(GeneralSeatingMaterial::class)
+    private val seat = RecordType(GeneralSeatingSeat::class)
+    internal val referenceFields get() = reference.schema
+    internal val seatFields get() = seat.schema
+    val sources = values.required("sources", ListType(reference, minimum = 8L, maximum = 8L))
+    val materials = values.required("surface_bindings", ListType(material, minimum = 4L, maximum = 4L))
+    val seats = values.required("seat_centres", ListType(seat, minimum = 1L))
+    val namespace = values.required("entity_namespace", text)
+    val stoneSize = values.required("stone_body_width_depth_height_m", metricTriple)
+    val tiers = values.required("tiers_count", count)
+    val tierRise = values.required("tier_rise_m", metres)
+    val tierDepth = values.required("tier_depth_m", metres)
+    val tierTops = values.required("tier_top_z_m", ListType(metres, minimum = 1L))
+    val seatsPerTier = values.required("seats_per_tier", count)
+    val totalSeats = values.required("total_seats", count)
+
+    private val stoneConstructionType = RecordType(GeneralSeatingTierStone::class)
+    internal val stoneConstructionFields get() = stoneConstructionType.schema
+    val stoneConstruction = values.required("stone_construction", stoneConstructionType)
+    private val stoneProfilesType = RecordType(GeneralSeatingStoneProfiles::class)
+    internal val stoneProfilesFields get() = stoneProfilesType.schema
+    val stoneProfiles = values.required("stone_profiles", stoneProfilesType)
+    private val centreStairType = RecordType(GeneralSeatingStair::class)
+    internal val centreStairFields get() = centreStairType.schema
+    val centreStair = values.required("centre_stair", centreStairType)
+    private val resolutionType = RecordType(GeneralSeatingResolution::class)
+    internal val resolutionFields get() = resolutionType.schema
+    val resolution = values.required("resolution", resolutionType)
+    private val internalChairType = RecordType(GeneralSeatingInternalChair::class)
+    internal val internalChairFields get() = internalChairType.schema
+    val internalChair = values.required("internal_chair", internalChairType)
+    private val chairGeometryType = RecordType(GeneralSeatingChairParts::class)
+    internal val chairGeometryFields get() = chairGeometryType.schema
+    val chairGeometry = values.required("chair_geometry", chairGeometryType)
+    private val clothUvPolicyType = RecordType(GeneralSeatingClothUv::class)
+    internal val clothUvPolicyFields get() = clothUvPolicyType.schema
+    val clothUvPolicy = values.required("cloth_uv_policy", clothUvPolicyType)
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata(
+            "units", "origin_axes", "overall_width_depth_height_m", "seats_per_side_bank_per_tier", "seat_pitch_m",
+            "chair_to_aisle_edge_gap_m", "chair_to_section_outer_edge_gap_m", "row_front_floor_clear_depth_m",
+            "row_rear_chair_edge_clear_m", "material_regions", "whole_object_rule", "visual_authority", "material_ownership",
+            "visual_dimension_refinement", "overview_elevation_refinement", "chair_joinery_surface_refinement",
+            "placement_interface", "placement_interface_rule",
+        )
+        constructionValues("values")
+    }
+
+    /** Bind all four original saved materials in declaration order, with independent exact identity and digest pins. */
+    internal fun materialBindings(measurements: Measurements): LargeSequence<VerifiedMaterialBindingSpec> {
+        val keys = material.schema
+        val entityProperty = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val parameters = MetadataKey.text("aurora_parameters_json")
+        val rows = measurements[materials].value
+        require(rows.map { it.get(keys.region) }.toSet() == setOf("pale_stone", "dark_rosewood", "crimson_cloth", "antique_brass"))
+
+        return LargeSequence.inline(rows.map { row ->
+            val output = ArtistValues.literal(row.get(keys.output))
+            VerifiedMaterialBindingSpec(ArtistValues.literal(row.get(keys.region)), VerifiedNamedMaterialLoadSpec(
+                inputId = ArtistValues.literal(row.get(keys.input)), nativeName = output,
+                producerComponent = ArtistValues.literal(row.get(keys.component)), producerVersion = ArtistValues.literal(row.get(keys.version)),
+                output = output, entity = ArtistValues.literal(row.get(keys.entity)),
+                parameterDigest = ArtistValues.literal(row.get(keys.digest)), entityProperty = entityProperty, parameterProperty = parameters,
+            ))
+        })
     }
 }

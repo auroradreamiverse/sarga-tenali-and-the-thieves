@@ -1,0 +1,353 @@
+package artwork.thenali.models.general_seating
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.sqrt
+
+internal val seatingSpace = CoordinateSpaceId("local")
+internal const val removedStoneVolume = "actual_removed_stone_volume_m3"
+
+/** Indexed source geometry with the original vertex and polygon order. */
+internal data class SeatingMeshDraft(val vertices: List<Vec3>, val faces: List<List<Int>>) {
+    fun capture(store: OwnedBufferStore) = meshData(store, seatingSpace) {
+        val draft = this@SeatingMeshDraft
+        vertices(draft.vertices.size.toLong()) { ordinal ->
+            val point = draft.vertices[Math.toIntExact(ordinal)]
+            Point3.meters(seatingSpace, point.x, point.y, point.z)
+        }
+        edges(0L) { error("The source supplies polygon loops.") }
+        faces(draft.faces.size.toLong()) { ordinal -> Face(draft.faces[Math.toIntExact(ordinal)], 0, FaceShade.Flat) }
+    }
+}
+
+/** Box winding and corner ordering from the source stage geometry utility. */
+internal fun seatingBox(centre: Vec3, size: Vec3): SeatingMeshDraft {
+    val points = buildList {
+        for (z in listOf(-1, 1)) for (y in listOf(-1, 1)) for (x in listOf(-1, 1)) {
+            add(Vec3(centre.x + x * (size.x / 2.0), centre.y + y * (size.y / 2.0), centre.z + z * (size.z / 2.0)))
+        }
+    }
+    return SeatingMeshDraft(points, listOf(listOf(0, 2, 3, 1), listOf(4, 5, 7, 6), listOf(0, 1, 5, 4),
+        listOf(2, 6, 7, 3), listOf(0, 4, 6, 2), listOf(1, 3, 7, 5)))
+}
+
+/** Match the source Mathutils Vector boundary after each native vector operation. */
+internal fun Vec3.native32() = Vec3(x.toFloat().toDouble(), y.toFloat().toDouble(), z.toFloat().toDouble())
+
+internal fun Vec3.nativeScale(factor: Double) = (this * factor.toFloat().toDouble()).native32()
+
+/** Tread, mass or moulding with its authored bevel and optional recessed cutting shells. */
+private data class StoneMember(
+    val name: String,
+    val mesh: SeatingMeshDraft,
+    val bevel: Double = 0.0,
+    val counts: Map<String, Long> = emptyMap(),
+    val numbers: Map<String, Double> = emptyMap(),
+    val cuttingShells: List<SeatingMeshDraft> = emptyList(),
+)
+
+internal data class SeatingMasonryResult(val risers: Long, val pavers: Long)
+
+/** Declares the exact public member names from the same measured layout used to build the geometry. */
+internal fun seatingMasonryRoles(schema: GeneralSeatingSchema): RoleFamily = RoleFamily("seating-stone", { values ->
+    val members = MeasurementMasonry(values, schema).members()
+    val count = constant(members.size.toLong())
+    val seed = indexBindings { roleRow(constant("stone-seed"), constant("stone-seed")) }
+    DescriptorRowAccess.indexed(count, seed)(values).mapIndexedValues { index, _ ->
+        val name = members[Math.toIntExact(index)].name
+        val identity = constant("$generalSeatingEntity.$name")
+        roleRow(identity, constant(name), roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, identity),
+            property("aurora_component_id", NativeMetadataType.Text, constant(generalSeatingComponent)),
+            property("aurora_component_version", NativeMetadataType.Text, constant(generalSeatingVersion)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_material_region", NativeMetadataType.Text, constant("pale_stone")),
+            property("aurora_whole_asset_owner", NativeMetadataType.Text, constant(generalSeatingEntity)),
+        ), dataName = constant("$name.mesh"))
+    }
+}, validateSchema = { DescriptorRowAccess.singletonCount(from(schema.tiers), it) })
+
+/** Realize the ordered stone members and the same native bevel, weighted normals and recessed Boolean. */
+internal suspend fun BlenderArtwork.buildSeatingMasonry(
+    schema: GeneralSeatingSchema,
+    root: OwnedCollectionRef,
+    roles: RoleFamily,
+    stone: ArtworkMaterial,
+): SeatingMasonryResult {
+    val selected = MeasurementMasonry(measurements, schema)
+    val members = selected.members()
+    val declared = roles.resolve(measurements)
+    require(declared.rows.count == members.size.toLong())
+    val store = requireNotNull(DescriptorRowAccess.context(measurements).storage)
+
+    val native = members.mapIndexed { index, member ->
+        val properties = member.counts.map { (key, value) -> property(key, NativeMetadataType.Integer, constant(value)) } +
+            member.numbers.map { (key, value) -> property(key, NativeMetadataType.Scalar, constant(FiniteScalar(value))) }
+        createMesh(member.mesh.capture(store), seatingSpace, roles.at(measurements, index.toLong()), root,
+            listOf(stone), roleProperties(*properties.toTypedArray()))
+    }
+    val uncut = native.indices.filter { members[it].cuttingShells.isEmpty() }
+    if (uncut.isNotEmpty()) {
+        details.editOwnedGeometry(LargeSequence.inline(uncut.map(native::get))) { builder, origin, targets, coordinates ->
+            val finish = SeatingNativeMesh(builder, origin, coordinates)
+            targets.zip(uncut).forEach { (target, index) -> finish.stone(target, members[index].bevel, selected.bevelSegments) }
+        }
+    }
+    for (index in native.indices) {
+        val member = members[index]
+        if (member.cuttingShells.isEmpty()) continue
+        details.editOwnedGeometry(LargeSequence.of(native[index]), listOf(NativeName(removedStoneVolume))) { builder, origin, targets, coordinates ->
+            val finish = SeatingNativeMesh(builder, origin, coordinates)
+            val target = targets.single()
+            finish.stone(target, member.bevel, selected.bevelSegments)
+            finish.recess(target, member.cuttingShells, selected.solver, selected.minimumVolumeRemoved)
+        }
+    }
+    val pavers = members.count { "actual_tier_top_z_m" in it.numbers || "actual_stair_top_z_m" in it.numbers }
+    return SeatingMasonryResult(selected.risers, pavers.toLong())
+}
+
+/** Reads the original tier measurements once and expands the source's masonry loops in order. */
+private class MeasurementMasonry(values: Measurements, schema: GeneralSeatingSchema) {
+    private val controls = values[schema.stoneConstruction].value
+    private val fields = schema.stoneConstructionFields
+    private val profile = values[schema.stoneProfiles].value
+    private val profiles = schema.stoneProfilesFields
+    private val stairs = values[schema.centreStair].value
+    private val stair = schema.centreStairFields
+    private val tiers = Math.toIntExact(values[schema.tiers].value)
+    private val tierRise = values[schema.tierRise].value.inMeters()
+    private val tierDepth = values[schema.tierDepth].value.inMeters()
+    private val tierTops = values[schema.tierTops].value.map { it.inMeters() }
+    private val fullHeight = values[schema.stoneSize].value[2L].inMeters()
+    private val banks = controls.get(fields.bankXRangesM).map { it[0L].inMeters() to it[1L].inMeters() }
+    private val tiles = profile.get(profiles.visibleTileSizeXyM)
+    private val tileX = tiles[0L].inMeters()
+    private val tileY = tiles[1L].inMeters()
+    private val thickness = controls.get(fields.treadThicknessM).inMeters()
+    private val embed = controls.get(fields.treadBottomEmbedM).inMeters()
+    private val recess = controls.get(fields.riserFaceRecessFromNosingM).inMeters()
+    private val gap = controls.get(fields.tileJointGapM).inMeters()
+    private val run = tiers * tierDepth
+    val bevelSegments = values[schema.resolution].value.get(schema.resolutionFields.bevelSegments)
+    val risers = stairs.get(stair.risersCount)
+    val solver = controls.get(fields.booleanSolver)
+    val minimumVolumeRemoved = controls.get(fields.minimumRemovedVolumeM3).value
+
+    /** Python round uses nearest even for the authored counts. */
+    private fun rounded(value: Double) = Math.rint(value).toInt()
+
+    fun members(): List<StoneMember> = buildList {
+        require(banks.size == 2 && tierTops.size == tiers && risers in 1L..Int.MAX_VALUE.toLong())
+        banks.forEachIndexed { index, (left, right) -> bank(index, left, right) }
+        centreStair()
+    }
+
+    /** Keep the source's recessed risers, inset rear and complete paver arrays. */
+    private fun MutableList<StoneMember>.bank(index: Int, left: Double, right: Double) {
+        val prefix = "stone.bank.$index"
+        val sideRecess = controls.get(fields.massOuterSideRecessM).inMeters()
+        val massLeft = if (index == 0) left + sideRecess else left
+        val massRight = if (index == 1) right - sideRecess else right
+        val rear = run - controls.get(fields.massRearRecessM).inMeters()
+        val outline = steppedOutline(tiers, tierDepth, tierRise)
+        outline[outline.lastIndex] = rear to 0.0
+        outline[outline.lastIndex - 1] = rear to outline[outline.lastIndex - 1].second
+        add(StoneMember("$prefix.mass", steppedMass(outline, massRight - massLeft, (massLeft + massRight) / 2.0),
+            counts = mapOf("actual_stepped_tier_count" to tiers.toLong()),
+            cuttingShells = bankJointCuts(left, right, massLeft, massRight, rear)))
+
+        val mouldHeight = controls.get(fields.baseFootMouldingHeightM).inMeters()
+        add(StoneMember("$prefix.base.foot_mould", seatingBox(Vec3((left + right) / 2.0, run / 2.0, mouldHeight / 2.0),
+            Vec3(right - left, run, mouldHeight)), controls.get(fields.baseFootMouldingBevelM).inMeters()))
+
+        val bevel = profile.get(profiles.tierEdgeBevelM).inMeters()
+        for ((tier, top) in tierTops.withIndex()) {
+            for (column in 0 until rounded((right - left) / tileX)) for (sub in 0 until rounded(tierDepth / tileY)) {
+                val x0 = left + column * tileX
+                val x1 = x0 + tileX
+                val y0 = tier * tierDepth + sub * tileY
+                val y1 = y0 + tileY
+                val box = seatingBox(Vec3((x0 + x1) / 2.0, (y0 + y1) / 2.0, top - (thickness + embed) / 2.0),
+                    Vec3(tileX - gap, tileY - gap, thickness + embed))
+                add(StoneMember("$prefix.tread.$tier.$column.$sub", box, bevel, numbers = mapOf("actual_tier_top_z_m" to top)))
+            }
+        }
+        addAll(bands(prefix, index, left, right))
+    }
+
+    /** Recess the masonry joints from both exposed sides and the rear with the original closed cutters. */
+    private fun bankJointCuts(left: Double, right: Double, lo: Double, hi: Double, rear: Double): List<SeatingMeshDraft> = buildList {
+        val joint = controls.get(fields.surfaceJointDepthM).inMeters()
+        val width = profile.get(profiles.jointWidthM).inMeters()
+        for ((x, sign) in listOf(lo to -1, hi to 1)) {
+            for (index in 1 until rounded(run / tileX)) {
+                val y = index * tileX
+                val top = tierTops[minOf(tiers - 1, (y / tierDepth).toInt())] - thickness
+                add(seatingBox(Vec3(x - sign * joint / 2.0, y, top / 2.0), Vec3(2.0 * joint, width, top + .001)))
+            }
+            for (index in 1 until rounded(fullHeight / tileY)) {
+                val z = index * tileY
+                val start = maxOf(recess, (ceil((z + thickness) / tierRise) - 1.0) * tierDepth + recess)
+                add(seatingBox(Vec3(x - sign * joint / 2.0, (start + run) / 2.0, z), Vec3(2.0 * joint, run - start + .001, width)))
+            }
+        }
+        for (column in 1 until rounded((right - left) / tileX)) {
+            add(seatingBox(Vec3(left + column * tileX, rear - joint / 2.0, fullHeight / 2.0),
+                Vec3(width, 2.0 * joint, fullHeight + .001)))
+        }
+        for (row in 1 until rounded(fullHeight / tileY)) {
+            add(seatingBox(Vec3((lo + hi) / 2.0, rear - joint / 2.0, row * tileY), Vec3(hi - lo + .001, 2.0 * joint, width)))
+        }
+    }
+
+    /** Keep the low decorative band outside the central staircase and cut two diamond strokes per repeat. */
+    private fun bands(prefix: String, bank: Int, left: Double, right: Double): List<StoneMember> = buildList {
+        val d = controls.get(fields.baseBandDepthM).inMeters()
+        val height = profile.get(profiles.baseBandHeightM).inMeters()
+        val bottom = controls.get(fields.baseBandBottomZM).inMeters()
+        val z = bottom + height / 2.0
+        val diamondZ = controls.get(fields.diamondCentreZM).inMeters()
+        val centre = (left + right) / 2.0
+        val span = right - left
+        val sign = if (bank == 0) -1.0 else 1.0
+        val outer = if (bank == 0) left else right
+        val xAxis = Vec3(1.0, 0.0, 0.0)
+        val yAxis = Vec3(0.0, 1.0, 0.0)
+        val faces = listOf(
+            BandFace("front", Vec3(centre, d / 2.0, z), Vec3(span, d, height), xAxis, yAxis * -1.0, Vec3(centre, 0.0, diamondZ), span),
+            BandFace("outer", Vec3(outer - sign * d / 2.0, run / 2.0, z), Vec3(d, run, height), yAxis, xAxis * sign,
+                Vec3(outer, run / 2.0, diamondZ), run),
+            BandFace("rear", Vec3(centre, run - d / 2.0, z), Vec3(span, d, height), xAxis, yAxis, Vec3(centre, run, diamondZ), span),
+        )
+        val pitch = profile.get(profiles.baseDiamondRepeatPitchM).inMeters()
+        val panelRecess = controls.get(fields.basePanelSurfaceRecessM).inMeters()
+        val mouldHeight = controls.get(fields.bandMouldingHeightM).inMeters()
+        for (face in faces) {
+            val origin = face.origin.native32()
+            val mouldY = if (face.name == "outer") face.size.y - 2.0 * d else face.size.y
+            val name = "$prefix.base.${face.name}"
+            add(StoneMember("$name.top_mould", seatingBox(Vec3(origin.x, origin.y, bottom + height),
+                Vec3(face.size.x, mouldY, mouldHeight)), .002))
+            val bandOrigin = (origin - face.outward.nativeScale(panelRecess / 2.0)).native32()
+            val surface = (face.surface.native32() - face.outward.nativeScale(panelRecess)).native32()
+            val size = Vec3(face.size.x - panelRecess * abs(face.outward.x),
+                face.size.y - panelRecess * abs(face.outward.y), face.size.z)
+            val repeats = rounded(face.length / pitch)
+            val rings = buildList {
+                for (index in 0 until repeats) {
+                    val middle = (surface + face.axis.nativeScale(-face.length / 2.0 + (index + .5) * pitch)).native32()
+                    for (paired in listOf(fields.diamondOuterWidthHeightM, fields.diamondInnerWidthHeightM)) {
+                        val dimensions = controls.get(paired)
+                        add(diamond(middle, face.axis, face.outward, dimensions[0L].inMeters() / 2.0, dimensions[1L].inMeters() / 2.0))
+                    }
+                }
+            }
+            add(StoneMember(name, seatingBox(bandOrigin, size), .001,
+                counts = mapOf("actual_diamond_pair_count" to repeats.toLong()), cuttingShells = rings))
+        }
+    }
+
+    private data class BandFace(val name: String, val origin: Vec3, val size: Vec3, val axis: Vec3,
+        val outward: Vec3, val surface: Vec3, val length: Double)
+
+    /** One closed diamond stroke from the source's two physical depths and two concentric contours. */
+    private fun diamond(centre: Vec3, axis: Vec3, outward: Vec3, a: Double, b: Double): SeatingMeshDraft {
+        val radius = controls.get(fields.diamondStrokeRadiusM).inMeters()
+        val depth = profile.get(profiles.baseDiamondCarvingDepthM).inMeters()
+        val offset = radius * sqrt(1.0 / (a * a) + 1.0 / (b * b))
+        val vertices = buildList {
+            for (deep in listOf(-depth, radius)) for (scale in listOf(1.0 + offset, 1.0 - offset)) {
+                val across = axis.nativeScale(a).nativeScale(scale)
+                val up = Vec3(0.0, 0.0, b * scale).native32()
+                val along = outward.nativeScale(deep)
+                add(((centre + across).native32() + along).native32())
+                add(((centre + up).native32() + along).native32())
+                add(((centre - across).native32() + along).native32())
+                add(((centre - up).native32() + along).native32())
+            }
+        }
+        val faces = buildList {
+            for (edge in 0..3) {
+                val next = (edge + 1) % 4
+                add(listOf(edge, next, 4 + next, 4 + edge))
+                add(listOf(8 + edge, 12 + edge, 12 + next, 8 + next))
+                add(listOf(edge, 8 + edge, 8 + next, next))
+                add(listOf(4 + edge, 4 + next, 12 + next, 12 + edge))
+            }
+        }
+        return SeatingMeshDraft(vertices, faces)
+    }
+
+    /** Build the centre stair and all separate nosing pavers from its own rise and run. */
+    private fun MutableList<StoneMember>.centreStair() {
+        val count = Math.toIntExact(risers)
+        val tread = stairs.get(stair.treadDepthM).inMeters()
+        val rise = stairs.get(stair.riserHeightM).inMeters()
+        val width = stairs.get(stair.widthM).inMeters()
+        val bevel = stairs.get(stair.nosingBevelM).inMeters()
+        val columns = rounded(width / stairs.get(stair.treadRecessedJointPitchM).inMeters())
+        val pitch = width / columns
+        add(StoneMember("stone.stair.mass", steppedMass(steppedOutline(count, tread, rise), width, 0.0),
+            counts = mapOf("actual_stair_riser_count" to risers)))
+        for (index in 0 until count) {
+            val top = (index + 1) * rise
+            for (column in 0 until columns) {
+                val centre = Vec3(-width / 2.0 + (column + .5) * pitch, (index + .5) * tread, top - (thickness + embed) / 2.0)
+                val name = "stone.stair.tread.${index.toString().padStart(2, '0')}.$column"
+                add(StoneMember(name, seatingBox(centre, Vec3(pitch - gap, tread - gap, thickness + embed)), bevel,
+                    counts = mapOf("actual_stair_step_index" to index + 1L), numbers = mapOf("actual_stair_top_z_m" to top)))
+            }
+        }
+    }
+
+    private fun steppedOutline(count: Int, depth: Double, rise: Double): MutableList<Pair<Double, Double>> = buildList {
+        add(recess to 0.0)
+        add(recess to rise - thickness)
+        for (index in 0 until count) {
+            val end = (index + 1) * depth
+            add(end to (index + 1) * rise - thickness)
+            if (index < count - 1) {
+                add(end + recess to (index + 1) * rise - thickness)
+                add(end + recess to (index + 2) * rise - thickness)
+            }
+        }
+        add(count * depth to 0.0)
+    }.toMutableList()
+
+    private fun steppedMass(outline: List<Pair<Double, Double>>, width: Double, x: Double): SeatingMeshDraft {
+        val n = outline.size
+        val points = listOf(-width / 2.0, width / 2.0).flatMap { side ->
+            outline.map { (y, z) -> Vec3(x.toFloat().toDouble() + side.toFloat().toDouble(), y, z).native32() }
+        }
+        val faces = listOf((0 until n).reversed().toList(), (n until 2 * n).toList()) + (0 until n).map { index ->
+            val next = (index + 1) % n
+            listOf(index, next, next + n, index + n)
+        }
+        return SeatingMeshDraft(points, faces)
+    }
+}

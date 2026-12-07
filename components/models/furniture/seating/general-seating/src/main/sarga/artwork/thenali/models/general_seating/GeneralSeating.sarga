@@ -1,160 +1,116 @@
 package artwork.thenali.models.general_seating
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
+import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.operation.RenderingSourceContracts
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+internal const val generalSeatingComponent = "tenali-court-general-seating"
+internal const val generalSeatingVersion = "1.0.0"
+internal const val generalSeatingEntity = "tenali.court.general_seating.seating_section"
+private const val seatingBoard = "Storyboards/tenali-court-general-seating/1.0.0/images"
+private val referencePaths = listOf(
+    "Storyboards/tenali-court-royal-court-overview/1.0.0/images/imperial_court_reference_gap_aligned.png",
+    "$seatingBoard/general_seating_01_whole.png",
+    "$seatingBoard/general_seating_02_front_top.png",
+    "$seatingBoard/general_seating_03_side.png",
+    "$seatingBoard/general_seating_04_chair_finish.png",
+    "$seatingBoard/general_seating_05_tier_stair_section.png",
+    "$seatingBoard/general_seating_06_seat_plan.png",
+    "$seatingBoard/general_seating_07_court_placement.png",
+)
 
-
-
-import artwork.thenali.architecture.*
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-
-// Tentative artist composition;original ports,resources and complete source schema retained.
+/** Publishes the full public seating section with its shared chair mesh data and four saved materials. */
 class GeneralSeating : ArtistBlenderComponent<GeneralSeatingSchema>(GeneralSeatingSchema::class) {
-    // [TEN037-01] Component-owned identity/ports; the separate schema owns only configuration.
-    override val identity = ComponentIdentity("tenali-court-general-seating", "1.0.0")
-    val in_pale_stone_material = input(
-        "pale_stone_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-gallery-stone-material", "1.0.0", "pale_stone"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_dark_rosewood_material = input(
-        "dark_rosewood_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-gallery-rosewood-material", "1.0.0", "dark_rosewood"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_crimson_cloth_material = input(
-        "crimson_cloth_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-seating-upholstery-material", "1.0.0", "gallery_cloth"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_antique_brass_material = input(
-        "antique_brass_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-furnishing-metal-material", "1.0.0", "gallery_brass"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_seating_section = output(
-        "seating_section",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.court.general_seating.seating_section")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val collectionOutputs = mapOf("seating_section" to out_seating_section)
-    val in_source_0 = input(
-        "approved-source-0",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef(
-                "component-inputs/tenali-court-seating-textile-texture/imperial_court_reference_gap_aligned.png"
-            )
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_1 = input(
-        "approved-source-1",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/5e214a289afdf8e6-general_seating_01_whole.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_2 = input(
-        "approved-source-2",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/4ede5bb6eb03ed4c-general_seating_02_front_top.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_3 = input(
-        "approved-source-3",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/e1e771363f457878-general_seating_03_side.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_4 = input(
-        "approved-source-4",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/tenali-court-seating-textile-texture/general_seating_04_chair_finish.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_5 = input(
-        "approved-source-5",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/shared/3d89ee9b27e0039f-general_seating_05_tier_stair_section.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_6 = input(
-        "approved-source-6",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/5e38977b70223813-general_seating_06_seat_plan.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_7 = input(
-        "approved-source-7",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/shared/d24008d89aca1647-general_seating_07_court_placement.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
+    val in_pale_stone_material = materialInput("pale_stone_material")
+    val in_dark_rosewood_material = materialInput("dark_rosewood_material")
+    val in_crimson_cloth_material = materialInput("crimson_cloth_material")
+    val in_antique_brass_material = materialInput("antique_brass_material")
 
-    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
-    override fun buildChoice()=artistBuild {
-        val source=measurements.boundView(schema.artistBindings)
+    private val source = RenderingSourceContracts.images
+    val referenceInputs = referencePaths.mapIndexed { index, _ ->
+        artworkInputKey(
+            ports.input("approved-source-$index", source, 1L, CardinalityMax.Finite(1L), setOf(BindingForm.EXISTING_RESOURCE)),
+            null, null,
+        ) { ArtworkProjection.resource(source) }
+    }
+
+    private val section = role(generalSeatingEntity, "seating_section")
+    val out_seating_section = collectionOutput("seating_section", section)
+    val collectionOutputs = mapOf("seating_section" to out_seating_section)
+    private val masonryRoles = declareRoleFamily(seatingMasonryRoles(schema), out_seating_section.key, NativeKind.OBJECT)
+    private val chairRoles = declareRoleFamily(seatingChairRoles(schema), out_seating_section.key, NativeKind.OBJECT)
+    private val parameters = snapshot("aurora_parameters_json", "/values")
+    private val placement = snapshot("placement_interface_json", "/values/placement_interface")
+
+    /**
+     * Admit the exact source images before creating geometry and resolve each saved material once.
+     * The original measurements, placement interface and resolved source receipts stay on the one section.
+     */
+    override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
-        require(observations.sceneObjects().isEmpty())
-        val sourceFiles=mapOf(
-            "Storyboards/tenali-court-royal-court-overview/1.0.0/images/imperial_court_reference_gap_aligned.png" to files.source(in_source_0,ResourceRef("component-inputs/tenali-court-seating-textile-texture/imperial_court_reference_gap_aligned.png")),
-            "Storyboards/tenali-court-general-seating/1.0.0/images/general_seating_01_whole.png" to files.source(in_source_1,ResourceRef("component-inputs/shared/5e214a289afdf8e6-general_seating_01_whole.png")),
-            "Storyboards/tenali-court-general-seating/1.0.0/images/general_seating_02_front_top.png" to files.source(in_source_2,ResourceRef("component-inputs/shared/4ede5bb6eb03ed4c-general_seating_02_front_top.png")),
-            "Storyboards/tenali-court-general-seating/1.0.0/images/general_seating_03_side.png" to files.source(in_source_3,ResourceRef("component-inputs/shared/e1e771363f457878-general_seating_03_side.png")),
-            "Storyboards/tenali-court-general-seating/1.0.0/images/general_seating_04_chair_finish.png" to files.source(in_source_4,ResourceRef("component-inputs/tenali-court-seating-textile-texture/general_seating_04_chair_finish.png")),
-            "Storyboards/tenali-court-general-seating/1.0.0/images/general_seating_05_tier_stair_section.png" to files.source(in_source_5,ResourceRef("component-inputs/shared/3d89ee9b27e0039f-general_seating_05_tier_stair_section.png")),
-            "Storyboards/tenali-court-general-seating/1.0.0/images/general_seating_06_seat_plan.png" to files.source(in_source_6,ResourceRef("component-inputs/shared/5e38977b70223813-general_seating_06_seat_plan.png")),
-            "Storyboards/tenali-court-general-seating/1.0.0/images/general_seating_07_court_placement.png" to files.source(in_source_7,ResourceRef("component-inputs/shared/d24008d89aca1647-general_seating_07_court_placement.png"))
-        )
-        val admitted=assets.verifiedNamedMaterials(source.records("surface_bindings").map { b ->
-            VerifiedMaterialBindingSpec(region=b.text("region"),source=VerifiedEntityMaterialLoadSpec(
-                inputId=b.text("input_id"),producerComponent=b.text("component_id"),
-                producerVersion=b.text("version"),output=b.text("source_output"),entity=b.text("entity_id"),
-                parameterDigest=b.text("parameters_sha256"),entityProperty=MetadataKey.nativeProperty("aurora_entity_id",NativeMetadataType.Text),
-                parameterProperty=MetadataKey.nativeProperty("aurora_parameters_json",NativeMetadataType.Text),
-                method=ArtifactBytesEntityOwnerStoredParametersV1,appendPolicy=OncePerDistinctArtifactContainer)) })
-        for(s in source.records("sources"))files.requireDigest(sourceFiles.getValue(s.text("path")),s.text("sha256"))
-        val materialMap=source.records("surface_bindings").associate { it.text("region") to admitted.material(it.text("region")) }
-        val root=assemblies.collection(role(source.text("entity_namespace"),nativeName=constant(declaredOutputs.first().name),properties=roleProperties(
-            property("aurora_entity_id",NativeMetadataType.Text,constant(declaredOutputs.first().entities.first().entityId)),
-            property("aurora_component_id",NativeMetadataType.Text,constant(identity.id)),
-            property("aurora_component_version",NativeMetadataType.Text,constant(identity.version)),
-            property("aurora_component_type",NativeMetadataType.Text,constant("model")),parameters,
-            artifactReferencesProperty("aurora_source_artifacts_json",admitted.records,PythonJsonSortedUtf8),
-            property("no_preview_additions",NativeMetadataType.Boolean,constant(true)))))
-        GeneralSeatingArtist(this,source,root,materialMap,identity.id).compose()
-        output(collectionOutputs.values.first(),assemblies.finishCollection(root))
+        require(measurements[schema.namespace].value == generalSeatingEntity)
+        val references = measurements[schema.sources].value
+        val referenceFields = schema.referenceFields
+        for ((index, port) in referenceInputs.withIndex()) {
+            val expected = references[index]
+            require(expected.get(referenceFields.path) == referencePaths[index] &&
+                input(port).single().contentPin.value == expected.get(referenceFields.digest)) {
+                "Approved seating reference $index differs from the original measurement."
+            }
+        }
+
+        val admitted = assets.verifiedNamedMaterials(schema.materialBindings(measurements))
+        val materials = admitted.entries().mapValues { (_, occurrence) -> occurrence.single() }
+        val root = assemblies.collection(section)
+        assemblies.applyProperties(root, roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, constant(generalSeatingEntity)),
+            property("aurora_component_id", NativeMetadataType.Text, constant(generalSeatingComponent)),
+            property("aurora_component_version", NativeMetadataType.Text, constant(generalSeatingVersion)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
+            property("whole_section_front_axis", NativeMetadataType.Text, constant("-Y")),
+            parameters, placement,
+            resultProperty("aurora_source_artifacts_json", admitted.records,
+                NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys)),
+        ))
+
+        val masonry = buildSeatingMasonry(schema, root, masonryRoles, materials.getValue("pale_stone"))
+        val chairs = buildSeatingChairs(schema, root, chairRoles, materials)
+        assemblies.applyProperties(root, roleProperties(
+            property("actual_internal_chairs_count", NativeMetadataType.Integer, constant(chairs.chairs)),
+            property("actual_internal_floor_contact_legs_count", NativeMetadataType.Integer, constant(chairs.contactLegs)),
+            property("actual_centre_stair_risers_count", NativeMetadataType.Integer, constant(masonry.risers)),
+            property("actual_paver_count", NativeMetadataType.Integer, constant(masonry.pavers)),
+        ))
+        output(out_seating_section, assemblies.finishCollection(root))
     }
-    override fun captureChoice()=artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Capture the authoring parameters on the original owned section collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    private fun snapshot(name: String, path: String) = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text(name), FieldPath.parse(path), ConfigurationFormat.JSONSortedKeys,
+    ))
 }

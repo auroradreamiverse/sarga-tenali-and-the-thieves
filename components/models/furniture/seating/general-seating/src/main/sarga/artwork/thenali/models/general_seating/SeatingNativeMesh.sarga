@@ -1,0 +1,334 @@
+package artwork.thenali.models.general_seating
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiArguments
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.sqrt
+
+/** Executes the measured stone and chair mesh finishes through the native Blender plan. */
+internal class SeatingNativeMesh(
+    private val plan: BlenderScriptPlan.Builder,
+    private val origin: BlenderScriptOrigin,
+    coordinates: NativeCoordinatePolicy,
+) {
+    init { require(coordinates == NativeCoordinatePolicy.Metres) }
+
+    /** Project the native metric UVs in the source stage, then apply its ordered model finishes. */
+    fun stone(target: BlenderScriptRef<BlenderScriptValue.Object>, bevel: Double, segments: Long) {
+        val mesh = read(target, "data")
+        orient(mesh)
+        metricUv(mesh, newMetricUv(mesh))
+        applyEdgeFinish(target, bevel, segments)
+        finishSolid(read(target, "data"))
+    }
+
+    /** Keep source UVs through the bevel, then finish the upholstery and the actual wood grain frame. */
+    fun chair(target: BlenderScriptRef<BlenderScriptValue.Object>, part: SeatingChairPart, segments: Long,
+        chart: SeatingClothChart, grain: SeatingGrainBasis?) {
+        if (part.tube == null) {
+            val mesh = read(target, "data")
+            orient(mesh)
+            if (part.smooth) smooth(mesh)
+            val layer = newMetricUv(mesh)
+            val originalUv = part.originalUv
+            if (originalUv == null) metricUv(mesh, layer)
+            else {
+                val samples = builtin(BlenderScriptApiBuiltin.List, sequence(originalUv.map { (u, v) -> tuple(number(u), number(v)) }))
+                plan.forEachApi(origin, read(mesh, "loops")) { loop ->
+                    val entry = get(read(layer, "data"), ref(read(loop, "index")))
+                    write(entry, "uv", ref(get(samples, ref(read(loop, "vertex_index")))))
+                }
+            }
+            part.raked?.let { rake(mesh, it) }
+            if (part.rakedPadding) rakedPaddingUv(mesh, layer, checkNotNull(part.raked).rake)
+            if (part.floorContact || part.lotus) finishSolid(mesh)
+            applyEdgeFinish(target, part.bevel, segments)
+            val body = read(target, "data")
+            finishSolid(body)
+            part.cushion?.let {
+                crownCushion(body, it)
+                finishSolid(body)
+            }
+            if (part.region == seatingCloth) cloth(body, chart)
+        }
+        if (grain != null) {
+            val matrix = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix"),
+                BlenderScriptApiArguments(listOf(sequence(grain.rows().map { row -> sequence(row.map(::number)) }))))
+            val mesh = read(target, "data")
+            call(mesh, "transform", ref(call(matrix, "inverted")))
+            call(mesh, "update")
+        }
+    }
+
+    private fun applyEdgeFinish(target: BlenderScriptRef<*>, bevel: Double, segments: Long) {
+        if (bevel == 0.0) return
+        val modifiers = read(target, "modifiers")
+        val profile = call(modifiers, "new", text("Owned measured edge profile"), text("BEVEL"))
+        write(profile, "width", number(bevel))
+        write(profile, "segments", integer(segments))
+        write(profile, "limit_method", text("ANGLE"))
+        write(profile, "harden_normals", bool(true))
+        val normals = call(modifiers, "new", text("Preserve planar normal field"), text("WEIGHTED_NORMAL"))
+        write(normals, "keep_sharp", bool(true))
+        applyModifier(target, profile)
+        applyModifier(target, normals)
+    }
+
+    /** Apply the measured plane to the original native coordinates, including stored Float32 rounding. */
+    private fun rake(mesh: BlenderScriptRef<*>, edit: SeatingRakedMember) {
+        plan.forEachApi(origin, read(mesh, "vertices")) { vertex ->
+            val point = read(vertex, "co")
+            val delta = call(read(point, "z"), "__sub__", number(edit.referenceHeight))
+            val plane = call(call(delta, "__mul__", number(-edit.rake)), "__add__", number(edit.base))
+            val moved = call(plane, "__add__", number(edit.lift))
+            val source = call(read(point, "y"), "__mul__", number(edit.sourceYScale))
+            write(point, "y", ref(call(moved, "__add__", ref(source))))
+        }
+        call(mesh, "update")
+    }
+
+    private fun rakedPaddingUv(mesh: BlenderScriptRef<*>, layer: BlenderScriptRef<*>, rake: Double) {
+        val scale = sqrt(1.0 + rake * rake)
+        val vertices = read(mesh, "vertices")
+        val coordinates = read(layer, "data")
+        plan.forEachApi(origin, read(mesh, "loops")) { loop ->
+            val co = read(get(vertices, ref(read(loop, "vertex_index"))), "co")
+            val z = call(read(co, "z"), "__mul__", number(scale))
+            write(get(coordinates, ref(read(loop, "index"))), "uv", tuple(ref(read(co, "x")), ref(z)))
+        }
+    }
+
+    /** Subdivide baked cushion edges, then move only the top with the source's clamped crown. */
+    private fun crownCushion(mesh: BlenderScriptRef<*>, cushion: SeatingCushion) {
+        plan.withApiBMesh(origin) { body ->
+            call(body, "from_mesh", ref(mesh))
+            bmeshOp(body, "subdivide_edges", mapOf("edges" to ref(asList(read(body, "edges"))),
+                "cuts" to integer(cushion.cuts), "use_grid_fill" to bool(true)))
+            call(body, "to_mesh", ref(mesh))
+        }
+        call(mesh, "update")
+        plan.forEachApi(origin, read(mesh, "vertices")) { vertex ->
+            val point = read(vertex, "co")
+            whenApi(origin, call(read(point, "z"), "__gt__", number(cushion.centreZ))) {
+                fun falloff(component: String, extent: Double): BlenderScriptRef<*> {
+                    val twice = call(read(point, component), "__mul__", number(2.0))
+                    val normalized = call(twice, "__truediv__", number(extent))
+                    val square = call(normalized, "__pow__", integer(2))
+                    return builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(call(call(square, "__neg__"), "__add__", number(1.0))))
+                }
+                val across = call(falloff("x", cushion.width), "__mul__", number(cushion.crown))
+                val lift = call(across, "__mul__", ref(falloff("y", cushion.depth)))
+                write(point, "z", ref(call(read(point, "z"), "__add__", ref(lift))))
+            }
+        }
+        call(mesh, "update")
+        smooth(mesh)
+        metricUv(mesh, read(read(mesh, "uv_layers"), "active"))
+    }
+
+    /** Use absolute source coordinates in the tangent frame and orient the weft by the native Z/Y sign rule. */
+    private fun cloth(mesh: BlenderScriptRef<*>, chart: SeatingClothChart) {
+        plan.withApiBMesh(origin) { body ->
+            call(body, "from_mesh", ref(mesh))
+            bmeshOp(body, "triangulate", mapOf("faces" to ref(asList(read(body, "faces")))))
+            call(body, "to_mesh", ref(mesh))
+        }
+        call(mesh, "update")
+        clearCustomNormals(mesh)
+        val primary = vector(chart.primary)
+        val alternate = vector(chart.alternate)
+        val seeds = builtin(BlenderScriptApiBuiltin.List, tuple(ref(primary), ref(alternate)))
+        val layer = read(read(read(mesh, "uv_layers"), "active"), "data")
+        val vertices = read(mesh, "vertices")
+        val loops = read(mesh, "loops")
+        val signs = builtin(BlenderScriptApiBuiltin.List, tuple(number(1.0), number(-1.0)))
+        plan.forEachApi(origin, read(mesh, "polygons")) { face ->
+            val normal = call(read(face, "normal"), "normalized")
+            val alignment = call(call(primary, "dot", ref(normal)), "__abs__")
+            val seed = get(seeds, ref(call(alignment, "__gt__", number(chart.threshold))))
+            val projection = call(normal, "__mul__", ref(call(seed, "dot", ref(normal))))
+            val u = call(call(seed, "__sub__", ref(projection)), "normalized")
+            val weft = call(call(normal, "cross", ref(u)), "normalized")
+            val z = read(weft, "z")
+            val down = call(z, "__lt__", number(0.0))
+            val level = call(call(z, "__abs__"), "__lt__", number(1e-8))
+            val backwards = call(read(weft, "y"), "__lt__", number(0.0))
+            val flip = call(down, "__or__", ref(call(level, "__and__", ref(backwards))))
+            val w = call(weft, "__mul__", ref(get(signs, ref(flip))))
+            forEachApi(origin, read(face, "loop_indices")) { index ->
+                val vertex = get(vertices, ref(read(get(loops, ref(index)), "vertex_index")))
+                val point = read(vertex, "co")
+                write(get(layer, ref(index)), "uv", tuple(ref(call(point, "dot", ref(u))), ref(call(point, "dot", ref(w)))))
+            }
+            write(face, "use_smooth", bool(true))
+        }
+    }
+
+    private fun smooth(mesh: BlenderScriptRef<*>) {
+        plan.forEachApi(origin, read(mesh, "polygons")) { face -> write(face, "use_smooth", bool(true)) }
+    }
+
+    /**
+     * Build the same joined cutter, apply one Exact difference with self-intersections enabled,
+     * and retain the volume removed from the native meshes at the source's two sampling points.
+     */
+    fun recess(target: BlenderScriptRef<BlenderScriptValue.Object>, shells: List<SeatingMeshDraft>, solver: String, minimumRemoved: Double) {
+        val vertices = mutableListOf<BlenderScriptApiValue>()
+        val polygons = mutableListOf<BlenderScriptApiValue>()
+        for (shell in shells) {
+            val offset = vertices.size
+            vertices += shell.vertices.map { tuple(number(it.x), number(it.y), number(it.z)) }
+            polygons += shell.faces.map { face -> tuple(*face.map { integer(it + offset) }.toTypedArray()) }
+        }
+
+        val data = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "data"))
+        val meshes = read(data, "meshes")
+        val objects = read(data, "objects")
+        val stack = builtin(BlenderScriptApiBuiltin.CleanupStack)
+        plan.withApiScope(origin, stack) { cleanup ->
+            val mesh = call(meshes, "new", text("construction.seating.recess.mesh"))
+            call(cleanup, "callback", ref(read(meshes, "remove")), ref(mesh))
+            call(mesh, "from_pydata", sequence(vertices), sequence(emptyList()), sequence(polygons))
+            call(mesh, "update")
+            // Shells keep disjoint indices, including where two authored cutters intersect.
+            orient(mesh)
+            metricUv(mesh, newMetricUv(mesh))
+            val cutter = call(objects, "new", text("construction.seating.recess"), ref(mesh))
+            call(cleanup, "callback", ref(read(objects, "remove")), ref(cutter), keywords = mapOf("do_unlink" to bool(true)))
+            val collection = get(read(target, "users_collection"), integer(0))
+            call(read(collection, "objects"), "link", ref(cutter))
+
+            val before = volume(read(target, "data"))
+            val modifier = call(read(target, "modifiers"), "new", text("Actual recessed stone joints and diamond carving"), text("BOOLEAN"))
+            write(modifier, "operation", text("DIFFERENCE"))
+            write(modifier, "solver", text(solver))
+            write(modifier, "use_self", bool(true))
+            write(modifier, "object", ref(cutter))
+            applyModifier(target, modifier)
+            val result = read(target, "data")
+            finishSolid(result)
+            clearCustomNormals(result)
+            val removed = call(before, "__sub__", ref(volume(result)))
+            plan.requireApi(origin, call(removed, "__gt__", number(minimumRemoved)), "The measured seating cut removed too little stone")
+            plan.writeApi(origin, BlenderScriptApiTarget.Item(target, text(removedStoneVolume)), ref(removed))
+            finishSolid(result)
+        }
+    }
+
+    /** Preserve dominant-axis tie order X, Y, Z on the mesh's original UV layer. */
+    private fun newMetricUv(mesh: BlenderScriptRef<*>) =
+        call(read(mesh, "uv_layers"), "new", keywords = mapOf("name" to text("metric UV metres")))
+
+    private fun metricUv(mesh: BlenderScriptRef<*>, layer: BlenderScriptRef<*>) {
+        val uv = read(layer, "data")
+        val loops = read(mesh, "loops")
+        val points = read(mesh, "vertices")
+        plan.forEachApi(origin, read(mesh, "polygons")) { polygon ->
+            val normal = read(polygon, "normal")
+            val x = call(get(normal, integer(0)), "__abs__")
+            val y = call(get(normal, integer(1)), "__abs__")
+            val z = call(get(normal, integer(2)), "__abs__")
+            val dropX = call(call(x, "__ge__", ref(y)), "__and__", ref(call(x, "__ge__", ref(z))))
+            val dropY = call(y, "__ge__", ref(z))
+            val first = get(builtin(BlenderScriptApiBuiltin.List, tuple(integer(0), integer(1))), ref(dropX))
+            val second = get(builtin(BlenderScriptApiBuiltin.List, tuple(integer(1), integer(2))), ref(call(dropX, "__or__", ref(dropY))))
+            forEachApi(origin, read(polygon, "loop_indices")) { index ->
+                val vertex = get(points, ref(read(get(loops, ref(index)), "vertex_index")))
+                val co = read(vertex, "co")
+                write(get(uv, ref(index)), "uv", tuple(ref(get(co, ref(first))), ref(get(co, ref(second)))))
+            }
+        }
+    }
+
+    private fun orient(mesh: BlenderScriptRef<*>) {
+        plan.withApiBMesh(origin) { body ->
+            call(body, "from_mesh", ref(mesh))
+            bmeshOp(body, "recalc_face_normals", mapOf("faces" to ref(asList(read(body, "faces")))))
+            call(body, "to_mesh", ref(mesh))
+        }
+        call(mesh, "update")
+    }
+
+    /** Apply the explicit weld and degenerate thresholds to one owned solid. */
+    private fun finishSolid(mesh: BlenderScriptRef<*>) {
+        plan.withApiBMesh(origin) { body ->
+            call(body, "from_mesh", ref(mesh))
+            bmeshOp(body, "remove_doubles", mapOf("verts" to ref(asList(read(body, "verts"))), "dist" to number(1e-7)))
+            bmeshOp(body, "dissolve_degenerate", mapOf("edges" to ref(asList(read(body, "edges"))), "dist" to number(1e-7)))
+            bmeshOp(body, "recalc_face_normals", mapOf("faces" to ref(asList(read(body, "faces")))))
+            forEachApi(origin, read(body, "edges")) { edge ->
+                requireApi(origin, read(edge, "is_manifold"), "The measured seating solid has an open edge")
+            }
+            val initial = signedVolume(body)
+            whenApi(origin, call(initial, "__lt__", number(0.0))) {
+                bmeshOp(body, "reverse_faces", mapOf("faces" to ref(asList(read(body, "faces")))))
+            }
+            requireApi(origin, call(signedVolume(body), "__gt__", number(1e-12)), "The measured seating solid has insufficient volume")
+            call(body, "to_mesh", ref(mesh))
+        }
+        call(mesh, "update")
+    }
+
+    private fun volume(mesh: BlenderScriptRef<*>): BlenderScriptRef<*> {
+        val result = builtin(BlenderScriptApiBuiltin.List, tuple(number(0.0)))
+        plan.withApiBMesh(origin) { body ->
+            call(body, "from_mesh", ref(mesh))
+            writeApi(origin, BlenderScriptApiTarget.Item(result, integer(0)), ref(signedVolume(body)))
+        }
+        return get(result, integer(0))
+    }
+
+    private fun signedVolume(body: BlenderScriptRef<*>) = call(body, "calc_volume", keywords = mapOf("signed" to bool(true)))
+
+    private fun clearCustomNormals(mesh: BlenderScriptRef<*>) {
+        plan.whenApi(origin, read(mesh, "has_custom_normals")) {
+            val count = call(read(mesh, "loops"), "__len__")
+            val zero = builtin(BlenderScriptApiBuiltin.List, tuple(tuple(number(0.0), number(0.0), number(0.0))))
+            call(mesh, "normals_split_custom_set", ref(call(zero, "__mul__", ref(count))))
+        }
+    }
+
+    private fun applyModifier(target: BlenderScriptRef<*>, modifier: BlenderScriptRef<*>) {
+        val overrides = mapOf(BlenderScriptApiName("object") to ref(target), BlenderScriptApiName("active_object") to ref(target))
+        plan.withApiContext(origin, overrides) {
+            callApiOperator(origin, BlenderScriptApiName("object"), BlenderScriptApiName("modifier_apply"),
+                BlenderScriptApiArguments(keywords = mapOf(BlenderScriptApiName("modifier") to ref(read(modifier, "name")))))
+        }
+    }
+
+    private fun bmeshOp(body: BlenderScriptRef<*>, name: String, controls: Map<String, BlenderScriptApiValue>) =
+        plan.callApi(origin, qualified(BlenderScriptApiModule.Bmesh, "ops", name), args(listOf(ref(body)), controls))
+
+    private fun qualified(module: BlenderScriptApiModule, vararg path: String) =
+        BlenderScriptApiTarget.Qualified(module, path.map(::BlenderScriptApiName))
+    private fun member(owner: BlenderScriptRef<*>, name: String) = BlenderScriptApiTarget.Member(owner, BlenderScriptApiName(name))
+    private fun read(owner: BlenderScriptRef<*>, name: String) = plan.readApi(origin, member(owner, name))
+    private fun write(owner: BlenderScriptRef<*>, name: String, value: BlenderScriptApiValue) = plan.writeApi(origin, member(owner, name), value)
+    private fun get(owner: BlenderScriptRef<*>, key: BlenderScriptApiValue) = plan.readApi(origin, BlenderScriptApiTarget.Item(owner, key))
+    private fun call(owner: BlenderScriptRef<*>, name: String, vararg values: BlenderScriptApiValue,
+        keywords: Map<String, BlenderScriptApiValue> = emptyMap()) = plan.callApi(origin, member(owner, name), args(values.toList(), keywords))
+    private fun args(values: List<BlenderScriptApiValue>, keywords: Map<String, BlenderScriptApiValue>) =
+        BlenderScriptApiArguments(values, keywords.mapKeys { (key, _) -> BlenderScriptApiName(key) })
+    private fun builtin(function: BlenderScriptApiBuiltin, vararg values: BlenderScriptApiValue) =
+        plan.callApi(origin, BlenderScriptApiTarget.Builtin(function), BlenderScriptApiArguments(values.toList()))
+    private fun vector(value: Vec3) = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Vector"),
+        BlenderScriptApiArguments(listOf(tuple(number(value.x), number(value.y), number(value.z)))))
+    private fun asList(owner: BlenderScriptRef<*>) = builtin(BlenderScriptApiBuiltin.List, ref(owner))
+    private fun ref(value: BlenderScriptRef<*>) = BlenderScriptApiValue.Ref(value)
+    private fun bool(value: Boolean) = BlenderScriptApiValue.Bool(value)
+    private fun text(value: String) = BlenderScriptApiValue.Text(value)
+    private fun number(value: Double) = BlenderScriptApiValue.Decimal(value)
+    private fun integer(value: Int) = integer(value.toLong())
+    private fun integer(value: Long) = BlenderScriptApiValue.Integer(value)
+    private fun sequence(values: List<BlenderScriptApiValue>) = BlenderScriptApiValue.Sequence(BlenderScriptApiValue.Sequence.Kind.List, values)
+    private fun tuple(vararg values: BlenderScriptApiValue) = BlenderScriptApiValue.Sequence(BlenderScriptApiValue.Sequence.Kind.Tuple, values.toList())
+}
