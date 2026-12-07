@@ -32,7 +32,10 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.model.Configu
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
@@ -121,8 +124,13 @@ class FlagTexture : ArtistBlenderComponent<FlagTextureSchema>(FlagTextureSchema:
     private val detailFile = photoPort("source-image-2")
 
     private val parameters = snapshot("aurora_parameters_json", "/values")
-    private val silk = textureRole("silk_weave", "silk", craftPin)
-    private val embroidery = textureRole("embroidery_pattern", "embroidery", overviewPin)
+    private val silk = textureRole(
+        "silk_weave", "silk", craftPin, schema.silkExportEntities, schema.silkChannels, schema.silkFields.channelList,
+    )
+    private val embroidery = textureRole(
+        "embroidery_pattern", "embroidery", overviewPin,
+        schema.embroideryExportEntities, schema.embroideryChannels, schema.embroideryFields.channelList,
+    )
     private val silkField = fieldRole("flag_silk_periodic_field", "silk_weave.field", craftPin)
     private val embroideryField = fieldRole("flag_overview_literal_gold_field", "embroidery_pattern.field", overviewPin)
     private val silkPhoto = photoRole("silk-craft", craftName, flagPath + craftName, craftPin)
@@ -146,6 +154,9 @@ class FlagTexture : ArtistBlenderComponent<FlagTextureSchema>(FlagTextureSchema:
         val fine = measurements[schema.refinement].value
         val silkFields = schema.silkFields
         val embroideryFields = schema.embroideryFields
+        // The published lists describe the same interfaces that this build passes to Blender.
+        require(measurements[schema.silkChannels].value.toList() == flagSilkChannels)
+        require(measurements[schema.embroideryChannels].value.toList() == flagEmbroideryChannels)
         require(silkValues.get(silkFields.source) == "craft" && silkValues.get(silkFields.entity) == "$flagEntity.silk_weave")
         require(embroideryValues.get(embroideryFields.source) == "overview" &&
             embroideryValues.get(embroideryFields.entity) == "$flagEntity.embroidery_pattern")
@@ -193,11 +204,23 @@ class FlagTexture : ArtistBlenderComponent<FlagTextureSchema>(FlagTextureSchema:
     ) { ArtworkProjection.resource(sourceContract) }
 
     /** Retains source identities, all parameters and the original emblem and socket order. */
-    private fun textureRole(name: String, variant: String, pin: String) = role(name, roleRow(
+    private fun textureRole(
+        name: String, variant: String, pin: String, entities: SchemaField<LargeSequence<String>>,
+        channels: SchemaField<LargeSequence<String>>, channelList: ListType<String>,
+    ) = role(name, roleRow(
         constant("$flagEntity.$name"), constant(name), roleProperties(
             property("aurora_component_id", NativeMetadataType.Text, constant(flagComponentId)),
             property("aurora_component_type", NativeMetadataType.Text, constant("texture")),
             property("aurora_entity_id", NativeMetadataType.Text, constant("$flagEntity.$name")),
+            property("input_id", NativeMetadataType.Text, constant(name)),
+            property("component_id", NativeMetadataType.Text, constant(flagComponentId)),
+            property("component_version", NativeMetadataType.Text, constant(flagTextureVersion)),
+            property("output_name", NativeMetadataType.Text, constant(name)),
+            property("blend_path", NativeMetadataType.Text, constant(
+                "assets/thenali/royal_court/furnishings/1.0.0/textures/flag-texture_$name.blend",
+            )),
+            property("entity_ids", NativeMetadataType.primitiveList(schema.outputEntityList), from(entities)),
+            property("sockets", NativeMetadataType.primitiveList(channelList), from(channels)),
             property("source_sha256", NativeMetadataType.Text, constant(pin)),
             parameters,
             snapshot("variant_parameters_json", "/values/$variant"),

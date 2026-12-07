@@ -1,0 +1,174 @@
+package artwork.thenali.materials.flag_textile_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDescriptor
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SheenSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkInputKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldDomain
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ColourMixMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.clamp
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.minimum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.blender.model.BlenderNodeGroupAsset
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeAddress
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SurfaceRecipe
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+
+private typealias FlagScalar = ShaderFieldSpec<FiniteScalar>
+private typealias FlagGroupPort = ArtworkInputKey<BlenderNodeGroupAsset, ArtworkTextureGroup>
+
+/** Carries the authored input ports and their exact admitted texture group addresses. */
+internal data class FlagTextureInputs(
+    val silk: FlagGroupPort,
+    val silkAddress: NativeAddress,
+    val embroidery: FlagGroupPort,
+    val embroideryAddress: NativeAddress,
+)
+
+/** Interprets an authored opaque linear RGB triple for the shader or the native material preview. */
+internal fun flagColour(components: LargeSequence<FiniteScalar>) =
+    ObservedRgbVector(components[0L].value, components[1L].value, components[2L].value).asLinearRGB()
+
+/**
+ * Builds the two original flag finishes from metre-based UVs and the exact saved texture outputs.
+ * Front geometry admits central embroidery while rear geometry retains the border. Lining suppresses
+ * silk relief, and raised geometry suppresses only the duplicate relief term of the embroidery.
+ */
+internal fun flagSurface(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: FlagTextileMaterialSchema,
+    inputs: FlagTextureInputs,
+    name: String,
+): SurfaceRecipe<MaterialDescriptor, MaterialDescriptor> {
+    val coordinates = CoordinateSpec.ScalarVectorInput(fields.coordinates(CoordinateSpec.UVDefault))
+    val scalar = ArtistValues::scalar
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val shaderName = ArtistValues.literal("Measured flag $name")
+    val materialName = ArtistValues.literal(name)
+    val gold = flagColour(values[schema.goldColour].value)
+
+    /** Requests one exact scalar output by its native group socket ID and authored name. */
+    fun key(name: String) = TypedSocketKey(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+
+    /** Admits a saved group occurrence with the original UV input and only the sockets the shader reads. */
+    fun group(port: FlagGroupPort, address: NativeAddress, name: String, vararg sockets: TypedSocketKey<FiniteScalar>) =
+        fields.savedGroup(TextureGroupCallSpec(port, SourceGroupSelection(address), coordinates,
+            outputs = LargeSequence.inline(sockets.toList()), name = ArtistValues.literal("Actual saved $name")))
+
+    /** Converts lengths through the original metre-based native coordinate and precision policy. */
+    fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
+
+    /** Reads and clamps the original Blender geometry attribute at the current shading point. */
+    fun attribute(name: String) = fields.clamp(fields.attribute(AttributeFieldSpec(
+        ArtistValues.literal(name), ShaderFieldOutput.Scalar, AttributeFieldDomain.Geometry, AttributeOutput.Factor,
+    )))
+
+    /** Applies the original physical height to one Bump node with measured strength and one-metre distance. */
+    fun bump(height: FlagScalar) = appearance.bumpNormal(BumpSpec(
+        height, values[schema.normalStrength], length(1.0),
+        name = ArtistValues.literal("Exact saved flag physical cloth / thread height"),
+    ))
+
+    val couching = key("couching_height")
+    val thread = key("thread_height")
+    val border = key("border_mask")
+    val central = key("central_mask")
+    val relief = key("relief_height")
+    val embroidery = group(inputs.embroidery, inputs.embroideryAddress, "embroidery_pattern",
+        couching, thread, border, central, relief)
+
+    // Both original graphs declare this pigment. The gold-only shader uses the unmodulated base colour.
+    val physical = values[schema.geometrySurface].value
+    val couchingRange = scalar(physical.get(schema.heightFields.couching).inMeters())
+    val goldGain = fields.add(scalar(1.0), fields.multiply(
+        fields.divide(embroidery.output(couching), couchingRange), values[schema.goldFibreColour],
+    ))
+    val goldPigment = fields.named(fields.mixColour(
+        scalar(1.0), gold, fields.scalarToColour(goldGain), method = ColourMixMethod.NativeMultiplyRGB,
+    ), ArtistValues.literal("Owned gold pigment / source worked-fibre scalar variation"))
+
+    val subsurface = SubsurfaceSpec(scale = length(.05))
+    if (name == "gold_thread") {
+        return appearance.principled(
+            PrincipledSpec(materialName, gold, values[schema.goldMetallic], values[schema.goldRoughness],
+                values[schema.ior], scalar(0.0), shaderName = shaderName, subsurface = subsurface),
+            bump(embroidery.output(thread)),
+        )
+    }
+
+    // Match the source graph's border plus front-only centre, capped at one before both finish mixes.
+    val variation = key("colour_variation")
+    val damask = key("damask_mask")
+    val weave = key("weave_height")
+    val silk = group(inputs.silk, inputs.silkAddress, "silk_weave", variation, damask, weave, relief)
+    val region = values[schema.geometryRegion].value
+    val front = attribute(region.get(schema.regionFields.front))
+    val lining = attribute(region.get(schema.regionFields.lining))
+    val geometric = attribute(region.get(schema.regionFields.geometric))
+    val mask = fields.minimum(scalar(1.0), fields.add(embroidery.output(border),
+        fields.multiply(embroidery.output(central), front)))
+
+    // Preserve the original material equations and links for dye, metallic, roughness, sheen and tint.
+    val grain = fields.divide(fields.subtract(silk.output(variation), scalar(1.0)), values[schema.silkColourRange])
+    val silkDamask = fields.multiply(fields.subtract(silk.output(damask), scalar(.5)), fields.subtract(scalar(1.0), lining))
+    val silkGain = fields.add(scalar(1.0), fields.add(
+        fields.multiply(grain, values[schema.silkFibreColour]), fields.multiply(silkDamask, values[schema.silkDamaskColour]),
+    ))
+    val dye = fields.mixColour(scalar(1.0), flagColour(values[schema.silkColour].value), fields.scalarToColour(silkGain),
+        method = ColourMixMethod.NativeMultiplyRGB)
+    val base = fields.named(fields.mixColour(mask, dye, goldPigment), ArtistValues.literal("Owned silk / exact overview embroidery colours"))
+    val metallic = fields.multiply(mask, values[schema.goldMetallic])
+    val roughnessDelta = values[schema.goldRoughness].value.value - values[schema.silkRoughness].value.value
+    val roughness = fields.add(values[schema.silkRoughness], fields.multiply(mask, scalar(roughnessDelta)))
+    val sheen = fields.multiply(fields.subtract(scalar(1.0), mask), values[schema.silkSheen])
+    val tint = fields.named(fields.mixColour(mask, flagColour(values[schema.silkSpecularTint].value),
+        ObservedRgbVector(1.0, 1.0, 1.0).asLinearRGB()), ArtistValues.literal("Dye fibre versus metal specular response"))
+
+    // Preserve the order of the physical sums. The geometry mask gates relief but leaves thread and couching intact.
+    val silkHeight = fields.add(fields.multiply(silk.output(weave), values[schema.silkWeaveWeight]), fields.add(
+        fields.multiply(silk.output(relief), fields.subtract(scalar(1.0), lining)),
+        fields.multiply(grain, scalar(values[schema.silkFibreHeight].value.inMeters())),
+    ))
+    val goldHeight = fields.add(embroidery.output(thread), fields.add(embroidery.output(couching),
+        fields.multiply(embroidery.output(relief), fields.subtract(scalar(1.0), geometric))))
+    val height = fields.add(fields.multiply(silkHeight, fields.subtract(scalar(1.0), mask)), fields.multiply(goldHeight, mask))
+
+    return appearance.principled(
+        PrincipledSpec(materialName, fields.input(base), fields.input(metallic), fields.input(roughness),
+            values[schema.ior], scalar(0.0), shaderName = shaderName, subsurface = subsurface, specularTint = fields.input(tint),
+            sheen = SheenSpec(fields.input(sheen), flagColour(values[schema.silkSheenTint].value), values[schema.silkSheenRoughness])),
+        bump(height),
+    )
+}
