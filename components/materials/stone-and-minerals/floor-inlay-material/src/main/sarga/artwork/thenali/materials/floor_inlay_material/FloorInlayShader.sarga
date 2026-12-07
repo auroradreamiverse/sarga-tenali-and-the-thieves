@@ -1,0 +1,275 @@
+package artwork.thenali.materials.floor_inlay_material
+
+import artwork.thenali.materials.floor_stone_material.stoneSurfaceInterface
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.CoatSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.OwnedOrAdmitted
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupBindings
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupCallInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.groupBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkSurfaceGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldDomain
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.FieldSourceId
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NormalFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NormalSpace
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ProjectionOccurrenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ProjectionPlane
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarChannelSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarSourceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedChannelKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.WeightDenominator
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.maximum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.minimum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyColourChannels
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeAddress
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.LinearRgba
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+
+private val artworkChart = CoordinateSpaceId("floor-inlay")
+private val primary = TextureInputSpec(SocketId("artwork"), SocketName("Artwork coordinates (metres)"),
+    ShaderFieldOutput.ScalarVector, domain = artworkChart)
+private val rest = TextureInputSpec(SocketId("rest"), SocketName("Rest coordinates (metres)"),
+    ShaderFieldOutput.MetricVector, domain = NormalSpace.Object.coordinateSpace)
+private val region = TextureInputSpec(SocketId("override"), SocketName("Region override"), ShaderFieldOutput.Scalar)
+private val secondary = TextureInputSpec(SocketId("secondary"), SocketName("Secondary artwork coordinates (metres)"),
+    ShaderFieldOutput.ScalarVector, domain = artworkChart)
+private val seam = TextureInputSpec(SocketId("seam"), SocketName("Artwork seam blend"), ShaderFieldOutput.Scalar)
+private val surface = SocketId("bsdf")
+
+private fun <T : Any> output(name: String, label: String, kind: ShaderFieldOutput<T>) =
+    TypedSocketKey(SocketId(name), SocketName(label), kind, SocketDirection.OUTPUT)
+
+private val patternColour = output("base_color", "base_color", ShaderFieldOutput.Colour)
+private val patternGold = output("gold_mask", "gold_mask", ShaderFieldOutput.Scalar)
+private val patternHeight = output("height", "height", ShaderFieldOutput.Scalar)
+private val stoneBsdf = output("bsdf", "BSDF", ShaderFieldOutput.Surface)
+private val stoneColour = output("colour", "Base color", ShaderFieldOutput.Colour)
+
+/** Ordered public interface of the retained inlay material's supporting shader group. */
+internal val inlaySurfaceInterface = SurfaceGroupInterface(
+    listOf(primary, rest, region, secondary, seam).map { TextureInputSlot(it.id, it.name, it.type, null, it.domain) },
+    listOf(SurfaceGroupOutputSlot.Shader(surface, SocketName("BSDF")),
+        SurfaceGroupOutputSlot.Field(SocketId("colour"), SocketName("Base color"), ShaderFieldOutput.Colour),
+        SurfaceGroupOutputSlot.Field(SocketId("gold"), SocketName("Gold mask"), ShaderFieldOutput.Scalar),
+        SurfaceGroupOutputSlot.Field(SocketId("roughness"), SocketName("Gold roughness"), ShaderFieldOutput.Scalar),
+        SurfaceGroupOutputSlot.Field(SocketId("height"), SocketName("Gold height (metres)"), ShaderFieldOutput.Scalar)),
+)
+
+/** Source dependencies remain separate occurrences with one exact saved group address each. */
+internal data class FloorInlayShaderSources(
+    val pattern: TextureInput,
+    val microfinish: TextureInput,
+    val stone: ArtworkMaterial,
+    val stoneGroup: NativeAddress,
+    val roughnessModulation: Double,
+    val normalStrength: Double,
+)
+
+/**
+ * Prepare the five-input inlay surface with the source mask, independent junction calls, clipped
+ * physical height and the exact saved stone response. The gold alloy owns the new BSDF only.
+ */
+internal suspend fun floorInlaySurface(
+    art: BlenderArtwork, schema: FloorInlayMaterialSchema, sources: FloorInlayShaderSources, calibration: FloorInlayCalibration,
+) = run {
+    val fields = art.fields
+    val appearance = art.appearance
+    val values = art.measurements
+    val scalar = ArtistValues::scalar
+    val alloy = calibration.alloy.asLinearRGB()
+    val primaryInput = ShaderFieldSpec.Input(primary)
+    val secondaryInput = ShaderFieldSpec.Input(secondary)
+    val restCoordinates = CoordinateSpec.Input(ShaderFieldSpec.Input(rest))
+    val band = values[schema.band].value
+    val repeat = values.has(schema.repeatArtwork) && values[schema.repeatArtwork].value
+
+    /** Each artwork occurrence samples the same group in its own local chart and masks its own finite band. */
+    fun pattern(field: ShaderFieldSpec<ScalarVector3>,
+        label: String, bandName: String, occurrence: String): FloorInlayArtworkFields {
+        val source = fields.savedGroup(TextureGroupCallSpec(sources.pattern.input,
+            SourceGroupSelection(sources.pattern.group), CoordinateSpec.ScalarVectorInput(field),
+            outputs = LargeSequence.of(patternGold, patternHeight, patternColour),
+            name = ArtistValues.literal(label), occurrence = NativeId(occurrence)))
+        val gold = source.output(patternGold)
+        val height = source.output(patternHeight)
+        val colour = source.output(patternColour)
+        if (repeat) return FloorInlayArtworkFields(gold, height, colour)
+
+        val y = fields.named(fields.component(field, Axis.Y), ArtistValues.literal("$bandName.physical_band_y"))
+        val outside = fields.maximum(
+            fields.threshold(ScalarMathOperation.LESS_THAN, y, band[0].inMeters()),
+            fields.threshold(ScalarMathOperation.GREATER_THAN, y, band[1].inMeters()),
+        )
+        val inside = fields.subtract(scalar(1.0), outside)
+        return FloorInlayArtworkFields(
+            fields.add(fields.multiply(gold, inside), outside),
+            fields.multiply(height, inside),
+            fields.named(fields.mixColour(outside, colour, calibration.mean.asLinearRGB()),
+                ArtistValues.literal("$bandName.finite_physical_band")),
+        )
+    }
+
+    // Sample both charts before blending. At a junction each side retains its own physical band.
+    val first = pattern(primaryInput, "Saved floral pattern", "Primary source", "primary-artwork")
+    val second = pattern(secondaryInput, "Saved floral pattern at seam", "Secondary source", "secondary-artwork")
+    val weight = fields.minimum(fields.maximum(ShaderFieldSpec.Input(seam), scalar(0.0)), scalar(1.0))
+    val goldMask = fields.add(fields.multiply(first.gold, fields.subtract(scalar(1.0), weight)), fields.multiply(second.gold, weight))
+    val imageHeight = fields.add(fields.multiply(first.height, fields.subtract(scalar(1.0), weight)), fields.multiply(second.height, weight))
+    val artworkColour = fields.named(fields.mixColour(weight, first.colour, second.colour),
+        ArtistValues.literal("Bounded junction artwork seam"))
+
+    // Forced regions replace the sampled mask and bypass the floral colour calibration.
+    val selectedRegion = ShaderFieldSpec.Input(region)
+    val useOverride = fields.threshold(ScalarMathOperation.GREATER_THAN, selectedRegion, 0.5)
+    val forceGold = fields.threshold(ScalarMathOperation.LESS_THAN, selectedRegion, 1.5)
+    val factor = fields.add(fields.multiply(goldMask, fields.subtract(scalar(1.0), useOverride)),
+        fields.multiply(forceGold, useOverride))
+    val calibrated = fields.multiplyColourChannels(artworkColour, calibration.gain.asLinearRGB())
+    val goldColour = fields.mixColour(useOverride, calibrated, alloy)
+
+    // Project the saved microfinish along the same three rest-space planes and normalize their weights.
+    val micro = FieldSourceId("micro")
+    val metricSocket = TypedSocketKey(SocketId("coordinates"), SocketName("Coordinates (metres)"),
+        ShaderFieldOutput.MetricVector, SocketDirection.INPUT)
+    val planes = ProjectionPlane.entries
+    val occurrence = TriplanarSourceSpec(micro, sources.microfinish, metricSocket, LargeSequence.inline(planes.map { plane ->
+        ProjectionOccurrenceSpec(plane, NativeId("micro.${plane.name}"), ArtistValues.literal("Saved metric microfinish.${plane.name}"))
+    }))
+    val roughKey = TypedChannelKey(NativeId("micro.roughness"), ShaderFieldOutput.Scalar)
+    val heightKey = TypedChannelKey(NativeId("micro.height"), ShaderFieldOutput.Scalar)
+    val normal = appearance.normalField(NormalFieldSpec.Transform(NormalFieldSpec.Geometry(), NormalSpace.World, NormalSpace.Object))
+    val fine = fields.triplanar(TriplanarSpec(restCoordinates, normal, values[schema.projectionPower],
+        denominator = WeightDenominator.DirectSum, planes = LargeSequence.inline(planes), sources = LargeSequence.of(occurrence),
+        channels = LargeSequence.of(TriplanarChannelSpec(roughKey,
+            ShaderFieldSpec.ProjectionOutput(micro, output("roughness", "roughness", ShaderFieldOutput.Scalar))),
+            TriplanarChannelSpec(heightKey,
+                ShaderFieldSpec.ProjectionOutput(micro, output("height", "height", ShaderFieldOutput.Scalar)))),
+        method = TriplanarMethod.NativeWeightedTriplanarV1,
+    ))
+
+    // Apply the original gain before limiting roughness to the native socket range.
+    val roughness = fields.minimum(fields.maximum(fields.add(values[schema.roughness],
+        fields.multiply(fine.channel(roughKey), scalar(values[schema.variation].value.value / sources.roughnessModulation))),
+        scalar(0.0)), scalar(1.0))
+    // Combine the heights at the same shading point while preserving each source's sampling chart.
+    val limit = values[schema.heightLimit].value.inMeters()
+    val combinedHeight = fields.add(fine.channel(heightKey), fields.scalarAtShadingPoint(imageHeight))
+    val height = fields.minimum(fields.maximum(combinedHeight, scalar(-limit)), scalar(limit))
+    val context = DescriptorRowAccess.context(values)
+    val distance = ArtistValues.literal(Length.meters(1.0), Types.length, requireNotNull(context.registry), context)
+    val bump = appearance.bumpNormal(BumpSpec(height, scalar(sources.normalStrength), distance,
+        name = ArtistValues.literal("Metric gold microfinish")))
+    val gold = fields.named(appearance.principled(PrincipledSpec.patch(
+        baseColour = ShaderValue.Link(goldColour),
+        metallic = ShaderValue.Literal(values[schema.metallic]),
+        roughness = ShaderValue.Link(roughness),
+        ior = ShaderValue.Literal(values[schema.ior]),
+        coat = CoatSpec.patch(weight = ShaderValue.Literal(values[schema.coat]),
+            roughness = ShaderValue.Literal(values[schema.coatRoughness])),
+        normal = ShaderValue.Link(bump),
+    )), name = ArtistValues.literal("Measured warm alloy"))
+
+    // Both mask sockets remain unlinked. Zero is the original saved bedding default; exposed edge is authored zero.
+    val blue = appearance.callSurfaceGroup(SurfaceGroupCallSpec(
+        SurfaceGroupCallInput.Material(sources.stone, MaterialGroupSelection.FirstInNativeOrder(sources.stoneGroup), stoneSurfaceInterface),
+        SurfaceGroupBindings(LargeSequence.of(
+            groupBinding(stoneSocket("coordinates", ShaderFieldOutput.MetricVector), restCoordinates),
+            groupBinding(stoneSocket("edge", ShaderFieldOutput.Scalar), scalar(0.0)),
+            groupBinding(stoneSocket("bedding", ShaderFieldOutput.Scalar), scalar(0.0)),
+        )), LargeSequence.of(stoneBsdf, stoneColour), name = ArtistValues.literal("Exact saved stone BSDF"),
+    ))
+
+    appearance.surfaceGroup(SurfaceGroupSpec(ArtistValues.literal("inlay_material.BSDF"),
+        LargeSequence.of(primary, rest, region, secondary, seam), LargeSequence.of(
+            SurfaceGroupOutputSpec.BSDF(surface, SocketName("BSDF"), appearance.mix(factor, blue.surface(stoneBsdf), gold)),
+            SurfaceGroupOutputSpec.Colour(SocketId("colour"), SocketName("Base color"), fields.mixColour(factor, blue.output(stoneColour), goldColour)),
+            SurfaceGroupOutputSpec.Scalar(SocketId("gold"), SocketName("Gold mask"), factor),
+            SurfaceGroupOutputSpec.Scalar(SocketId("roughness"), SocketName("Gold roughness"), roughness),
+            SurfaceGroupOutputSpec.Scalar(SocketId("height"), SocketName("Gold height (metres)"), height),
+        ), fakeUser = NativeFlagInput.Set(ArtistValues.literal(true))))
+}
+
+/** Connect the original four native attributes and live Object coordinates to the owned shader group. */
+internal fun floorInlayMaterial(art: BlenderArtwork, schema: FloorInlayMaterialSchema, group: ArtworkSurfaceGroup) = run {
+    val values = art.measurements
+    val fields = art.fields
+    val domain = AttributeFieldDomain.Geometry
+    val primaryChart = fields.scalarCoordinateAttribute(values[schema.primaryAttribute], artworkChart)
+    val secondaryChart = fields.scalarCoordinateAttribute(values[schema.secondaryAttribute], artworkChart)
+    val regionOverride = fields.attribute(AttributeFieldSpec(values[schema.overrideAttribute],
+        ShaderFieldOutput.Scalar, domain, AttributeOutput.Factor))
+    val seamBlend = fields.attribute(AttributeFieldSpec(values[schema.seamAttribute],
+        ShaderFieldOutput.Scalar, domain, AttributeOutput.Factor))
+    art.appearance.useSurfaceGroup(OwnedOrAdmitted.Owned(group), SurfaceGroupBindings(LargeSequence.of(
+        groupBinding(primary, primaryChart),
+        groupBinding(rest, CoordinateSpec.ObjectShadedCurrent),
+        groupBinding(region, regionOverride),
+        groupBinding(secondary, secondaryChart),
+        groupBinding(seam, seamBlend),
+    )), surface)
+}
+
+private data class FloorInlayArtworkFields(
+    val gold: ShaderFieldSpec<FiniteScalar>,
+    val height: ShaderFieldSpec<FiniteScalar>,
+    val colour: ShaderFieldSpec<LinearRgba>,
+)
+
+private fun PreparedBlenderFields.threshold(operation: ScalarMathOperation, field: ShaderFieldSpec<FiniteScalar>, value: Double) =
+    arithmetic(ArithmeticFieldSpec.Scalar(operation, listOf(
+        ArithmeticOperand.Exact(ShaderValue.Link(field)),
+        ArithmeticOperand.Exact(ShaderValue.Literal(ArtistValues.scalar(value))),
+    )))
+
+/** Select a socket from the actual stone shader interface without manufacturing a second interface. */
+private fun <T : Any> stoneSocket(id: String, type: ShaderFieldOutput<T>): TextureInputSpec<T> {
+    val slot = stoneSurfaceInterface.inputs.single { it.id.value == id }
+    require(slot.type === type && slot.default == null)
+    return TextureInputSpec(slot.id, slot.name, type, domain = slot.domain)
+}

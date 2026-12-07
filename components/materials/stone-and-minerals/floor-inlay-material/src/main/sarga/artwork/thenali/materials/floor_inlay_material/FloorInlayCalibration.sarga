@@ -1,0 +1,56 @@
+package artwork.thenali.materials.floor_inlay_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.ArtworkInput
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelSelection
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ColourRatioPromotion
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ColourRatioSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageObservationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSourceReadback
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.MaskedMeanMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.MaskedMeanNonFinite
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.MaskedMeanSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.MaskedSelectionOrder
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterMaskPredicate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SavedImageSelection
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.colourRatio
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.maskedMean
+
+/** Source mean, authored alloy colour, and their component-wise colour calibration. */
+internal data class FloorInlayCalibration(
+    val mean: ObservedRgbVector,
+    val alloy: ObservedRgbVector,
+    val gain: ObservedRgbVector,
+)
+
+/**
+ * Read the two named images from the same saved floral group. Reproduce the source's red-mask
+ * selection and Float32 axis-zero RGB mean before dividing the measured alloy in binary64.
+ */
+internal suspend fun floorInlayCalibration(
+    art: BlenderArtwork, schema: FloorInlayMaterialSchema, pattern: ArtworkInput<ArtworkTextureGroup>,
+): FloorInlayCalibration {
+    val colour = art.images.observe(pattern, SavedImageSelection.NodeName(ArtistValues.literal("base_color")),
+        ImageObservationSpec(ImageSourceReadback.NativeFloat32RGBAReadbackV1,
+            LargeSequence.of(RasterChannel.R, RasterChannel.G, RasterChannel.B)))
+    val mask = art.images.observe(pattern, SavedImageSelection.NodeName(ArtistValues.literal("blue_stone_mask")),
+        ImageObservationSpec(ImageSourceReadback.NativeFloat32RGBAReadbackV1, LargeSequence.of(RasterChannel.R)))
+    val gold = art.images.maskedMean(colour, mask, MaskedMeanSpec(
+        ChannelSelection.RGB, RasterChannel.R, RasterMaskPredicate.LessThan(ArtistValues.scalar(0.001)),
+        MaskedSelectionOrder.RowMajorCompressed, MaskedMeanMethod.NumpyFloat32AxisZeroV1, MaskedMeanNonFinite.SourceMeanSemantics,
+    ))
+
+    val rgb = art.measurements[schema.alloy].value
+    val target = ArtistValues.scalarVector3(ArtistValues.scalar(rgb[0].value), ArtistValues.scalar(rgb[1].value),
+        ArtistValues.scalar(rgb[2].value))
+    val ratio = art.images.colourRatio(ColourRatioSpec(target, gold, ColourRatioPromotion.TargetBinary64DivideSourceMeanV1))
+    require(gold.selectedCount > 0L && ratio.components().all(Double::isFinite)) {
+        "The saved inlay pattern has no usable gold-region colour calibration."
+    }
+    return FloorInlayCalibration(gold.mean, ObservedRgbVector(rgb[0].value, rgb[1].value, rgb[2].value), ratio)
+}
