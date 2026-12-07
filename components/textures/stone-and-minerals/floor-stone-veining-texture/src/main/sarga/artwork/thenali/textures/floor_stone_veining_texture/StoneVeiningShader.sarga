@@ -21,7 +21,6 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Text
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.DIVIDE
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MAXIMUM
@@ -32,6 +31,7 @@ import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScal
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Size2Input
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
@@ -40,10 +40,10 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFla
 internal val stoneVeiningChannels = listOf("base_color", "vein_mask", "height")
 
 private val coordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"),
-    ShaderFieldOutput.ScalarVector, domain = CoordinateSpaceId("floor-stone-veining"))
+    ShaderFieldOutput.MetricVector, domain = CoordinateSpaceId("object-local"))
 
 /** Declares the original shader socket names and order. The plain Float height carries metres. */
-internal fun stoneVeiningInterface() = TextureGroupInterface(
+fun stoneVeiningInterface() = TextureGroupInterface(
     listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
     stoneVeiningChannels.map { name ->
         if (name == "base_color") TextureOutputSlot(SocketId(name), SocketName(name), ShaderFieldOutput.Colour)
@@ -56,14 +56,13 @@ internal fun stoneVeiningInterface() = TextureGroupInterface(
  * produces the clamped mask, which remains the source of the measured metre height.
  */
 internal fun stoneVeiningShader(
-    fields: PreparedBlenderFields, width: Double, height: Double, veinColour: String, heightMetres: Double,
+    fields: PreparedBlenderFields, tile: Size2Input, veinColour: String, heightMetres: Double,
     image: ImageInputSource.GroupMember,
 ): TextureGroupSpec {
-    val mapping = fields.multiplyVectorComponents(ShaderFieldSpec.Input(coordinates),
-        ArtistValues.scalarVector3(ArtistValues.scalar(1.0 / width), ArtistValues.scalar(1.0 / height),
-            ArtistValues.scalar(0.0)))
+    // Retain the native inverse-span multiplication and the authored zero third axis.
+    val mapping = CoordinateSpec.MetricToImage(CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)), tile)
     val colour = fields.sampleImageChannels(
-        ShaderImageSampleSpec(image, CoordinateSpec.ScalarVectorInput(mapping), RasterTextureProjection.Flat,
+        ShaderImageSampleSpec(image, mapping, RasterTextureProjection.Flat,
             ImageFilter.LINEAR, ImageExtend.REPEAT, TypedImageChannel.Colour,
             ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer)),
         ArtistValues.literal("Measured source-backed stone field"),

@@ -1,122 +1,144 @@
 package artwork.thenali.materials.floor_stone_material
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import artwork.thenali.textures.floor_stone_microfinish_texture.microfinishInterface
+import artwork.thenali.textures.floor_stone_veining_texture.stoneVeiningInterface
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.observe
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.ColorInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageObservationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSourceReadback
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SavedImageSelection
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.DigestCodec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageNativeCheck
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.requireImage
 
-/** Exact saved texture admission, shared metric projections and original surface equations.
- * CPU readback/reduction and native image integrity are qualified SDK observations.
+internal const val floorStoneMaterialId = "tenali-court-floor-stone-material"
+private const val entity = "tenali.floor.material.stone_material"
+private const val version = "1.0.0"
+private val textureNames = listOf("stone_veining", "stone_microfinish")
+
+/**
+ * Builds the original polished floor stone, including exposed edges and lighter bedding.
+ * The optional production calibration is only used when the exact saved vein atlas is present.
  */
-// [TEN026-01] Bind the full independent schema and original identity.
 class FloorStoneMaterial : ArtistBlenderComponent<FloorStoneMaterialSchema>(FloorStoneMaterialSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-floor-stone-material", "1.0.0")
-    private val veiningInput = inputPort("stone_veining", ArtworkTextureGroup.contract,
-        source = ComponentOutputRef("tenali-court-floor-stone-veining-texture", "1.0.0", "stone_veining"), cardinality = Cardinality.exactly(1L))
-    private val microInput = inputPort("stone_microfinish", ArtworkTextureGroup.contract,
-        source = ComponentOutputRef("tenali-court-floor-stone-microfinish-texture", "1.0.0", "stone_microfinish"), cardinality = Cardinality.exactly(1L))
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
-    private val groupRole = role("stone_material.bsdf", nativeName = text("stone_material.BSDF"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, text("tenali.floor.material.stone_material.bsdf")), property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-floor-stone-material")), property("aurora_component_version", NativeMetadataType.Text, text("1.0.0")), snapshot))
-    private val materialRole = role("stone_material", nativeName = text("stone_material"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, text("tenali.floor.material.stone_material")), property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-floor-stone-material")), property("aurora_component_version", NativeMetadataType.Text, text("1.0.0")), snapshot,
-        property("aurora_component_type", NativeMetadataType.Text, text("material")), property("edge_region_attribute", NativeMetadataType.Text, from(schema.edge_region_attribute))))
-    private val result = output("stone_material", ArtworkMaterial.contract,
-        entities = listOf(NativeEntityId("tenali.floor.material.stone_material")), cardinality = Cardinality.exactly(1L))
-    private val coordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
-    private val roughKey = TypedChannelKey("micro.roughness", ScalarType.binary64())
-    private val microHeightKey = TypedChannelKey("micro.height", LengthType(LengthUnit.METRE))
-    private val grainKey = TypedChannelKey("micro.grain_mask", ScalarType.binary64())
-    private val colourKey = TypedChannelKey("vein.base_color", ColorType())
-    private val veinMaskKey = TypedChannelKey("vein.vein_mask", ScalarType.binary64())
-    private val veinHeightKey = TypedChannelKey("vein.height", LengthType(LengthUnit.METRE))
-    private val edgeInput = SurfaceGroupInputSpec.Scalar(SocketId("edge"), SocketName("Exposed edge"))
-    private val beddingInput = SurfaceGroupInputSpec.Scalar(SocketId("bedding"), SocketName("Bedding"))
+    private val veins = textureInput(textureNames[0], stoneVeiningInterface())
+    private val microfinish = textureInput(textureNames[1], microfinishInterface())
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val surfaceRole = role("stone-material-bsdf", roleRow(
+        constant("$entity.bsdf"), constant("stone_material.BSDF"), roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, constant("$entity.bsdf")),
+            property("aurora_component_id", NativeMetadataType.Text, constant(floorStoneMaterialId)),
+            property("aurora_component_version", NativeMetadataType.Text, constant(version)),
+            parameters,
+        ),
+    ))
+    private val materialRole = role("stone_material", roleRow(constant(entity), constant("stone_material"), roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant(entity)),
+        property("aurora_component_id", NativeMetadataType.Text, constant(floorStoneMaterialId)),
+        property("aurora_component_version", NativeMetadataType.Text, constant(version)),
+        property("aurora_component_type", NativeMetadataType.Text, constant("material")),
+        property("edge_region_attribute", NativeMetadataType.Text, from(schema.edgeAttribute)),
+        parameters,
+    )))
+    private val groupOutput = surfaceGroupOutput("stone-material-bsdf", surfaceRole, stoneSurfaceInterface)
+    val out_stone_material = materialOutput("stone_material", materialRole)
+
+    /** Publishes the measured stone group and a material that binds the original geometry attributes. */
     override fun buildChoice() = artistBuild {
-        // [TEN026-03] Independently admit each exact saved source before sharing its three metric group occurrences.
-        requireSources(measurements.settings(schema.sourceRequirements))
-        requireSource(input(microInput), SourceExpectations(SpecList.of(
-            SourceCheck.MetadataEquals(MetadataKey.configurationField<Scalar>("aurora_parameters_json", "normal_strength"), measurements.value(schema.normal_strength)))))
-        // [SURF-03] Original world→object normal powers, direct denominator and ordered YZ/XZ/XY reductions.
-        val normal = appearance.normalField(NormalFieldSpec.Transform(NormalFieldSpec.Geometry(CoordinateSpace.World),
-            CoordinateSpace.World, CoordinateSpace.Object, Normal, PreserveNative))
-        val projected = fields.triplanar(TriplanarSpec(coordinates = CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)),
-            normal = normal, sharpness = measurements.value(schema.projection_blend_power), absoluteUnusedInput = null,
-            denominator = WeightDenominator.DirectSum, planes = SpecList.of(YZ, XZ, XY), sources = SpecList.of(
-            TriplanarSourceSpec(FieldSourceId("stone_veining"), input(veiningInput), coordinates.key, SpecList.of(
-                ProjectionOccurrenceSpec(YZ, OccurrenceId("stone_veining.YZ"), text("stone_veining.YZ"), null),
-                ProjectionOccurrenceSpec(XZ, OccurrenceId("stone_veining.XZ"), text("stone_veining.XZ"), null),
-                ProjectionOccurrenceSpec(XY, OccurrenceId("stone_veining.XY"), text("stone_veining.XY"), null))),
-            TriplanarSourceSpec(FieldSourceId("stone_microfinish"), input(microInput), coordinates.key, SpecList.of(
-                ProjectionOccurrenceSpec(YZ, OccurrenceId("stone_microfinish.YZ"), text("stone_microfinish.YZ"), null),
-                ProjectionOccurrenceSpec(XZ, OccurrenceId("stone_microfinish.XZ"), text("stone_microfinish.XZ"), null),
-                ProjectionOccurrenceSpec(XY, OccurrenceId("stone_microfinish.XY"), text("stone_microfinish.XY"), null)))), channels = SpecList.of(
-            TriplanarChannelSpec(colourKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("stone_veining"), TypedSocketKey(SocketName("base_color"), ColorType(), Output))),
-            TriplanarChannelSpec(veinMaskKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("stone_veining"), TypedSocketKey(SocketName("vein_mask"), ScalarType.binary64(), Output))),
-            TriplanarChannelSpec(veinHeightKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("stone_veining"), TypedSocketKey(SocketName("height"), LengthType(LengthUnit.METRE), Output))),
-            TriplanarChannelSpec(roughKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("stone_microfinish"), TypedSocketKey(SocketName("roughness"), ScalarType.binary64(), Output))),
-            TriplanarChannelSpec(microHeightKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("stone_microfinish"), TypedSocketKey(SocketName("height"), LengthType(LengthUnit.METRE), Output))),
-            TriplanarChannelSpec(grainKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("stone_microfinish"), TypedSocketKey(SocketName("grain_mask"), ScalarType.binary64(), Output)))), method = NativeWeightedTriplanarV1))
-        var albedo = projected.channel(colourKey)
-        // [TEN026-04] This branch reads neither calibration leaves nor image pixels when absent.
-        if (measurements.present(schema.base_albedo_calibration)) {
-            requireSource(input(veiningInput), SourceExpectations(SpecList.of(
-                SourceCheck.MetadataEquals(MetadataKey.configurationField<String>("aurora_parameters_json", "source_image_binding.png_sha256"), measurements.value(schema.calibrationPngSha256)))))
-            val atlas = images.observe(input(veiningInput), SavedImageSelection.FirstImageTextureInNativeOrder,
-                ImageObservationSpec(method = NativeFloat32RGBAReadbackV1, channels = SpecList.of(Red, Green, Blue, Alpha),
-                    digest = DigestCodec.NativeArrayFloatBytesV1))
-            requireImage(atlas, ImageNativeCheck.DigestEquals(measurements.value(schema.calibrationAtlasSha256)))
-            albedo = fields.named(fields.multiplyColourChannels(albedo, measurements.value(schema.calibrationGain)), text("Declared stone albedo calibration"))
-        }
-        // [TEN026-05] [SURF-01] Keep each authored Math/vector occurrence, bedding/edge branch and clamp order.
-        val bedding = fields.minimum(fields.maximum(fields.input(beddingInput), scalar(0.0)), scalar(1.0))
-        val gain = fields.add(scalar(1.0), fields.multiply(bedding, measurements.value(schema.bedding_colour_gain) - scalar(1.0)))
-        val colour = fields.named(fields.scaleColour(albedo, gain), text("Approved lighter bedding finish"))
-        val edge = fields.minimum(fields.maximum(fields.input(edgeInput), scalar(0.0)), scalar(1.0))
-        val edgeBase = fields.add(fields.multiply(edge, measurements.value(schema.roughness_exposed_edge) - measurements.value(schema.roughness_top)), measurements.value(schema.roughness_top))
-        val base = fields.add(fields.multiply(edgeBase, fields.subtract(scalar(1.0), bedding)), fields.multiply(bedding, measurements.value(schema.roughness_bedding)))
-        val roughness = fields.minimum(fields.maximum(fields.add(base, projected.channel(roughKey)), scalar(0.0)), scalar(1.0))
-        val limit = measurements.value(schema.bump_height_limit_m)
-        val height = fields.minimum(fields.maximum(fields.add(projected.channel(veinHeightKey), projected.channel(microHeightKey)), -limit), limit)
-        val normalResponse = appearance.bumpNormal(BumpSpec(height, measurements.value(schema.normal_strength), literal(Length.metres(1.0)), name = text("Metric combined height response")))
-        val finish = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured polished stone"),
-            baseColour = fields.input(colour), roughness = fields.input(roughness), metallic = measurements.value(schema.metallic), ior = measurements.value(schema.ior),
-            coat = CoatSpec.patch(weight = measurements.value(schema.coat_weight), roughness = measurements.value(schema.coat_roughness)),
-            transmission = measurements.value(schema.transmission), normal = normalResponse), SurfaceDefaultsRef.NativeFresh)
-        // [TEN026-02] Retain all four reusable surface outputs and their exact native socket order.
-        val group = realizeSurfaceGroup(appearance.surfaceGroup(SurfaceGroupSpec(fakeUser = literal(true), name = text("stone_material.BSDF"),
-            inputs = SpecList.of(coordinates, edgeInput, beddingInput), outputs = SpecList.of(
-                SurfaceGroupOutputSpec.BSDF(SocketId("BSDF"), SocketName("BSDF"), finish),
-                SurfaceGroupOutputSpec.Colour(SocketId("colour"), SocketName("Base color"), colour),
-                SurfaceGroupOutputSpec.Scalar(SocketId("roughness"), SocketName("Roughness"), roughness),
-                SurfaceGroupOutputSpec.Quantity(SocketId("height"), SocketName("Height (metres)"), LengthType(LengthUnit.METRE), height)),
-            method = OrderedNativeSurfaceGroupV1)), groupRole)
-        // [TEN026-06] Manual MAX→MIN, SUBTRACT, two SCALE and ADD stages preserve the original override graph.
-        val metric = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_coordinate_attribute), PhysicalVector3Type(LengthUnit.METRE), Geometry, Vector, QualifiedNativeDefault))
-        val enabled = fields.attribute(AttributeFieldSpec(measurements.value(schema.metric_coordinate_enabled_attribute), ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault))
-        val flag = fields.minimum(fields.maximum(enabled, scalar(0.0)), scalar(1.0))
-        val inverse = fields.subtract(scalar(1.0), flag)
-        val fallback = fields.scaleVector(fields.coordinates(CoordinateSpec.ObjectShadedCurrent), inverse)
-        val override = fields.scaleVector(metric, flag)
-        val selected = CoordinateSpec.Input(fields.addVector(fallback, override))
-        val edgeRegion = fields.attribute(AttributeFieldSpec(measurements.value(schema.edge_region_attribute), ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault))
-        val beddingRegion = fields.named(fields.attribute(AttributeFieldSpec(measurements.value(schema.bedding_region_attribute), ScalarType.binary64(), Geometry, Factor, QualifiedNativeDefault)), text("Owned bedding finish region"))
-        val material = materialize(appearance.useSurfaceGroup(group, SurfaceGroupBindings(SpecList.of(
-            groupBinding(coordinates, selected), groupBinding(edgeInput, edgeRegion), groupBinding(beddingInput, beddingRegion))), SocketId("BSDF"), name = text("Saved measured stone surface")), materialRole,
-            MaterialDisplaySpec(diffuseColour = measurements.value(schema.base_colour_srgb)))
-        output(result, material)
+        val values = measurements
+        val bindings = values[schema.textures].value
+        val veinInput = input(veins)
+        val vein = veinInput.single()
+        val micro = input(microfinish).single()
+        requireTexture(vein, textureNames[0], bindings[0L])
+        requireTexture(micro, textureNames[1], bindings[1L])
+        val nativeStrength = (property(micro, "normal_strength") as NativeMetadataValue.Floating).value
+        require(nativeStrength == values[schema.normalStrength].value.value)
+
+        // The court variant uses the original saved albedo directly. Production verifies its calibrated atlas first.
+        val calibration = if (values.has(schema.albedo)) {
+            val controls = values[schema.albedo].value
+            val keys = schema.calibrationFields
+            require(textProperty(vein, "source_png_sha256") == controls.get(keys.png))
+            val observed = images.observe(veinInput, SavedImageSelection.FirstImageTextureInNativeOrder,
+                ImageObservationSpec(ImageSourceReadback.NativeFloat32RGBAReadbackV1,
+                    LargeSequence.inline(RasterChannel.entries), digest = DigestCodec.NativeArrayFloatBytesV1))
+            images.requireImage(observed, ImageNativeCheck.DigestEquals(ArtistValues.literal(controls.get(keys.atlas))))
+            val gain = controls.get(keys.gain)
+            ObservedRgbVector(gain[0L].value, gain[1L].value, gain[2L].value).asLinearRGB()
+        } else null
+
+        val recipe = stoneSurface(appearance, fields, values, schema,
+            StoneTextureInputs(veins, vein.address, microfinish, micro.address), calibration)
+        val group = realizeSurfaceGroup(recipe, surfaceRole)
+        val finish = stoneMaterial(appearance, fields, values, schema, group)
+        output(groupOutput, group)
+        output(out_stone_material, materialize(finish, materialRole, MaterialDisplaySpec(display(values[schema.displayColour].value))))
     }
-    // [TEN026-07] Original capture is stored provenance; shader-edit reconstruction remains unsupported.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    /** Returns the complete authored controls retained on the material. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    /** Checks the original source declaration against the exact admitted native group and exported port. */
+    private fun requireTexture(texture: ArtworkTextureGroup, name: String, binding: ConfigurationRecord) {
+        val keys = schema.textureFields
+        val exactEntity = "tenali.floor.texture.$name"
+        val exactComponent = "tenali-court-floor-${name.replace('_', '-')}-texture"
+        require(binding.get(keys.input) == name && binding.get(keys.source) == exactComponent &&
+            binding.get(keys.version) == version && binding.get(keys.output) == name && binding.get(keys.entity) == exactEntity) {
+            "The $name binding differs from the declared floor texture at $version."
+        }
+        require(texture.address.outputPortId.value == name && textProperty(texture, "aurora_component_id") == exactComponent &&
+            textProperty(texture, "component_version") == version && textProperty(texture, "aurora_entity_id") == exactEntity) {
+            "The admitted texture does not match the $name output from $exactComponent at $version."
+        }
+    }
+
+    /** Reads one property from the exact selected group descriptor. */
+    private fun property(texture: ArtworkTextureGroup, name: String) =
+        texture.descriptor.properties.properties.single { it.name == name }.value
+
+    private fun textProperty(texture: ArtworkTextureGroup, name: String) = (property(texture, name) as NativeMetadataValue.Text).value
+
+    /** Converts the measured hexadecimal preview colour with the original sRGB transfer curve. */
+    private fun display(hex: String): ColorInput {
+        require(hex.length == 7 && hex[0] == '#')
+        fun channel(at: Int): Double {
+            val raw = hex.substring(at, at + 2).toInt(16) / 255.0
+            return if (raw <= .04045) raw / 12.92 else Math.pow((raw + .055) / 1.055, 2.4)
+        }
+        return ObservedRgbVector(channel(1), channel(3), channel(5)).asLinearRGB()
     }
 }
