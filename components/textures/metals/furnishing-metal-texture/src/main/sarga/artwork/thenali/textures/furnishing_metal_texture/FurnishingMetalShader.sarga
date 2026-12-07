@@ -1,0 +1,201 @@
+package artwork.thenali.textures.furnishing_metal_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelColourTransfer
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelDecodeSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ImageInputSource
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RasterTextureProjection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderImageSampleSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.VoronoiFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.VoronoiFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.VoronoiMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ADD
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.COSINE
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.DIVIDE
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.FRACT
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MINIMUM
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.POWER
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.VoronoiDistance
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.VoronoiFeature
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.FieldDomain
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseDimensions
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseFieldSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseScaleInput
+import kotlin.math.PI
+
+private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
+
+private val coordinates = TextureInputSpec(
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
+    domain = CoordinateSpaceId("furnishing-metal"),
+)
+
+internal val furnishingMetalChannels = listOf(
+    "scratch_mask", "detail_mask", "height_m", "roughness_modulation", "reference_colour",
+)
+
+/** Declares the exact native socket names and order consumed by the furnishing materials. */
+internal fun furnishingMetalInterface() = TextureGroupInterface(
+    listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
+    furnishingMetalChannels.map { name ->
+        val type = if (name == "reference_colour") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
+        TextureOutputSlot(SocketId(name), SocketName(name), type)
+    },
+)
+
+/**
+ * Builds the original Blender nodes for each measured finish. The procedural fields
+ * make the detail and signed relief, while the baked tile only modulates roughness.
+ */
+internal class FurnishingMetalShader(private val fields: PreparedBlenderFields) {
+    /**
+     * Wires the metrical scratch, hammer, or mottle profile and the two independent
+     * samplers used to access the baked finish tile and the diagnostic photograph.
+     */
+    fun variant(
+        values: ConfigurationRecord,
+        schema: FurnishingMetalVariant,
+        source: ImageInputSource.GroupMember,
+        tile: ImageInputSource.GroupMember,
+        imageWidth: Long,
+        imageHeight: Long,
+    ): TextureGroupSpec {
+        val point = ShaderFieldSpec.Input(coordinates)
+        val x = fields.component(point, Axis.X)
+        val y = fields.component(point, Axis.Y)
+        val pitch = values.get(schema.pitch).inMeters()
+        val kind = values.get(schema.kind)
+
+        // The anisotropic noise stretches the detail along Z. The hammer group also retains this declared node.
+        val stretched = fields.multiplyVectorComponents(point, ArtistValues.scalarVector3(
+            ArtistValues.scalar(1.0 / pitch), ArtistValues.scalar(1.0 / pitch),
+            ArtistValues.scalar(1.0 / values.get(schema.longitudinal).inMeters()),
+        ))
+        val noiseCoordinates = CoordinateSpec.ScalarVectorInput(stretched)
+        val noise = fields.noiseNode(NoiseFieldSpec(
+            ArtistValues.literal(NoiseMethod.NativeFbm4DV1), NoiseScaleInput.Isotropic(ArtistValues.scalar(1.0)),
+            ArtistValues.scalar(2.0), ArtistValues.scalar(0.55), domain = FieldDomain.Explicit(noiseCoordinates),
+            dimensions = ArtistValues.literal(NoiseDimensions.D4), w = ArtistValues.scalar(values.get(schema.seed).value),
+            normalize = ArtistValues.literal(true),
+        )).factor
+
+        val mask = when (kind) {
+            "scratch" -> scratch(
+                x, noise, pitch, values.get(schema.warpFraction).value, values.get(schema.profilePower).value,
+            )
+            "hammer" -> hammer(point, pitch)
+            "noise" -> noise
+            else -> error("Unknown furnishing-metal finish '$kind'.")
+        }
+        val zero = math(MULTIPLY, mask.link(), number(0.0))
+        val height = math(MULTIPLY, mask.link(), number(-values.get(schema.height).inMeters()))
+
+        // Native Divide keeps all five outputs in the same authored metre domain.
+        val repeat = values.get(schema.repeat)
+        val u = math(DIVIDE, x.link(), number(repeat[0L].inMeters()))
+        val v = math(DIVIDE, y.link(), number(repeat[1L].inMeters()))
+        val tileColour = fields.sampleImage(sample(tile, fields.combineXYZ(u.link(), v.link())))
+        val signedRoughness = math(
+            SUBTRACT, math(MULTIPLY, fields.colourToScalar(tileColour).link(), number(2.0)).link(), number(1.0),
+        )
+
+        // Fractional cell coordinates sample the measured crop of the full-resolution photograph.
+        val roi = values.get(schema.roi)
+        val reference = fields.sampleImage(sample(source, fields.combineXYZ(
+            cropCoordinate(u, roi[0L], roi[2L] - roi[0L], imageWidth).link(),
+            cropCoordinate(v, imageHeight - roi[3L], roi[3L] - roi[1L], imageHeight).link(),
+        )))
+        return TextureGroupSpec(
+            ArtistValues.literal(values.get(schema.name)), LargeSequence.of(coordinates),
+            LargeSequence.of(
+                output("scratch_mask", if (kind == "scratch") mask else zero),
+                output("detail_mask", mask),
+                output("height_m", height),
+                output("roughness_modulation", signedRoughness),
+                output("reference_colour", reference),
+            ),
+            TextureGroupMethod.OrderedNativeFieldsV1, fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        )
+    }
+
+    /**
+     * Warps the cross-polish position with 4D noise, then weights the cosine profile by
+     * the same noise factor. Retaining those two uses of the node preserves their correlation.
+     */
+    private fun scratch(x: ScalarField, noise: ScalarField, pitch: Double, warp: Double, power: Double): ScalarField {
+        val offset = math(MULTIPLY, math(SUBTRACT, noise.link(), number(0.5)).link(), number(warp * pitch))
+        val phase = math(MULTIPLY, math(ADD, x.link(), offset.link()).link(), number(2.0 * PI / pitch))
+
+        val cosine = math(COSINE, phase.link())
+        val profile = math(ADD, math(MULTIPLY, cosine.link(), number(0.5)).link(), number(0.5))
+        val amplitude = math(ADD, number(0.65), math(MULTIPLY, noise.link(), number(0.35)).link())
+        return math(MULTIPLY, math(POWER, profile.link(), number(power)).link(), amplitude.link())
+    }
+
+    /**
+     * Makes each hammered depression from the first Euclidean Voronoi distance. The cell
+     * distance is clipped before squaring to keep the full cell edge at zero.
+     */
+    private fun hammer(point: ShaderFieldSpec<ScalarVector3>, pitch: Double): ScalarField {
+        val distance = fields.voronoi(VoronoiFieldSpec(
+            CoordinateSpec.ScalarVectorInput(point), ArtistValues.literal(NoiseDimensions.D3),
+            VoronoiFeature.F1, VoronoiDistance.EUCLIDEAN, VoronoiFieldOutput.NativeDistanceScalar,
+            NoiseScaleInput.Isotropic(ArtistValues.scalar(1.0 / pitch)), method = VoronoiMethod.NativeVoronoiV1,
+        ))
+        val bounded = math(MINIMUM, distance.link(), number(1.0))
+        return math(SUBTRACT, number(1.0), math(POWER, bounded.link(), number(2.0)).link())
+    }
+
+    /** Converts repeating tile coordinates into a crop on one full-source image axis. */
+    private fun cropCoordinate(value: ScalarField, origin: Long, length: Long, size: Long) =
+        math(ADD, math(MULTIPLY, math(FRACT, value.link()).link(), number(length.toDouble() / size)).link(),
+            number(origin.toDouble() / size))
+
+    /** Samples an image using the native Linear and Repeat settings shared by both samplers. */
+    private fun sample(image: ImageInputSource.GroupMember, uv: ShaderFieldSpec<ScalarVector3>) =
+        ShaderImageSampleSpec(
+            image, CoordinateSpec.ScalarVectorInput(uv), RasterTextureProjection.Flat,
+            ImageFilter.LINEAR, ImageExtend.REPEAT, TypedImageChannel.Colour,
+            ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer),
+        )
+
+    /** Creates one native scalar math node with the supplied operands in their original order. */
+    private fun math(operation: ScalarMathOperation, vararg operands: ShaderValue<FiniteScalar>) =
+        fields.arithmetic(ArithmeticFieldSpec.Scalar(operation, operands.map { ArithmeticOperand.Exact(it) }))
+
+    private fun ScalarField.link() = ShaderValue.Link(this)
+    private fun number(value: Double) = ShaderValue.Literal(ArtistValues.scalar(value))
+    private fun <T : Any> output(name: String, field: ShaderFieldSpec<T>) =
+        TextureOutputSpec(SocketId(name), SocketName(name), field.output, field)
+}

@@ -1,0 +1,83 @@
+package artwork.thenali.textures.furnishing_metal_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NormalizationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PercentileRangeSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PeriodicReliefSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelScalarInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterHighpassSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterPercentileClip
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterSourceDetailProfiles
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterWindowSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterZeroSpan
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+
+/**
+ * Declares the top-first grid used by the source image before the native Blender row transform.
+ */
+internal fun furnishingMetalGrid(width: Long, height: Long) = ImageGridSpec(
+    ArtistValues.pixelExtent(ArtistValues.literal(width), ArtistValues.literal(height)),
+    ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft,
+)
+
+/**
+ * Bakes the reference's red crop into the tile sampled by the roughness socket. Poisson
+ * correction removes the crop seam before the Gaussian high pass, and the original
+ * two percentiles define the clipped tonal interval.
+ */
+internal fun furnishingMetalRaster(
+    images: PreparedImages,
+    source: RasterField<EncodedColour>,
+    values: ConfigurationRecord,
+    schema: FurnishingMetalVariant,
+): ImageRecipe {
+    val roi = values.get(schema.roi)
+    val width = roi[2L] - roi[0L]
+    val height = roi[3L] - roi[1L]
+    val crop = images.crop(source, RasterWindowSpec(
+        ArtistValues.literal(roi[0L]), ArtistValues.literal(roi[1L]),
+        ArtistValues.pixelExtent(ArtistValues.literal(width), ArtistValues.literal(height)),
+    ))
+
+    // The original samples raw PNG values before converting the packed reference to sRGB.
+    val red = images.channel(crop, RasterChannel.R)
+    val profile = RasterSourceDetailProfiles.NumpyV1
+    val periodic = images.periodicRelief(PeriodicReliefSpec(red, profile))
+    val highpass = images.highpass(
+        periodic, RasterHighpassSpec(PixelScalarInput(ArtistValues.scalar(values.get(schema.sigma).value)), profile),
+    )
+    val detail = images.normalize(highpass, NormalizationSpec.LinearPercentileSpanV1(
+        PercentileRangeSpec(ArtistValues.scalar(2.0), ArtistValues.scalar(98.0)),
+        RasterPercentileClip.ZeroToOne, RasterZeroSpan.Reject,
+    ))
+
+    // The native row transform matches the Python tile reversal. All RGB channels share the same Float32 samples.
+    val channel = RasterChannelSource.Field(detail)
+    val opaque = RasterChannelSource.Constant(ArtistValues.scalar(1.0))
+    return images.nativeFloatRGBA(NativeFloatRGBASpec(
+        ChannelPackingSpec(channel, channel, channel, opaque, ChannelEncoding.RawScalar),
+        ImageGridSpec(red.grid.extent, ChannelLayout.RGBA, NumericPrecision.Binary32, red.grid.origin),
+        PixelMeaning.MaskData, NativeImageUpdate.PreserveSourceStage, NativePackedImage.OpenExrFloat32ZipV1,
+        ImageLogicalPath("packed/" + values.get(schema.name) + "_literal_finish.exr"),
+        fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+    ))
+}
