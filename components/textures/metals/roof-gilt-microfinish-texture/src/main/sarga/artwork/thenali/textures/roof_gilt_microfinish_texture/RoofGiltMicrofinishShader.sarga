@@ -21,13 +21,13 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Text
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Size2Input
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
@@ -37,14 +37,14 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFla
 private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
 
 private val coordinates = TextureInputSpec(
-    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
-    domain = CoordinateSpaceId("roof-gilt"),
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.MetricVector,
+    domain = CoordinateSpaceId("object-local"),
 )
 
 internal val roofGiltChannels = listOf("roughness", "normal", "height", "tarnish_mask")
 
 /** Declares the original four sockets, with a colour socket for the tangent-space normal. */
-internal fun roofGiltMicrofinishInterface() = TextureGroupInterface(
+fun roofGiltMicrofinishInterface() = TextureGroupInterface(
     listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
     roofGiltChannels.map { name ->
         val type = if (name == "normal") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
@@ -59,16 +59,14 @@ internal fun roofGiltMicrofinishInterface() = TextureGroupInterface(
 internal class RoofGiltMicrofinishShader(private val fields: PreparedBlenderFields) {
     /** Wires the native vector multiply, four repeat samplers and two height nodes. */
     fun group(
-        images: Map<String, ImageInputSource.GroupMember>, spanX: Double, spanY: Double, amplitude: Double,
+        images: Map<String, ImageInputSource.GroupMember>, tile: Size2Input, amplitude: Double,
     ): TextureGroupSpec {
-        val mapped = fields.multiplyVectorComponents(ShaderFieldSpec.Input(coordinates), ArtistValues.scalarVector3(
-            ArtistValues.scalar(1.0 / spanX), ArtistValues.scalar(1.0 / spanY), ArtistValues.scalar(0.0),
-        ))
+        val mapped = CoordinateSpec.MetricToImage(CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)), tile)
 
         // Preserve the original sampler names, Repeat extension and Linear filter.
         val samples = images.mapValues { (name, image) ->
             fields.sampleImageChannels(ShaderImageSampleSpec(
-                image, CoordinateSpec.ScalarVectorInput(mapped), RasterTextureProjection.Flat, ImageFilter.LINEAR,
+                image, mapped, RasterTextureProjection.Flat, ImageFilter.LINEAR,
                 ImageExtend.REPEAT, TypedImageChannel.Colour, ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer),
             ), ArtistValues.literal(name)).colour
         }
