@@ -1,0 +1,110 @@
+package artwork.thenali.textures.stage_brocade_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelColourTransfer
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelDecodeSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ImageInputSource
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.MapRangeFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.MapRangeMethod
+import aurora.dreamiverse.sarga.libraries.components.blender.model.MapRangeInterpolation
+import aurora.dreamiverse.sarga.libraries.components.blender.model.MapRangeZeroSpan
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RasterTextureProjection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderImageSampleSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderNodeMemberKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SINE
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import kotlin.math.PI
+
+private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
+
+private val coordinates = TextureInputSpec(
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
+    domain = CoordinateSpaceId("stage-brocade"),
+)
+
+internal val brocadeChannels = listOf("base_color", "gold_mask", "relief_height", "weave_height")
+
+/** Declares the original four sockets, with plain float outputs for both heights. */
+internal fun brocadeInterface() = TextureGroupInterface(
+    listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
+    brocadeChannels.map { name ->
+        val type = if (name == "base_color") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
+        TextureOutputSlot(SocketId(name), SocketName(name), type)
+    },
+)
+
+/** Builds the original metric Blender graph around a single packed whole-painting sampler. */
+internal class StageBrocadeShader(private val fields: PreparedBlenderFields) {
+    /** Preserves the linked linear green mask, measured relief and independent weave waves. */
+    fun group(
+        values: Measurements, schema: StageBrocadeTextureSchema, original: ImageInputSource.GroupMember,
+    ): TextureGroupSpec {
+        val point = ShaderFieldSpec.Input(coordinates)
+        val span = values[schema.repeat].value
+        val scale = ArtistValues.scalarVector3(ArtistValues.scalar(1.0 / span[0L].inMeters()),
+            ArtistValues.scalar(1.0 / span[1L].inMeters()), ArtistValues.scalar(0.0))
+        val cell = fields.named(fields.multiplyVectorComponents(point, scale),
+            ArtistValues.literal("Exact isotropic physical repeat"), member = ShaderNodeMemberKey.Result)
+        val sample = fields.sampleImageChannels(ShaderImageSampleSpec(
+            original, CoordinateSpec.ScalarVectorInput(cell), RasterTextureProjection.Flat, ImageFilter.LINEAR,
+            ImageExtend.REPEAT, TypedImageChannel.Colour, ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer),
+        ), ArtistValues.literal("Packed immutable approved full painting")).colour
+
+        // Blender decodes the sRGB source before the Map Range reads the linear green channel.
+        val range = values[schema.maskRange].value
+        val mask = fields.mapRange(MapRangeFieldSpec(
+            fields.separateRgb(sample).green, ArtistValues.scalar(range[0L].value), ArtistValues.scalar(range[1L].value),
+            ArtistValues.scalar(0.0), ArtistValues.scalar(1.0), MapRangeInterpolation.Linear, ArtistValues.literal(true),
+            zeroSpan = MapRangeZeroSpan.NativeZero, method = MapRangeMethod.NativeMapRangeV1,
+        ))
+        val relief = math(MULTIPLY, mask.link(), number(values[schema.relief].value.inMeters()))
+
+        // Warp and weft operate in original metre space, independently of the painting's scale.
+        val pitches = values[schema.weavePitch].value
+        fun wave(axis: Axis, pitch: Double) = math(SINE,
+            math(MULTIPLY, fields.component(point, axis).link(), number(2.0 * PI / pitch)).link())
+        val weave = math(MULTIPLY, wave(Axis.X, pitches[0L].inMeters()).link(), wave(Axis.Y, pitches[1L].inMeters()).link())
+        val height = math(MULTIPLY, weave.link(), number(values[schema.weaveHeight].value.inMeters() / 2.0))
+        return TextureGroupSpec(
+            ArtistValues.literal(values[schema.name].value), LargeSequence.of(coordinates),
+            LargeSequence.of(out("base_color", sample), out("gold_mask", mask), out("relief_height", relief), out("weave_height", height)),
+            TextureGroupMethod.OrderedNativeFieldsV1, fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        )
+    }
+
+    private fun math(operation: ScalarMathOperation, vararg operands: ShaderValue<FiniteScalar>) =
+        fields.arithmetic(ArithmeticFieldSpec.Scalar(operation, operands.map { ArithmeticOperand.Exact(it) }))
+
+    private fun ScalarField.link() = ShaderValue.Link(this)
+    private fun number(value: Double) = ShaderValue.Literal(ArtistValues.scalar(value))
+    private fun <T : Any> out(name: String, field: ShaderFieldSpec<T>) =
+        TextureOutputSpec(SocketId(name), SocketName(name), field.output, field)
+}
