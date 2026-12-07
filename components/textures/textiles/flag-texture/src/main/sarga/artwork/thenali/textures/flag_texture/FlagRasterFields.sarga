@@ -1,0 +1,329 @@
+package artwork.thenali.textures.flag_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NormalizationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PercentileRangeSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PeriodicReliefSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelScalarInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterHighpassSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterPercentileClip
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterSourceDetailProfiles
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterWindowSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterZeroSpan
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+
+import kotlin.math.floor
+import kotlin.math.round
+
+/** Packs the original periodic, high-pass source luma used by the flag silk group. */
+internal fun flagSilkRaster(
+    images: PreparedImages,
+    source: RasterField<EncodedColour>,
+    name: String,
+    roi: LargeSequence<Long>,
+    motifSigma: Double,
+    grainSigma: Double,
+    percentiles: LargeSequence<FiniteScalar>,
+): ImageRecipe {
+    val window = RasterWindowSpec(
+        ArtistValues.literal(roi[0L]), ArtistValues.literal(roi[1L]),
+        ArtistValues.pixelExtent(ArtistValues.literal(roi[2L] - roi[0L]), ArtistValues.literal(roi[3L] - roi[1L])),
+    )
+    val red = images.crop(images.channel(source, RasterChannel.R), window)
+    val profile = RasterSourceDetailProfiles.NumpyV1
+    val periodic = images.periodicRelief(PeriodicReliefSpec(red, profile))
+    val range = PercentileRangeSpec(ArtistValues.scalar(percentiles[0L].value), ArtistValues.scalar(percentiles[1L].value))
+
+    fun normalized(sigma: Double) = images.normalize(
+        images.highpass(periodic, RasterHighpassSpec(PixelScalarInput(ArtistValues.scalar(sigma)), profile)),
+        NormalizationSpec.LinearPercentileSpanV1(range, RasterPercentileClip.ZeroToOne, RasterZeroSpan.Reject),
+    )
+
+    val motif = RasterChannelSource.Field(normalized(motifSigma))
+    val grain = RasterChannelSource.Field(normalized(grainSigma))
+    return packFlagRaster(images, name, red.grid, motif, grain, grain, RasterChannelSource.Constant(ArtistValues.scalar(1.0)))
+}
+
+internal fun flagGrid(width: Long, height: Long) = ImageGridSpec(
+    ArtistValues.pixelExtent(ArtistValues.literal(width), ArtistValues.literal(height)),
+    ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft,
+)
+
+/** Captures the same four channel values in Blender's bottom-first image buffer. */
+internal fun packFlagRaster(
+    images: PreparedImages,
+    name: String,
+    grid: ImageGridSpec,
+    red: RasterChannelSource,
+    green: RasterChannelSource,
+    blue: RasterChannelSource,
+    alpha: RasterChannelSource,
+): ImageRecipe = images.nativeFloatRGBA(
+    NativeFloatRGBASpec(
+        ChannelPackingSpec(red, green, blue, alpha, ChannelEncoding.RawScalar),
+        ImageGridSpec(grid.extent, ChannelLayout.RGBA, NumericPrecision.Binary32, grid.origin),
+        PixelMeaning.MaskData,
+        NativeImageUpdate.PreserveSourceStage,
+        NativePackedImage.OpenExrFloat32ZipV1,
+        ImageLogicalPath("packed/$name.png"),
+    ),
+)
+
+/** One top-first rectangle in the exact original photograph or overview image grid. */
+private data class FlagRegion(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width = right - left
+    val height = bottom - top
+
+    init {
+        require(left >= 0 && top >= 0 && width > 0 && height > 0)
+    }
+
+    operator fun contains(point: Pair<Double, Double>) =
+        point.first >= left && point.first < right && point.second >= top && point.second < bottom
+}
+
+private fun flagRegion(roi: LargeSequence<Long>) = FlagRegion(
+    Math.toIntExact(roi[0L]), Math.toIntExact(roi[1L]), Math.toIntExact(roi[2L]), Math.toIntExact(roi[3L]),
+)
+
+private fun doubleBilinear(a: Double, b: Double, c: Double, d: Double, x: Double, y: Double) =
+    (1.0 - y) * ((1.0 - x) * a + x * b) + y * ((1.0 - x) * c + x * d)
+
+/**
+ * Copies only the original source rectangle used by the current calculation. Numeric interpolation
+ * reads the same admitted Float32 words as the Python array without rereading the owned PNG per sample.
+ */
+private fun <T> withFlagPixels(
+    source: RasterField<EncodedColour>, region: FlagRegion, storage: OwnedBufferStore, use: (FloatArray) -> T,
+): T {
+    val size = source.grid.shape
+    require(region.right <= size.width && region.bottom <= size.height)
+    val pixels = Math.multiplyExact(region.width, region.height)
+    val scalars = Math.multiplyExact(pixels, 3)
+    return storage.capacity.reserve("transient", Math.multiplyExact(scalars.toLong(), Float.SIZE_BYTES.toLong())).use {
+        val values = FloatArray(scalars)
+        for (index in 0 until pixels) {
+            val value = source[region.top.toLong() + index / region.width, region.left.toLong() + index % region.width]
+            values[3 * index] = value.red.value.toFloat()
+            values[3 * index + 1] = value.green.value.toFloat()
+            values[3 * index + 2] = value.blue.value.toFloat()
+        }
+        use(values)
+    }
+}
+
+/** Preserves the coarse overview silhouette while sampling the approved detailed front for needlework. */
+internal fun flagEmbroideryRaster(
+    images: PreparedImages,
+    overview: RasterField<EncodedColour>,
+    detailedFront: RasterField<EncodedColour>,
+    measurements: Measurements,
+    schema: FlagTextureSchema,
+): ImageRecipe {
+    val context = DescriptorRowAccess.context(measurements)
+    val storage = requireNotNull(context.storage)
+    val embroidery = measurements[schema.embroidery].value
+    val embroideryFields = schema.embroideryFields
+    val fine = measurements[schema.refinement].value
+    val fineFields = schema.fineFields
+    val classification = measurements[schema.gold].value
+    val transition = classification.get(schema.goldFields.transition)
+    val low = transition[0L].value
+    val span = transition[1L].value - low
+    val minimumRed = classification.get(schema.goldFields.minimumRed).value
+    require(minimumRed > 0.0 && span > 0.0)
+
+    val cloth = measurements[schema.clothSize].value
+    val clothWidth = cloth[0L].inMeters()
+    val clothHeight = cloth[1L].inMeters()
+    val borderWidth = embroidery.get(embroideryFields.borderWidth).inMeters()
+    val horizontalWidth = embroidery.get(embroideryFields.horizontalBorder).inMeters()
+    val coverage = embroidery.get(embroideryFields.borderColumnCoverage).value
+    val rear = measurements[schema.rearBorder].value.get(schema.rearFields.stitchWidth).inMeters()
+    val coarse = flagRegion(embroidery.get(embroideryFields.roi))
+    val target = fine.get(fineFields.size)
+    val width = Math.toIntExact(target[0L])
+    val height = Math.toIntExact(target[1L])
+    val overviewDomain = fine.get(fineFields.overviewSize)
+    require(coarse.width.toLong() == overviewDomain[0L] && coarse.height.toLong() == overviewDomain[1L])
+
+    val pixelCount = Math.multiplyExact(width, height)
+    val coarseCount = Math.multiplyExact(coarse.width, coarse.height)
+    val rowBytes = Math.multiplyExact(width.toLong() + height, Double.SIZE_BYTES.toLong())
+    val coarseBytes = Math.multiplyExact(coarseCount.toLong(), 2L * Float.SIZE_BYTES) +
+        Math.multiplyExact(coarse.width.toLong(), 1L)
+    val workBytes = Math.addExact(Math.addExact(rowBytes, coarseBytes),
+        Math.multiplyExact(pixelCount.toLong(), 2L * Double.SIZE_BYTES))
+
+    return storage.capacity.reserve("transient", workBytes).use {
+        // The original overview classifier calculates its initial ratio in Float32.
+        val coarseGold = withFlagPixels(overview, coarse, storage) { values ->
+            FloatArray(coarseCount) { index ->
+                val ratio = values[index * 3 + 1] / maxOf(values[index * 3], minimumRed.toFloat())
+                ((ratio - low.toFloat()) / span.toFloat()).coerceIn(0.0f, 1.0f)
+            }
+        }
+        val verticalColumns = BooleanArray(coarse.width) { x ->
+            var matches = 0
+            for (y in 0 until coarse.height) if (coarseGold[y * coarse.width + x] > 0.5f) matches++
+            matches.toDouble() / coarse.height >= coverage
+        }
+
+        // Remove central marks from the coarse border before resampling the remaining gold.
+        val coarseBorder = FloatArray(coarseCount) { index ->
+            val x = index % coarse.width
+            val y = index / coarse.width
+            val across = (x + 0.5) / coarse.width * clothWidth
+            val drop = (y + 0.5) / coarse.height * clothHeight
+            val interior = !verticalColumns[x] && across > borderWidth && across < clothWidth - borderWidth &&
+                drop > horizontalWidth && drop < clothHeight - horizontalWidth
+            if (interior) 0.0f else coarseGold[index]
+        }
+        val gold = DoubleArray(pixelCount) { index ->
+            val x = ((index % width + 0.5) * coarse.width / width - 0.5).coerceIn(0.0, coarse.width - 1.0)
+            val y = ((index / width + 0.5) * coarse.height / height - 0.5).coerceIn(0.0, coarse.height - 1.0)
+            val left = floor(x).toInt()
+            val top = floor(y).toInt()
+            val right = minOf(left + 1, coarse.width - 1)
+            val bottom = minOf(top + 1, coarse.height - 1)
+            doubleBilinear(
+                coarseBorder[top * coarse.width + left].toDouble(), coarseBorder[top * coarse.width + right].toDouble(),
+                coarseBorder[bottom * coarse.width + left].toDouble(), coarseBorder[bottom * coarse.width + right].toDouble(),
+                x - left, y - top,
+            )
+        }
+        val couch = DoubleArray(pixelCount) { 0.5 }
+        val borderFraction = fine.get(fineFields.borderFraction).value
+        val horizontalFraction = fine.get(fineFields.horizontalFraction).value
+        val sigma = fine.get(fineFields.couchingSigma).value
+        require(fine.get(fineFields.couchingChannel) == "Alpha")
+
+        /**
+         * Matches the Python sample lattice and unclipped three-channel mean. The overview keeps
+         * authority over the border mask. Rectified motif rectangles also replace the local mask.
+         */
+        fun refine(
+            sourceRoi: FlagRegion, destination: FlagRegion, exclusions: List<FlagRegion>, replaceGold: Boolean,
+        ) {
+            val count = Math.multiplyExact(destination.width, destination.height)
+            val tonalBytes = Math.multiplyExact(count.toLong(), Double.SIZE_BYTES.toLong())
+            storage.capacity.reserve("transient", tonalBytes).use {
+                val tonal = DoubleArray(count)
+                withFlagPixels(detailedFront, sourceRoi, storage) { rgb ->
+                    for (row in 0 until destination.height) {
+                        context.check()
+                        val py = (row + 0.5) * sourceRoi.height / destination.height
+                        val y = (sourceRoi.top + py - 0.5).coerceIn(sourceRoi.top.toDouble(), sourceRoi.bottom - 1.0)
+                        val top = floor(y).toInt() - sourceRoi.top
+                        val bottom = minOf(top + 1, sourceRoi.height - 1)
+                        for (column in 0 until destination.width) {
+                            val px = (column + 0.5) * sourceRoi.width / destination.width
+                            val x = (sourceRoi.left + px - 0.5).coerceIn(sourceRoi.left.toDouble(), sourceRoi.right - 1.0)
+                            val left = floor(x).toInt() - sourceRoi.left
+                            val right = minOf(left + 1, sourceRoi.width - 1)
+                            fun channel(i: Int) = doubleBilinear(
+                                rgb[(top * sourceRoi.width + left) * 3 + i].toDouble(),
+                                rgb[(top * sourceRoi.width + right) * 3 + i].toDouble(),
+                                rgb[(bottom * sourceRoi.width + left) * 3 + i].toDouble(),
+                                rgb[(bottom * sourceRoi.width + right) * 3 + i].toDouble(),
+                                x - (left + sourceRoi.left), y - (top + sourceRoi.top),
+                            )
+                            val red = channel(0)
+                            val green = channel(1)
+                            tonal[row * destination.width + column] = (red + green + channel(2)) / 3.0
+                            if (replaceGold) {
+                                val sourcePoint = (sourceRoi.left + px) to (sourceRoi.top + py)
+                                val index = (destination.top + row) * width + destination.left + column
+                                gold[index] = if (exclusions.any { sourcePoint in it }) 0.0
+                                else ((green / maxOf(red, minimumRed) - low) / span).coerceIn(0.0, 1.0)
+                            }
+                        }
+                    }
+                }
+
+                // High-pass the exact rectified mean and normalize with the original 2nd and 98th percentiles.
+                val grid = flagGrid(destination.width.toLong(), destination.height.toLong())
+                val signal = images.fromScalarRows(grid, LargeSequence.borrowed(count.toLong(), context::check) {
+                    FiniteScalar(tonal[Math.toIntExact(it)])
+                })
+                val detail = images.highpass(signal, RasterHighpassSpec(
+                    PixelScalarInput(ArtistValues.scalar(sigma)), RasterSourceDetailProfiles.NumpyV1,
+                ))
+                val range = images.percentileRange(detail,
+                    PercentileRangeSpec(ArtistValues.scalar(2.0), ArtistValues.scalar(98.0)))
+                val lowTone = range.lower.value
+                val toneScale = maxOf(range.span.value, 1e-6)
+                for (row in 0 until destination.height) {
+                    context.check()
+                    for (column in 0 until destination.width) {
+                        val x = destination.left + column
+                        val y = destination.top + row
+                        val onBorder = x < width * borderFraction || x >= width * (1.0 - borderFraction) ||
+                            y < height * horizontalFraction || y >= height * (1.0 - horizontalFraction)
+                        if (replaceGold || onBorder) {
+                            couch[y * width + x] = ((detail[row.toLong(), column.toLong()].value - lowTone) /
+                                toneScale).coerceIn(0.0, 1.0)
+                        }
+                    }
+                }
+            }
+        }
+
+        refine(flagRegion(fine.get(fineFields.borderRoi)), FlagRegion(0, 0, width, height), emptyList(), false)
+        val motifFields = fineFields.motifFields
+        for (motif in fine.get(fineFields.motifs)) {
+            val targetRoi = motif.get(motifFields.targetRoi)
+            fun x(i: Long) = round(targetRoi[i].toDouble() * width / coarse.width).toInt()
+            fun y(i: Long) = round(targetRoi[i].toDouble() * height / coarse.height).toInt()
+            val destination = FlagRegion(x(0L), y(1L), x(2L), y(3L))
+            require(destination.right <= width && destination.bottom <= height)
+            refine(flagRegion(motif.get(motifFields.sourceRoi)), destination,
+                motif.get(motifFields.exclusions).map(::flagRegion), true)
+        }
+
+        // Rear embroidery retains the source columns and the continuous stitched top and bottom edges.
+        val across = DoubleArray(width) { (it + 0.5) / width * clothWidth }
+        val drops = DoubleArray(height) { (it + 0.5) / height * clothHeight }
+        fun horizontal(y: Int) = drops[y] < rear || drops[y] > clothHeight - rear
+        fun interior(index: Int): Boolean {
+            val x = index % width
+            val owner = floor((x + 0.5) * coarse.width / width).toInt().coerceIn(0, coarse.width - 1)
+            val vertical = verticalColumns[owner] || across[x] < borderWidth || across[x] > clothWidth - borderWidth
+            return !vertical && !horizontal(index / width)
+        }
+        fun front(index: Int) = if (horizontal(index / width)) 1.0 else gold[index]
+        val grid = flagGrid(width.toLong(), height.toLong())
+        fun channel(value: (Int) -> Double) = RasterChannelSource.Field(images.fromScalarRows(
+            grid, LargeSequence.borrowed(pixelCount.toLong(), context::check) { FiniteScalar(value(Math.toIntExact(it))) },
+        ))
+        packFlagRaster(images, "flag_overview_literal_gold_field", grid,
+            channel(::front),
+            channel { if (interior(it)) front(it) else 0.0 },
+            channel { if (interior(it)) 0.0 else front(it) },
+            channel { couch[it] })
+    }
+}
