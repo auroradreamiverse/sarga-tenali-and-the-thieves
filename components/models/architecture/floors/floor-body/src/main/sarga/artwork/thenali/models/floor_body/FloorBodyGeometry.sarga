@@ -1,0 +1,157 @@
+package artwork.thenali.models.floor_body
+
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import kotlin.math.abs
+
+internal val floorSpace = CoordinateSpaceId("local")
+
+/** Source geometry and the signed physical bedding area retained on the collection. */
+internal data class FloorBodyGeometry(val slab: MeshData, val bedding: MeshData, val area: Double, val cells: Long)
+
+/** One measured footprint in the pre-splay carrier grid. */
+private data class Footprint(val x0: Double, val x1: Double, val y0: Double, val y1: Double) {
+    init { require(x0 < x1 && y0 < y1) }
+
+    fun contains(x: Double, y: Double) = x in x0..x1 && y in y0..y1
+}
+
+/** A source X control line with its adjusted position at y = 0 and its measured outward slope. */
+private data class SplayLine(val x: Double, val intercept: Double, val slope: Double) {
+    fun at(y: Double) = intercept + slope * y
+}
+
+/** XYZ before applying carrier splay. Snapped positions share their vertex when they coincide. */
+private data class FloorPoint(val x: Double, val y: Double, val z: Double)
+
+/**
+ * Author the slab at identity transform and build the bedding as the union of the exact snapped
+ * rectangles. The bedding's exposed walls are emitted once and interior walls never enter the
+ * mesh. Apply the measured X splay only after the shared vertex inventory is fixed.
+ */
+internal fun floorBodyGeometry(values: Measurements, schema: FloorBodySchema, store: OwnedBufferStore): FloorBodyGeometry {
+    val bounds = values[schema.bounds].value
+    val slabRange = values[schema.slabZ].value
+    val beddingRange = values[schema.beddingZ].value
+    val x0 = bounds[0][0].inMeters()
+    val x1 = bounds[0][1].inMeters()
+    val y0 = bounds[1][0].inMeters()
+    val y1 = bounds[1][1].inMeters()
+    val z0 = slabRange[0].inMeters()
+    val z1 = slabRange[1].inMeters()
+    val za = beddingRange[0].inMeters()
+    val zb = beddingRange[1].inMeters()
+    require(x0 < x1 && y0 < y1 && z0 < z1 && za < zb)
+    require(abs((z1 - z0) - values[schema.slabThickness].value.inMeters()) < 1e-9 &&
+        abs(za - z1) < 1e-9 && abs((zb - za) - values[schema.beddingHeight].value.inMeters()) < 1e-9)
+
+    val slab = floorMesh(store, listOf(
+        FloorPoint(x0, y0, z0), FloorPoint(x1, y0, z0), FloorPoint(x1, y1, z0), FloorPoint(x0, y1, z0),
+        FloorPoint(x0, y0, z1), FloorPoint(x1, y0, z1), FloorPoint(x1, y1, z1), FloorPoint(x0, y1, z1),
+    ), listOf(
+        listOf(3, 2, 1, 0), listOf(4, 5, 6, 7), listOf(0, 1, 5, 4), listOf(1, 2, 6, 5),
+        listOf(2, 3, 7, 6), listOf(3, 0, 4, 7),
+    ))
+
+    val tolerance = values[schema.tolerance].value.inMeters()
+    require(tolerance > 0.0)
+    fun snap(value: Double): Double {
+        val snapped = Math.rint(value / tolerance) * tolerance
+        return if (snapped == 0.0) 0.0 else snapped
+    }
+
+    val footprints = values[schema.footprints].value.map {
+        Footprint(snap(it[0].inMeters()), snap(it[1].inMeters()), snap(it[2].inMeters()), snap(it[3].inMeters()))
+    }
+    val splay = values[schema.splayControls].value.map { SplayLine(it[0].value, it[1].value, it[2].value) }
+    require(splay.zipWithNext().all { (left, right) -> left.x < right.x }) { "Floor splay lines must be in source order." }
+
+    fun carrierX(x: Double, y: Double): Double {
+        for (index in 0 until splay.lastIndex) {
+            val left = splay[index]
+            val right = splay[index + 1]
+            // The authored interval tolerance is fixed and independent of vertex snapping.
+            if (left.x - 1e-7 <= x && x <= right.x + 1e-7) {
+                val blend = (x - left.x) / (right.x - left.x)
+                return (1.0 - blend) * left.at(y) + blend * right.at(y)
+            }
+        }
+        error("Carrier coordinate lies outside the selected floor profile.")
+    }
+
+    val xs = footprints.flatMap { listOf(it.x0, it.x1) }.distinct().sorted()
+    val ys = footprints.flatMap { listOf(it.y0, it.y1) }.distinct().sorted()
+    val width = xs.lastIndex
+    val height = ys.lastIndex
+    val cells = Math.multiplyExact(width, height)
+    return store.capacity.reserve("resident", cells.toLong()).use {
+        val occupied = BooleanArray(cells)
+        for (i in 0 until width) {
+            store.checkActive()
+            val x = (xs[i] + xs[i + 1]) / 2.0
+            for (j in 0 until height) {
+                val y = (ys[j] + ys[j + 1]) / 2.0
+                occupied[i * height + j] = footprints.any { it.contains(x, y) }
+            }
+        }
+
+        fun contains(i: Int, j: Int) = i in 0 until width && j in 0 until height && occupied[i * height + j]
+        val vertices = ArrayList<FloorPoint>()
+        val faces = ArrayList<List<Int>>()
+        val indices = HashMap<FloorPoint, Int>()
+        fun face(vararg points: FloorPoint) {
+            faces += points.map { point ->
+                val key = FloorPoint(snap(point.x), snap(point.y), snap(point.z))
+                indices.getOrPut(key) {
+                    vertices.size.also { vertices += FloorPoint(carrierX(key.x, key.y), key.y, key.z) }
+                }
+            }
+        }
+
+        var area = 0.0
+        var count = 0L
+        for (i in 0 until width) {
+            store.checkActive()
+            val a = xs[i]
+            val b = xs[i + 1]
+            for (j in 0 until height) {
+                if (!contains(i, j)) continue
+                val c = ys[j]
+                val d = ys[j + 1]
+                val ac = carrierX(a, c)
+                val bc = carrierX(b, c)
+                val bd = carrierX(b, d)
+                val ad = carrierX(a, d)
+                // The four shoelace terms follow the source order so the retained area has the same reduction.
+                area += ((ac * c - bc * c) + (bc * d - bd * c) + (bd * d - ad * d) + (ad * c - ac * d)) / 2.0
+                count++
+
+                face(FloorPoint(a, c, zb), FloorPoint(b, c, zb), FloorPoint(b, d, zb), FloorPoint(a, d, zb))
+                face(FloorPoint(a, d, za), FloorPoint(b, d, za), FloorPoint(b, c, za), FloorPoint(a, c, za))
+                if (!contains(i - 1, j)) face(FloorPoint(a, c, za), FloorPoint(a, c, zb), FloorPoint(a, d, zb), FloorPoint(a, d, za))
+                if (!contains(i + 1, j)) face(FloorPoint(b, c, za), FloorPoint(b, d, za), FloorPoint(b, d, zb), FloorPoint(b, c, zb))
+                if (!contains(i, j - 1)) face(FloorPoint(a, c, za), FloorPoint(b, c, za), FloorPoint(b, c, zb), FloorPoint(a, c, zb))
+                if (!contains(i, j + 1)) face(FloorPoint(a, d, za), FloorPoint(a, d, zb), FloorPoint(b, d, zb), FloorPoint(b, d, za))
+            }
+        }
+        require(count > 0L && area.isFinite() && area > 0.0) { "The floor requires a nonempty measured bedding union." }
+        FloorBodyGeometry(slab, floorMesh(store, vertices, faces), area, count)
+    }
+}
+
+/** Capture the original flat, single-material polygons without adding UVs or changing loop order. */
+private fun floorMesh(store: OwnedBufferStore, points: List<FloorPoint>, polygons: List<List<Int>>) =
+    meshData(store, floorSpace) {
+        vertices(points.size.toLong()) { index ->
+            val point = points[Math.toIntExact(index)]
+            Point3.meters(floorSpace, point.x, point.y, point.z)
+        }
+        edges(0L) { error("Floor edges are defined by the exact authored face loops.") }
+        faces(polygons.size.toLong()) { index -> Face(polygons[Math.toIntExact(index)], 0, FaceShade.Flat) }
+    }

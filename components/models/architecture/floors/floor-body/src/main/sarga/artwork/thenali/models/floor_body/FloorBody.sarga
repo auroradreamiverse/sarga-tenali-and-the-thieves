@@ -1,69 +1,136 @@
 package artwork.thenali.models.floor_body
 
-import aurora.dreamiverse.sarga.creative.blender.artist.authoring.materialFieldMatch
-import aurora.dreamiverse.sarga.creative.blender.artist.authoring.materialRecordMatch
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.solids.authoring.FloorUnionReportV1
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.spec.authoring.from
-import aurora.dreamiverse.sarga.creative.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshChannelEdit
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.operation.StructuredDataDocument
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
 
-/**
- * The original configuration and exact material input remain authoritative.
- * The SDK uses the original six slab endpoints and the applied edge chamfer.
- * FloorFieldSpec owns snapped rectangle-union partition, ordered exterior
- * walls, exact affine carrier and area reduction. No native mesh/math engine lives here.
- * The qualified recipe owns closed/manifold checks and named floor regions.
- * 06 p13/08 p10 supply whole-model assignment and the original FACE attributes.
- */
-// [TEN020-01] Bind the independently declared schema and both explicit operation choices.
+internal const val floorBodyComponent = "tenali-court-floor-body"
+internal const val floorBodyVersion = "1.0.0"
+private const val floorEntity = "tenali.floor.model.floor_body"
+private const val stoneComponent = "tenali-court-floor-stone-material"
+private const val stoneEntity = "tenali.floor.material.stone_material"
+
+/** Publishes the slab and bedding union at identity transforms, with their measured contact frames. */
 class FloorBody : ArtistBlenderComponent<FloorBodySchema>(FloorBodySchema::class) {
-    override val identity = ComponentIdentity("tenali-court-floor-body", "1.0.0")
-    private val parameterSnapshot = snapshotProperty(
-        "aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
-    private val root = componentRoot("floor_body", roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text,
-            constant("tenali.floor.model.floor_body")),
-        parameterSnapshot,
-        resultProperty("bedding_union_area_m2", FloorUnionReportV1.sourceArea,
-            NativeMetadataType.physicalArea(AreaUnit.SQUARE_METRE)),
-        resultProperty("bedding_union_partition_cells", FloorUnionReportV1.partitionCells,
-            NativeMetadataType.Integer),
-        snapshotProperty("contact_frames_json", SchemaSelection("values.contact_frames"),
-            ConfigurationFormat.JSON)))
-    // [TEN020-02] Preserve measured carrier splay/area equations and exact one-artifact saved Material binding.
-    private val stoneMaterial = materialInput("stone_material",
-        source = ComponentOutputRef("tenali-court-floor-stone-material", "1.0.0", "stone_material"),
-        cardinality = Cardinality.exactly(1L))
-    private val materialNames = materialRecordMatch(MetadataKey.text("aurora_parameters_json"), LargeSequence.of(
-        materialFieldMatch("edge_region_attribute", from(schema.edgeRegionAttribute)),
-        materialFieldMatch("bedding_region_attribute", from(schema.beddingRegionAttribute)),
-    ))
-    private val floorOutput = output("floor_body", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.floor.model.floor_body")), cardinality = Cardinality.exactly(1L))
+    val stoneMaterial = materialInput("stone_material")
+    private val floor = role(floorEntity, "floor_body")
+    val floorOutput = collectionOutput("floor_body", floor)
+    val collectionOutputs = mapOf("floor_body" to floorOutput)
+    private val slab = member("slab")
+    private val bedding = member("inlay_bedding")
+    private val parameters = snapshot("aurora_parameters_json", "/values")
+    private val contacts = snapshot("contact_frames_json", "/values/contact_frames")
 
+    /**
+     * Resolve the exact material and read the two named attributes from its retained parameter
+     * document. Emit each owned floor mesh and assign the masks from its actual native normals.
+     */
     override fun buildChoice() = artistBuild {
-        // [TEN020-03] [TEN020-04] [TEN020-05] The owning recipe preserves these source construction steps and their exact declared controls.
-        assets.requireMaterialRecord(input(stoneMaterial), materialNames)
-        val floor = create(forms.floorField(measurements.settings(schema.floor)), root)
-        // [TEN020-06] Preserve face-domain edge/bedding regions and prove positive closed meshes at identity transforms.
-        appearance.assign(floor, input(stoneMaterial).single(), MaterialAssignmentSpec.AllChildrenOneSlot)
-        output(floorOutput, floor)
+        files.backupVersions(0L)
+        val store = requireNotNull(DescriptorRowAccess.context(measurements).storage)
+        val source = measurements[schema.binding].value
+        val keys = schema.materialFields
+        require(source.get(keys.input) == "stone_material" && source.get(keys.component) == stoneComponent &&
+            source.get(keys.version) == floorBodyVersion && source.get(keys.output) == "stone_material" &&
+            source.get(keys.entity) == stoneEntity)
+        val propertyKey = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val accepted = assets.materialByEntity(EntityMaterialLoadSpec(
+            ArtistValues.literal(source.get(keys.input)), ArtistValues.literal(stoneComponent),
+            ArtistValues.literal(1L), ArtistValues.literal(stoneEntity), propertyKey,
+        ))
+        require(accepted.sources.single().output?.portId == "stone_material")
+        val stone = accepted.single()
+        val snapshot = stone.descriptor.properties.properties.single { it.name == "aurora_parameters_json" }
+        val text = (snapshot.value as NativeMetadataValue.Text).value
+        val edgeMask = measurements[schema.edgeAttribute].value
+        val beddingMask = measurements[schema.bedAttribute].value
+        StructuredDataDocument.read(ConfigurationFormat.JSON, text.byteInputStream(), "saved floor stone parameters",
+            store).use { saved ->
+            val edge = saved.root.member("edge_region_attribute") as? Presence.Present
+            val bed = saved.root.member("bedding_region_attribute") as? Presence.Present
+            require(edge?.value?.string() == edgeMask && bed?.value?.string() == beddingMask) {
+                "The saved floor material must read the same edge and bedding face attributes."
+            }
+        }
+
+        val geometry = floorBodyGeometry(measurements, schema, store)
+        val root = assemblies.collection(floor)
+        assemblies.applyProperties(root, roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, constant(floorEntity)),
+            property("aurora_component_id", NativeMetadataType.Text, constant(floorBodyComponent)),
+            property("aurora_component_version", NativeMetadataType.Text, constant(floorBodyVersion)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("bedding_union_area_m2", NativeMetadataType.Scalar, constant(FiniteScalar(geometry.area))),
+            property("bedding_union_partition_cells", NativeMetadataType.Integer, constant(geometry.cells)),
+            parameters, contacts,
+        ))
+
+        val slabObject = createMesh(geometry.slab, floorSpace, slab.at(measurements, 0), root, stone)
+        val beddingObject = createMesh(geometry.bedding, floorSpace, bedding.at(measurements, 0), root, stone)
+        topology.finishClosed(slabObject, ClosedMeshFinish(null, null, 0.0,
+            edgeChamfer = measurements[schema.slabChamfer].value))
+        topology.finishClosed(beddingObject, ClosedMeshFinish(null, null, 0.0, orientExterior = false))
+
+        val polished = MeshChannelEdit.NormalSelection(NativeName(edgeMask), Vec3(0.0, 0.0, 1.0),
+            measurements[schema.polishedNormal].value.value, matched = 0f, unmatched = 1f)
+        fun masks(bed: Float) = MeshChannelEdit.DerivedAttributes(polished, listOf(
+            MeshChannelEdit.ConstantAttribute.Scalar(NativeName(beddingMask), AttributeDomain.FACE, bed),
+        ))
+        details.writeAttributes(slabObject, masks(0f))
+        details.writeAttributes(beddingObject, masks(1f))
+
+        output(floorOutput, assemblies.finishCollection(root))
     }
 
-    // This is explicitly native metadata capture, never a geometry inverse.
-    // [TEN020-99] Observe the original owner-tagged stored parameter snapshot, with framework schema validation.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            parameterSnapshot, OwnedEntitySelection.FirstInNativeOrder)
-    }
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    private fun member(name: String) = declareRoleFamily(roleFamily("floor-$name", constant(1L), indexBindings {
+        val entity = constant("$floorEntity.$name")
+        roleRow(entity, constant(name), properties = roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, entity),
+            property("aurora_component_id", NativeMetadataType.Text, constant(floorBodyComponent)),
+            property("aurora_component_version", NativeMetadataType.Text, constant(floorBodyVersion)),
+        ), dataName = constant("$name.mesh"))
+    }), floorOutput.key, NativeKind.OBJECT)
+
+    private fun snapshot(name: String, path: String) = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text(name), FieldPath.parse(path), ConfigurationFormat.JSONSortedKeys,
+    ))
 }
