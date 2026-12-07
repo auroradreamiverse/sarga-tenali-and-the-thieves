@@ -1,0 +1,255 @@
+package artwork.thenali.textures.carpet_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelColourTransfer
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelDecodeSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ImageInputSource
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RasterTextureProjection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderImageSampleSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.*
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.contracts.blender.LinearRgba
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.FieldDomain
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseDimensions
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseFieldSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseScaleInput
+import kotlin.math.PI
+
+private val carpetCoordinates = TextureInputSpec(
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
+    domain = CoordinateSpaceId("carpet-developed"),
+)
+
+internal val carpetPileChannels = listOf("reference_colour", "damask_mask", "weave_height", "pile_height", "colour_variation")
+internal val carpetBackingChannels = listOf("reference_colour", "weave_height", "colour_variation")
+internal val carpetGoldChannels = listOf(
+    "gold_mask", "motif_mask", "border_mask", "relief_height", "thread_height",
+    "reference_motif_colour", "reference_border_colour", "gold_tone",
+)
+
+private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
+
+/**
+ * Declares the same named shader sockets as the source group. Height sockets remain
+ * Blender float sockets whose values are in metres, as in the original group.
+ */
+internal fun carpetGroupInterface(channels: List<String>) = TextureGroupInterface(
+    listOf(TextureInputSlot(
+        carpetCoordinates.id, carpetCoordinates.name, carpetCoordinates.type, null, carpetCoordinates.domain,
+    )),
+    channels.map { name ->
+        if ("colour" in name) TextureOutputSlot(SocketId(name), SocketName(name), ShaderFieldOutput.Colour)
+        else TextureOutputSlot(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar)
+    },
+)
+
+/**
+ * Authors the source builder's native shader graphs. Each operation stays a separate Blender
+ * node where its intermediate value is shared by downstream sockets.
+ */
+internal class CarpetTextureGroups(private val fields: PreparedBlenderFields) {
+    private val point = ShaderFieldSpec.Input(carpetCoordinates)
+    private val x = fields.component(point, Axis.X)
+    private val y = fields.component(point, Axis.Y)
+
+    /**
+     * Builds pile or backing from the same woven relief, with damask and grain height
+     * appearing only on the pile. The reference colour samples the original photograph's ROI.
+     */
+    fun weave(
+        values: ConfigurationRecord,
+        schema: CarpetWeave,
+        photograph: ImageInputSource,
+        periodic: ImageInputSource,
+        imageWidth: Long,
+        imageHeight: Long,
+    ): TextureGroupSpec {
+        val name = values.get(schema.name)
+        val pile = name == "pile_weave"
+        require(pile || name == "backing_weave")
+
+        // The extracted periodic field wraps at the measured lattice width and length.
+        val physicalSize = values.get(schema.physicalSize)
+        val u = math(DIVIDE, x.link(), number(physicalSize[0L].inMeters()))
+        val v = math(DIVIDE, y.link(), number(physicalSize[1L].inMeters()))
+        val channels = fields.separateRgb(fields.sampleImage(sample(periodic, u, v, ImageExtend.REPEAT)))
+        val variation = math(ADD, math(
+            MULTIPLY, math(SUBTRACT, channels.green.link(), number(.5)).link(),
+            number(values.get(schema.colourModulation).value),
+        ).link(), number(1.0))
+        val wovenHeight = thread(
+            values.get(schema.weavePitch).inMeters(), values.get(schema.weaveHeight).inMeters(),
+        )
+
+        // Recreate the exact source crop transform. Blender's image V axis runs up from the bottom.
+        val roi = values.get(schema.sourceRoiPx)
+        fun crop(axis: ScalarField, length: Double, offset: Double) = math(
+            ADD, math(MULTIPLY, math(FRACT, axis.link()).link(), number(length)).link(), number(offset),
+        )
+        val reference = fields.sampleImage(sample(
+            photograph,
+            crop(u, (roi[2L] - roi[0L]).toDouble() / imageWidth, roi[0L].toDouble() / imageWidth),
+            crop(v, (roi[3L] - roi[1L]).toDouble() / imageHeight, (imageHeight - roi[3L]).toDouble() / imageHeight),
+            ImageExtend.CLAMP,
+        ))
+
+        val outputs = mutableListOf<TextureOutputSpec<*>>(out("reference_colour", reference))
+        if (pile) outputs += out("damask_mask", channels.red)
+        outputs += out("weave_height", wovenHeight)
+        if (pile) {
+            // Noise is evaluated at the full, unprojected group coordinates.
+            val grain = fields.noiseNode(NoiseFieldSpec(
+                ArtistValues.literal(NoiseMethod.NativeFbmV2),
+                NoiseScaleInput.Isotropic(ArtistValues.scalar(1.0 / values.get(schema.pileGrain).inMeters())),
+                ArtistValues.scalar(2.0), ArtistValues.scalar(.5), domain = FieldDomain.Generated,
+                coordinates = CoordinateSpec.ScalarVectorInput(point), dimensions = ArtistValues.literal(NoiseDimensions.D3),
+            )).factor
+            outputs += out("pile_height", math(
+                MULTIPLY, math(SUBTRACT, grain.link(), number(.5)).link(),
+                number(values.get(schema.pileHeight).inMeters()),
+            ))
+        }
+        // The source connects a float directly to this Blender colour socket.
+        outputs += out("colour_variation", fields.scalarToColour(variation))
+        return group(name, values.get(schema.channels), outputs)
+    }
+
+    /**
+     * Builds the embroidery group from the packed physical atlas. The two diagnostic
+     * colour outputs sample the original print through their separate measured homographies.
+     */
+    fun embroidery(
+        values: ConfigurationRecord,
+        schema: CarpetGold,
+        photograph: ImageInputSource,
+        atlas: ImageInputSource.GroupMember,
+        calibration: CarpetEmbroidery,
+        imageWidth: Long,
+        imageHeight: Long,
+    ): TextureGroupSpec {
+        val layout = values.get(schema.layout)
+        val bounds = layout.get(schema.layoutFields.physicalBounds).map { it.inMeters() }
+
+        // All three masks and tone use the same CLIP sampler and the same projected coordinates.
+        val u = math(DIVIDE, math(SUBTRACT, x.link(), number(bounds[0])).link(), number(bounds[1] - bounds[0]))
+        val v = math(DIVIDE, math(SUBTRACT, y.link(), number(bounds[2])).link(), number(bounds[3] - bounds[2]))
+        val gold = fields.sampleImageChannels(sample(atlas, u, v, ImageExtend.TRANSPARENT),
+            ArtistValues.literal("Exact physical embroidery layout"))
+        val masks = fields.separateRgb(gold.colour)
+        val relief = math(MULTIPLY, masks.red.link(), number(values.get(schema.relief).inMeters()))
+        val inside = math(
+            MULTIPLY, math(GREATER_THAN, v.link(), number(-.000001)).link(),
+            math(LESS_THAN, v.link(), number(1.000001)).link(),
+        )
+        val tone = math(
+            ADD, math(MULTIPLY, gold.alpha.link(), number(layout.get(schema.layoutFields.toneScale).value)).link(),
+            math(SUBTRACT, number(1.0), inside.link()).link(),
+        )
+
+        // Diagnostic colour lookup is independent of the atlas's physical motif placement.
+        val diagnosticU = math(
+            ADD, math(DIVIDE, x.link(), number(values.get(schema.motifCellWidth).inMeters())).link(),
+            number(calibration.centreU),
+        )
+        val diagnosticV = math(
+            FRACT, math(DIVIDE, y.link(), number(values.get(schema.motifCellLength).inMeters())).link(),
+        )
+        fun reference(matrix: List<List<Double>>): ShaderFieldSpec<LinearRgba> {
+            fun row(index: Int) = math(
+                ADD, math(
+                    ADD, math(MULTIPLY, diagnosticU.link(), number(matrix[index][0])).link(),
+                    math(MULTIPLY, diagnosticV.link(), number(matrix[index][1])).link(),
+                ).link(), number(matrix[index][2]),
+            )
+            val denominator = row(2)
+            fun pixel(index: Int, size: Long) = math(
+                DIVIDE, math(ADD, math(DIVIDE, row(index).link(), denominator.link()).link(), number(.5)).link(),
+                number(size.toDouble()),
+            )
+            return fields.sampleImage(sample(
+                photograph, pixel(0, imageWidth), math(SUBTRACT, number(1.0), pixel(1, imageHeight).link()),
+                ImageExtend.CLAMP,
+            ))
+        }
+
+        return group(values.get(schema.name), values.get(schema.channels), listOf(
+            out("gold_mask", masks.red),
+            out("motif_mask", masks.green),
+            out("border_mask", masks.blue),
+            out("relief_height", relief),
+            out("thread_height", thread(values.get(schema.threadPitch).inMeters(), values.get(schema.threadHeight).inMeters())),
+            out("reference_motif_colour", reference(calibration.motifTransform)),
+            out("reference_border_colour", reference(calibration.borderTransform)),
+            out("gold_tone", tone),
+        ))
+    }
+
+    /**
+     * Models the crossing threads as two sine waves at the native pitch and half the
+     * measured peak-to-peak height, retaining the original order of multiplications.
+     */
+    private fun thread(pitch: Double, height: Double): ScalarField {
+        val frequency = number(2.0 * PI / pitch)
+        fun wave(axis: ScalarField) = math(SINE, math(MULTIPLY, axis.link(), frequency).link())
+        return math(MULTIPLY, math(MULTIPLY, wave(x).link(), wave(y).link()).link(), number(height / 2.0))
+    }
+
+    /**
+     * Connects the native image sampler without substituting a computed luminance,
+     * altering Blender's colour interpretation, or changing the authored edge mode.
+     */
+    private fun sample(image: ImageInputSource, u: ScalarField, v: ScalarField, edge: ImageExtend) =
+        ShaderImageSampleSpec(
+            image, CoordinateSpec.ScalarVectorInput(fields.combineXYZ(u.link(), v.link())),
+            RasterTextureProjection.Flat, ImageFilter.LINEAR, edge,
+            TypedImageChannel.Colour, ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer),
+        )
+
+    private fun math(operation: ScalarMathOperation, vararg operands: ShaderValue<FiniteScalar>) =
+        fields.arithmetic(ArithmeticFieldSpec.Scalar(operation, operands.map { ArithmeticOperand.Exact(it) }))
+
+    private fun ScalarField.link() = ShaderValue.Link(this)
+
+    private fun number(value: Double) = ShaderValue.Literal(ArtistValues.scalar(value))
+
+    private fun <T : Any> out(name: String, field: ShaderFieldSpec<T>) =
+        TextureOutputSpec(SocketId(name), SocketName(name), field.output, field)
+
+    /**
+     * Connects outputs in the measurement order recorded by the original component.
+     * Blender keeps the group when it has no object or material users.
+     */
+    private fun group(name: String, channels: Iterable<String>, outputs: List<TextureOutputSpec<*>>): TextureGroupSpec {
+        require(channels.toList() == outputs.map { it.name.value }) { "Carpet source socket order changed for '$name'." }
+        return TextureGroupSpec(
+            ArtistValues.literal(name), LargeSequence.of(carpetCoordinates), LargeSequence.of(*outputs.toTypedArray()),
+            TextureGroupMethod.OrderedNativeFieldsV1, fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        )
+    }
+}
