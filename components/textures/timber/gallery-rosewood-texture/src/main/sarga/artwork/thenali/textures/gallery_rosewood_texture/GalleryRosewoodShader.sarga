@@ -21,15 +21,18 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Text
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ADD
-import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.DIVIDE
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.FRACT
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
@@ -41,14 +44,14 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFla
 private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
 
 private val coordinates = TextureInputSpec(
-    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
-    domain = CoordinateSpaceId("gallery-rosewood"),
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.MetricVector,
+    domain = CoordinateSpaceId("object-local"),
 )
 
 internal val rosewoodChannels = listOf("grain_mask", "height_m", "roughness_modulation", "reference_colour")
 
 /** Declares the rosewood group's exact Blender interface and channel order. */
-internal fun rosewoodInterface() = TextureGroupInterface(
+fun rosewoodInterface() = TextureGroupInterface(
     listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
     rosewoodChannels.map { name ->
         val type = if (name == "reference_colour") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
@@ -74,18 +77,22 @@ internal class GalleryRosewoodShader(private val fields: PreparedBlenderFields) 
         val x = fields.component(point, Axis.X)
         val z = fields.component(point, Axis.Z)
 
+        val context = DescriptorRowAccess.context(values)
+        val registry = requireNotNull(context.registry)
+        fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+
         // Figure U follows the member's length, and figure V crosses the member.
         val figureRepeat = values[schema.figureDomain].value
-        val u = math(DIVIDE, z.link(), number(figureRepeat[0L].inMeters()))
-        val v = math(DIVIDE, x.link(), number(figureRepeat[1L].inMeters()))
+        val u = fields.divide(z, length(figureRepeat[0L]))
+        val v = fields.divide(x, length(figureRepeat[1L]))
         val grain = fields.colourToScalar(sample(figure, u, v))
         val roughness = math(SUBTRACT, math(MULTIPLY, grain.link(), number(2.0)).link(), number(1.0))
 
         // Keep the separately measured fibre field centred at zero before applying the bump amplitude.
         val fibreRepeat = values[schema.microDomain].value
         val micro = fields.colourToScalar(sample(fibres,
-            math(DIVIDE, x.link(), number(fibreRepeat[0L].inMeters())),
-            math(DIVIDE, z.link(), number(fibreRepeat[1L].inMeters())),
+            fields.divide(x, length(fibreRepeat[0L])),
+            fields.divide(z, length(fibreRepeat[1L])),
         ))
         val offset = math(SUBTRACT, micro.link(), number(0.5))
         val relief = math(MULTIPLY, offset.link(), number(values[schema.amplitude].value.inMeters()))
