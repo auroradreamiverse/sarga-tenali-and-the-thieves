@@ -1,68 +1,144 @@
 package artwork.thenali.materials.stone_material
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.CoatSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ShaderGraphPolicy
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
 
-/** Measured schema, exact material role and original snapshot.
- * Declared saved fields retain source identity and shared occurrence.
- * Typed colour decoding and Principled socket lowering are SDK work.
- * The source field composition remains explicit below.
+internal const val stoneMaterialId = "tenali-stone-material"
+private const val grainPort = "stone_grain"
+private const val veinPort = "stone_veins"
+
+/** Exact native socket layout shared by the two saved pillar texture groups. */
+private fun stoneTextureInterface(mask: String) = TextureGroupInterface(
+    listOf(TextureInputSlot(SocketId("coordinates"), SocketName("Coordinates (metres)"),
+        ShaderFieldOutput.MetricVector, null, CoordinateSpaceId("object-local"))),
+    listOf(mask, "height_m").map { TextureOutputSlot(SocketId(it), SocketName(it), ShaderFieldOutput.Scalar) },
+)
+
+/**
+ * Builds the original ivory stone from the exact saved grain and vein groups. The vein mask
+ * blends the two measured colours, while the two independently calibrated heights share a
+ * single native Bump.
  */
-// [TEN101-01] Bind the complete separate schema and delegate file parsing to Sarga.
 class StoneMaterial : ArtistBlenderComponent<StoneMaterialSchema>(StoneMaterialSchema::class) {
-    override val identity = ComponentIdentity("tenali-stone-material", "1.0.0")
-    private val grainInput = inputPort("stone_grain", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-stone-grain-texture", "1.0.0", "texture"), cardinality = Cardinality.exactly(1L))
-    private val veinsInput = inputPort("stone_veins", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-stone-vein-texture", "1.0.0", "texture"), cardinality = Cardinality.exactly(1L))
-    val source_0 = input(
-        "source-image-0",
-        BlenderImageFile.contract,
-        cardinality = Cardinality.exactly(1L),
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/tenali-stone-material/board-8-F031C.png")),
-        expectedContent = ContentPin("220e2ea87df3757321c6b4852dcdee3a7c6c91b3d2b93f807a377c4f2e584db8")
-    )
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
-    // [TEN101-02] Create one local material and preserve every ownership property and sorted parameter snapshot.
-    private val surfaceRole = role("material", nativeName = from(schema.name), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entity_id)), snapshot))
-    private val surfaceOutput = output("material", ArtworkMaterial.contract,
-        entities = listOf(NativeEntityId("tenali.pillar.material.stone")), cardinality = Cardinality.exactly(1L))
-    private val heightSocket = TypedSocketKey(SocketName("height_m"), LengthType(LengthUnit.METRE), Output)
-    private val maskSocket = TypedSocketKey(SocketName("vein_mask"), ScalarType.binary64(), Output)
+    private val grain = textureInput(grainPort, stoneTextureInterface("grain_mask"))
+    private val veins = textureInput(veinPort, stoneTextureInterface("vein_mask"))
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val finish = role("material", roleRow(from(schema.entity), from(schema.name), roleProperties(
+        property("aurora_component_id", NativeMetadataType.Text, constant(stoneMaterialId)),
+        property("aurora_component_type", NativeMetadataType.Text, constant("material")),
+        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entity)),
+        parameters,
+    )))
+    val out_material = materialOutput("material", finish)
+
+    /**
+     * Admits both original producers and builds the single native stone shader. The diffuse display
+     * retains the base ivory tint, while the Principled colour is linked to the saved vein mask.
+     */
     override fun buildChoice() = artistBuild {
-        // [TEN101-03] Require one exact versioned artifact, append all source groups, select one stable entity,
-        requireSources(measurements.settings(schema.sourceRequirements))
-        val grain = fields.saved(measurements.settings(schema.grainField(grainInput, heightSocket,
-            BindingOccurrence.NewOccurrence("stone_grain"))))
-        val veinsCallFields = fields.savedGroup(measurements.settings(schema.veinsCall(veinsInput, SpecList.of(maskSocket, heightSocket), OccurrenceId("stone_veins"))))
-        val mask = veinsCallFields.output(maskSocket)
-        val veinHeight = veinsCallFields.output(heightSocket)
-        // [TEN101-04] [TEN101-06] The owning recipe preserves these source construction steps and their exact declared controls.
-        val colour = fields.mixColour(mask, measurements.value(schema.base_color_srgb), measurements.value(schema.vein_color_srgb))
-        // [TEN101-05] Preserve the initial base colour and all independent Principled material settings.
-        val base = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured surface"),
-            baseColour = fields.input(colour, measurements.value(schema.base_color_srgb)), metallic = measurements.value(schema.metallic),
-            roughness = measurements.value(schema.roughness), ior = measurements.value(schema.ior),
-            coat = measurements.settings(schema.coat)), SurfaceDefaultsRef.NativeFresh)
-        // [TEN101-07] The physical height scalar is already metres; Bump distance/strength stay one.
-        val stone = materialize(appearance.finish(base, SurfaceFinishSpec(
-            bump = BumpSpec(fields.add(grain, veinHeight), scalar(1.0), literal(Length.metres(1.0)),
-                name = text("Metric height response")))), surfaceRole,
-            MaterialDisplaySpec(diffuseColour = measurements.value(schema.base_color_srgb)))
-        output(surfaceOutput, stone)
+        val values = measurements
+        val declarations = values[schema.textures].value
+        val grainGroup = input(grain).single()
+        val veinGroup = input(veins).single()
+        requireTexture(declarations[0L], grainGroup, grainPort, "tenali-stone-grain-texture")
+        requireTexture(declarations[1L], veinGroup, veinPort, "tenali-stone-vein-texture")
+
+        val fields = this.fields
+        val context = DescriptorRowAccess.context(values)
+        val registry = requireNotNull(context.registry)
+        val colour = values[schema.colour]
+        val scalar = ArtistValues::scalar
+        fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
+        fun socket(name: String) = TypedSocketKey(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+
+        val recipe = appearance.graph(finish, ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
+            // Share the native Object coordinate source between the two independent saved texture calls.
+            val coordinates = CoordinateSpec.Input(fields.coordinates(CoordinateSpec.ObjectShadedCurrent))
+            val height = socket("height_m")
+            val mask = socket("vein_mask")
+            val grainFields = fields.savedGroup(TextureGroupCallSpec(grain, SourceGroupSelection(grainGroup.address),
+                coordinates, outputs = LargeSequence.of(height), name = ArtistValues.literal(grainPort)))
+            val veinFields = fields.savedGroup(TextureGroupCallSpec(veins, SourceGroupSelection(veinGroup.address),
+                coordinates, outputs = LargeSequence.of(mask, height), name = ArtistValues.literal(veinPort)))
+
+            // Keep the original measured colour mix and metre-height sum in the same source order.
+            val albedo = fields.mixColour(veinFields.output(mask), colour, values[schema.veinColour])
+            val depth = fields.add(grainFields.output(height), veinFields.output(height))
+            val bump = appearance.bumpNormal(BumpSpec(depth, scalar(1.0), length(1.0),
+                name = ArtistValues.literal("Metric height response")))
+            appearance.principled(PrincipledSpec(values[schema.name], fields.input(albedo, colour), values[schema.metallic],
+                values[schema.roughness], values[schema.ior], scalar(0.0),
+                coat = CoatSpec(values[schema.coat], values[schema.coatRoughness]),
+                shaderName = ArtistValues.literal("Measured surface"), subsurface = SubsurfaceSpec(scale = length(0.05)),
+            ), bump)
+        }
+        output(out_material, materialize(recipe, finish, MaterialDisplaySpec(colour)))
     }
-    // Stored parameters remain an explicit provenance capture.
-    // [TEN101-08] The Python capture scans owned metadata and fails when absent.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    /** Reads the authored source parameter record retained on the owned material. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    /** Requires both the asserted original mapping and the actual native source entity. */
+    private fun requireTexture(binding: ConfigurationRecord, texture: ArtworkTextureGroup, port: String, producer: String) {
+        val keys = schema.bindingFields
+        val entity = "tenali.pillar.texture.$port"
+        require(binding.get(keys.input) == port && binding.get(keys.source) == producer &&
+            binding.get(keys.version) == "1.0.0" && binding.get(keys.entity) == entity)
+
+        fun text(key: String) =
+            (texture.descriptor.properties.properties.single { it.name == key }.value as NativeMetadataValue.Text).value
+
+        require(texture.address.outputPortId.value == "texture" && text("aurora_component_id") == producer &&
+            text("aurora_entity_id") == entity)
     }
 }
