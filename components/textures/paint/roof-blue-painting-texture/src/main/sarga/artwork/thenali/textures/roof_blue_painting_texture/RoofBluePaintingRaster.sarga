@@ -1,0 +1,236 @@
+package artwork.thenali.textures.roof_blue_painting_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.PixelCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.PixelPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.BoundaryRule
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HomographyMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HomographySpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSampleCentres
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSampleMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSamplingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PackedFileImageSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PackedPngPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngRasterChannels
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngRasterFilter
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngRasterPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RegisteredPixelMapping
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.homography
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.packedFile
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.png
+
+/**
+ * Holds one invocation's original RGB8 pixel snapshot. Each projected panel retains its
+ * own metrical authoring, while the independent four-side atlas shares the source snapshot.
+ */
+internal class RoofBlueProjection(
+    private val images: PreparedImages, source: RasterField<EncodedColour>, private val storage: OwnedBufferStore,
+    private val values: Measurements, private val schema: RoofBluePaintingTextureSchema,
+) {
+    private val sourceWidth = Math.toIntExact(source.grid.shape.width)
+    private val sourceHeight = Math.toIntExact(source.grid.shape.height)
+    private val pixels = FloatArray(Math.multiplyExact(3, Math.multiplyExact(sourceWidth, sourceHeight)))
+
+    init {
+        // Copy the admitted source as Float32 words in the same top-first order as the Python crop.
+        for (row in 0 until sourceHeight) {
+            storage.checkActive()
+            for (column in 0 until sourceWidth) {
+                val rgb = source[row.toLong(), column.toLong()]
+                val index = (row * sourceWidth + column) * 3
+                pixels[index] = rgb.red.value.toFloat()
+                pixels[index + 1] = rgb.green.value.toFloat()
+                pixels[index + 2] = rgb.blue.value.toFloat()
+            }
+        }
+        source.checkActive()
+    }
+
+    /**
+     * Bakes the source rail quads into four equal strips, with the original Float32 store
+     * boundary for the assembled atlas. The following masks retain Float32 arithmetic.
+     */
+    fun rail(rail: ConfigurationRecord): Map<String, ImageRecipe> {
+        val fields = schema.railFields
+        val resolution = rail.get(fields.resolution)
+        val width = Math.toIntExact(resolution[0L])
+        val height = Math.toIntExact(resolution[1L])
+        require(width > 1 && height >= 8 && height % 4 == 0)
+        val grid = grid(width, height)
+        val quads = rail.get(fields.quads).toList().map { corners -> matrix(grid, corners.toList().map { it[0L].value to it[1L].value }) }
+
+        val roughness = values[schema.roughness].value.value.toFloat()
+        val variation = values[schema.variation].value.value.toFloat()
+        val raster = RasterSession(width, height, quads, float32 = true)
+        return pack("approved_blue_panel_rail", grid,
+            scalarField(grid) { index ->
+                val green = raster.component(index, 1).toFloat()
+                val blue = raster.component(index, 2).toFloat()
+                (((green - blue) - 0.035f) / 0.25f).coerceIn(0.0f, 1.0f).toDouble()
+            },
+            { mask -> ((roughness + (mask.toFloat() - 0.5f) * variation).coerceIn(0.0f, 1.0f)).toDouble() },
+            raster,
+        )
+    }
+
+    /**
+     * Bakes the entire original painting at the authored pixel resolution for the selected
+     * physical panel. The projection preserves Binary64 bilinear output and original crop rules.
+     */
+    fun panel(name: String): Map<String, ImageRecipe> {
+        val resolution = values[schema.resolution].value
+        val width = Math.toIntExact(resolution[0L])
+        val height = Math.toIntExact(resolution[1L])
+        require(width > 1 && height > 1)
+        val grid = grid(width, height)
+        val quad = values[schema.corners].value.toList().map { it[0L].value to it[1L].value }
+        val raster = RasterSession(width, height, listOf(matrix(grid, quad)), float32 = false)
+        val low = values[schema.paintLow].value.value
+        val span = values[schema.paintHigh].value.value - low
+        val roughness = values[schema.roughness].value.value
+        val variation = values[schema.variation].value.value
+        require(span > 0.0)
+
+        return pack(name, grid,
+            scalarField(grid) { index ->
+                ((raster.component(index, 0) - raster.component(index, 2) - low) / span).coerceIn(0.0, 1.0)
+            },
+            { mask -> (roughness + (mask - 0.5) * variation).coerceIn(0.0, 1.0) },
+            raster,
+        )
+    }
+
+    /** Uses the same eight source equations to solve each measured quadrilateral. */
+    private fun matrix(grid: ImageGridSpec, points: List<Pair<Double, Double>>): List<Double> {
+        val context = DescriptorRowAccess.context(values)
+        val registry = requireNotNull(context.registry)
+        fun pixel(x: Double, y: Double) = ArtistValues.literal(
+            PixelPoint2(PixelCoordinate(OriginalNumericValue.Floating(x)), PixelCoordinate(OriginalNumericValue.Floating(y))),
+            Types.pixelPoint2, registry, context,
+        )
+        fun uv(u: Double, v: Double) = ArtistValues.literal(
+            UVPoint2(UVCoordinate(OriginalNumericValue.Floating(u)), UVCoordinate(OriginalNumericValue.Floating(v))),
+            Types.uvPoint2, registry, context,
+        )
+        val mapping = images.homography(HomographySpec(
+            LargeSequence.inline(points.map { pixel(it.first, it.second) }),
+            LargeSequence.of(uv(0.0, 0.0), uv(1.0, 0.0), uv(1.0, 1.0), uv(0.0, 1.0)),
+            HomographyMethod.EightEquationDGESVV1, ImageSamplingSpec(
+                grid, ArtistValues.literal(ImageSampleMethod.Linear), ArtistValues.literal(BoundaryRule.Clamp),
+                ArtistValues.literal(ImageSampleCentres.Integer), RegisteredPixelMapping.InclusiveUVSourceArrayProjectiveV1,
+            ),
+        ))
+        return requireNotNull(mapping.report).inverseMap.value.toList().flatMap { row -> row.toList().map { it.value } }
+    }
+
+    /** Keeps one projected row for all channels, bounding work for the full-size panel atlas. */
+    private inner class RasterSession(
+        val width: Int, val height: Int, val quads: List<List<Double>>, val float32: Boolean,
+    ) {
+        private val row = DoubleArray(Math.multiplyExact(width, 3))
+        private val widths = DoubleArray(width) { (it * (1.0 / (width - 1))).toFloat().toDouble() }
+        private val stripHeight = height / quads.size
+        private val verticalStep = 1.0 / (stripHeight - 1)
+        private var loadedRow = -1
+
+        fun component(index: Long, channel: Int): Double {
+            val current = (index / width).toInt()
+            if (current != loadedRow) {
+                storage.checkActive()
+                projectRow(current)
+                loadedRow = current
+            }
+            return row[(index % width).toInt() * 3 + channel]
+        }
+
+        /** Keeps the original Float32 inclusive lattice and the Double association of neighbour weights. */
+        private fun projectRow(current: Int) {
+            val matrix = quads[current / stripHeight]
+            val v = ((current % stripHeight) * verticalStep).toFloat().toDouble()
+            val right = sourceWidth - 1
+            val bottom = sourceHeight - 1
+            for (column in 0 until width) {
+                val u = widths[column]
+                val den = matrix[6] * u + matrix[7] * v + 1.0
+                val x = ((matrix[0] * u + matrix[1] * v + matrix[2]) / den).coerceIn(0.0, right.toDouble())
+                val y = ((matrix[3] * u + matrix[4] * v + matrix[5]) / den).coerceIn(0.0, bottom.toDouble())
+                val x0 = x.toInt()
+                val y0 = y.toInt()
+                val x1 = minOf(x0 + 1, right)
+                val y1 = minOf(y0 + 1, bottom)
+                val wx = x - x0
+                val wy = y - y0
+                for (channel in 0..2) {
+                    fun word(px: Int, py: Int) = pixels[(py * sourceWidth + px) * 3 + channel].toDouble()
+                    val top = word(x0, y0) * (1.0 - wx) + word(x1, y0) * wx
+                    val bottomValue = word(x0, y1) * (1.0 - wx) + word(x1, y1) * wx
+                    val value = top * (1.0 - wy) + bottomValue * wy
+                    row[column * 3 + channel] = if (float32) value.toFloat().toDouble() else value
+                }
+            }
+        }
+    }
+
+    /**
+     * Encodes the four source channels with an opaque alpha channel and the original
+     * unfiltered scanlines. The rail quantizer receives Float32, and the panel receives Float64.
+     */
+    private fun pack(
+        prefix: String, grid: ImageGridSpec, mask: RasterField<FiniteScalar>, roughness: (Double) -> Double,
+        raster: RasterSession,
+    ): Map<String, ImageRecipe> {
+        val outputGrid = grid(raster.width, raster.height, raster.float32)
+        fun component(channel: Int) = scalarField(outputGrid) { raster.component(it, channel) }
+        val finalMask = if (raster.float32) images.cast(mask, NumericPrecision.Binary32) else mask
+        fun packChannel(channel: String, field: RasterField<*>, rgb: Boolean): ImageRecipe {
+            val encoded = images.png(field, PngRasterPackingSpec(
+                if (rgb) PngRasterChannels.RGB else PngRasterChannels.ScalarRepeatRGB, PngRasterFilter.NoneEveryRow,
+            ))
+            return images.packedFile(PackedFileImageSpec(
+                encoded, grid.extent, PackedPngPath("packed/${prefix}_$channel.png"),
+                if (rgb) ImageColourSpace.DisplaySrgb else ImageColourSpace.NonColor,
+                fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+            ))
+        }
+
+        return linkedMapOf(
+            "base_color" to packChannel("base_color", images.encodedColour(component(0), component(1), component(2)), true),
+            "paint_mask" to packChannel("paint_mask", finalMask, false),
+            "roughness" to packChannel("roughness", scalarField(outputGrid) { index ->
+                val width = raster.width.toLong()
+                roughness(finalMask[index / width, index % width].value)
+            }, false),
+            "height" to packChannel("height", finalMask, false),
+        )
+    }
+
+    /** Samples an owned scalar field without an array allocation for the canvas. */
+    private fun scalarField(grid: ImageGridSpec, read: (Long) -> Double) = images.fromScalarRows(grid,
+        LargeSequence.borrowed(grid.shape.pixelCount, storage::checkActive) { FiniteScalar(read(it)) })
+
+    /** Declares the top-first source grid and the precision used by the PNG quantizer. */
+    private fun grid(width: Int, height: Int, float32: Boolean = false) = ImageGridSpec(
+        ArtistValues.pixelExtent(ArtistValues.literal(width.toLong()), ArtistValues.literal(height.toLong())),
+        ChannelLayout.Scalar, if (float32) NumericPrecision.Binary32 else NumericPrecision.Binary64, PixelOrigin.TopLeft,
+    )
+}
