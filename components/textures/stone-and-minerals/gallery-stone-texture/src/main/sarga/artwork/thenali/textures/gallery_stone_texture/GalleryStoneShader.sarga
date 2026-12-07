@@ -21,9 +21,9 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Text
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ADD
-import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.DIVIDE
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.FRACT
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.PINGPONG
@@ -31,6 +31,10 @@ import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.Scalar
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.InverseLength
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
@@ -47,8 +51,8 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseScal
 private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
 
 private val coordinates = TextureInputSpec(
-    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
-    domain = CoordinateSpaceId("gallery-stone"),
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.MetricVector,
+    domain = CoordinateSpaceId("object-local"),
 )
 
 internal val galleryStoneChannels = listOf(
@@ -56,7 +60,7 @@ internal val galleryStoneChannels = listOf(
 )
 
 /** Declares the native channel order shared by the mineral and literal-vein outputs. */
-internal fun galleryStoneInterface() = TextureGroupInterface(
+fun galleryStoneInterface() = TextureGroupInterface(
     listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
     galleryStoneChannels.map { name ->
         val type = if (name == "reference_colour") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
@@ -77,10 +81,14 @@ internal class GalleryStoneShader(private val fields: PreparedBlenderFields) {
         name: String, values: Measurements, schema: GalleryStoneTextureSchema,
         source: ImageInputSource.GroupMember, tile: ImageInputSource.GroupMember?, width: Long, height: Long,
     ): TextureGroupSpec {
+        val context = DescriptorRowAccess.context(values)
+        val registry = requireNotNull(context.registry)
+        fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+
         val point = ShaderFieldSpec.Input(coordinates)
         val region = values[schema.region].value
-        val u = math(DIVIDE, fields.component(point, Axis.X).link(), number(region[0L].inMeters()))
-        val v = math(DIVIDE, fields.component(point, Axis.Y).link(), number(region[1L].inMeters()))
+        val u = fields.divide(fields.component(point, Axis.X), length(region[0L]))
+        val v = fields.divide(fields.component(point, Axis.Y), length(region[1L]))
 
         // The reference sampler uses the fractional tile position to select the original PNG crop.
         val roi = values[schema.roi].value
@@ -88,10 +96,11 @@ internal class GalleryStoneShader(private val fields: PreparedBlenderFields) {
             cropCoordinate(v, height - roi[3L], roi[3L] - roi[1L], height))
 
         // Blender's normalized 4D noise uses the measured reciprocal metre period directly.
-        val domain = CoordinateSpec.ScalarVectorInput(point)
+        val domain = CoordinateSpec.Input(point)
+        val frequency = InverseLength.perMeter(1.0 / values[schema.grainPeriod].value.inMeters())
         val grain = fields.noiseNode(NoiseFieldSpec(
             ArtistValues.literal(NoiseMethod.NativeFbm4DV1),
-            NoiseScaleInput.Isotropic(ArtistValues.scalar(1.0 / values[schema.grainPeriod].value.inMeters())),
+            NoiseScaleInput.PhysicalFrequency(ArtistValues.literal(frequency, Types.inverseLength, registry, context)),
             values[schema.detail], values[schema.roughness], domain = FieldDomain.Explicit(domain),
             dimensions = ArtistValues.literal(NoiseDimensions.D4), w = values[schema.seed],
             normalize = ArtistValues.literal(true),
