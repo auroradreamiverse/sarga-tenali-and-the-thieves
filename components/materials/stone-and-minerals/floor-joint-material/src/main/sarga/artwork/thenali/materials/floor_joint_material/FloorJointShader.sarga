@@ -1,0 +1,146 @@
+package artwork.thenali.materials.floor_joint_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.CoatSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkInputKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.FieldSourceId
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NormalFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NormalSpace
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ProjectionOccurrenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ProjectionPlane
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarChannelSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarSourceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedChannelKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.WeightDenominator
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.maximum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.minimum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.power
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.scaleColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.blender.model.BlenderNodeGroupAsset
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeAddress
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.ColorInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CappedExponentialGain
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+
+internal val jointCoordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"),
+    ShaderFieldOutput.MetricVector, domain = NormalSpace.Object.coordinateSpace)
+internal val jointBsdf = SocketId("bsdf")
+private val colourSocket = SocketId("colour")
+private val roughnessSocket = SocketId("roughness")
+private val heightSocket = SocketId("height")
+
+// The original reusable group exposes its finish, colour, roughness and height in this exact order.
+internal val jointSurfaceInterface = SurfaceGroupInterface(
+    listOf(TextureInputSlot(jointCoordinates.id, jointCoordinates.name, jointCoordinates.type, null, jointCoordinates.domain)),
+    listOf(SurfaceGroupOutputSlot.Shader(jointBsdf, SocketName("BSDF")),
+        SurfaceGroupOutputSlot.Field(colourSocket, SocketName("Base color"), ShaderFieldOutput.Colour),
+        SurfaceGroupOutputSlot.Field(roughnessSocket, SocketName("Roughness"), ShaderFieldOutput.Scalar),
+        SurfaceGroupOutputSlot.Field(heightSocket, SocketName("Height (metres)"), ShaderFieldOutput.Scalar)),
+)
+
+/**
+ * Builds the original direct-sum triplanar fields and the measured charcoal BSDF.
+ * All three channels share the ordered YZ, XZ and XY group samples and projection weights.
+ * The grain gain uses the measured packed atlas reduction and the separate native shader exponent.
+ */
+internal fun jointSurface(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: FloorJointMaterialSchema,
+    port: ArtworkInputKey<BlenderNodeGroupAsset, ArtworkTextureGroup>,
+    source: NativeAddress,
+    sourceRoughness: Double,
+    normalization: CappedExponentialGain,
+    palette: ColorInput,
+) = appearance.surfaceGroup(run {
+    val scalar = ArtistValues::scalar
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val normal = appearance.normalField(NormalFieldSpec.Transform(NormalFieldSpec.Geometry(), NormalSpace.World, NormalSpace.Object))
+    val coordinates = TypedSocketKey(jointCoordinates.id, jointCoordinates.name, ShaderFieldOutput.MetricVector, SocketDirection.INPUT)
+    val fieldSource = FieldSourceId("stone-microfinish")
+    val planes = ProjectionPlane.entries
+    val occurrences = planes.map { plane -> ProjectionOccurrenceSpec(plane, NativeId("stone-microfinish-${plane.name.lowercase()}"),
+        ArtistValues.literal("Saved metric microfinish.${plane.name}")) }
+
+    /** Requests one channel from each of the same three native group occurrences. */
+    fun channel(name: String): TriplanarChannelSpec<FiniteScalar> {
+        val key = TypedChannelKey(NativeId(name), ShaderFieldOutput.Scalar)
+        val output = TypedSocketKey(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+        return TriplanarChannelSpec(key, ShaderFieldSpec.ProjectionOutput(fieldSource, output))
+    }
+
+    val roughness = channel("roughness")
+    val height = channel("height")
+    val grainMask = channel("grain_mask")
+    val projected = fields.triplanar(TriplanarSpec(
+        CoordinateSpec.Input(ShaderFieldSpec.Input(jointCoordinates)), normal, values[schema.projectionPower],
+        denominator = WeightDenominator.DirectSum, planes = LargeSequence.inline(planes),
+        sources = LargeSequence.of(TriplanarSourceSpec(fieldSource, TextureInput(port, source), coordinates,
+            LargeSequence.inline(occurrences))),
+        channels = LargeSequence.of(roughness, height, grainMask), method = TriplanarMethod.NativeWeightedTriplanarV1,
+    ))
+
+    // Keep the original max/min node pairs, source amplitude correction, and signed metre clamp.
+    val roughnessScale = scalar(values[schema.roughnessVariation].value.value / sourceRoughness)
+    val rawRoughness = fields.add(values[schema.roughness], fields.multiply(projected.channel(roughness.key), roughnessScale))
+    val clampedRoughness = fields.minimum(fields.maximum(rawRoughness, scalar(0.0)), scalar(1.0))
+    val limit = values[schema.heightLimit].value.inMeters()
+    val clampedHeight = fields.minimum(fields.maximum(projected.channel(height.key), scalar(-limit)), scalar(limit))
+
+    // The full-image reduction supplies the mean and divisor. The shader uses the original power node and cap.
+    val exponent = fields.multiply(fields.subtract(projected.channel(grainMask.key), normalization.mean), values[schema.grainVariation])
+    val grain = fields.minimum(fields.divide(fields.power(scalar(2.718281828459045), exponent), normalization.factorMean),
+        values[schema.gainCap])
+    val colour = fields.scaleColour(palette, grain)
+    val bump = appearance.bumpNormal(BumpSpec(clampedHeight, values[schema.strength],
+        ArtistValues.literal(Length.meters(1.0), Types.length, registry, context), name = ArtistValues.literal("Saved metric mineral microfinish")))
+    val finish = appearance.principled(PrincipledSpec(
+        ArtistValues.literal("joint_material.BSDF"), fields.input(colour, palette), values[schema.metallic],
+        fields.input(clampedRoughness), values[schema.ior], values[schema.transmission],
+        coat = CoatSpec(values[schema.coatWeight], scalar(.03)), shaderName = ArtistValues.literal("Measured charcoal mineral finish"),
+        subsurface = SubsurfaceSpec(scale = ArtistValues.literal(Length.meters(.05), Types.length, registry, context)),
+    ), bump)
+
+    SurfaceGroupSpec(ArtistValues.literal("joint_material.BSDF"), LargeSequence.of(jointCoordinates), LargeSequence.of(
+        SurfaceGroupOutputSpec.BSDF(jointBsdf, SocketName("BSDF"), finish),
+        SurfaceGroupOutputSpec.Colour(colourSocket, SocketName("Base color"), colour),
+        SurfaceGroupOutputSpec.Scalar(roughnessSocket, SocketName("Roughness"), clampedRoughness),
+        SurfaceGroupOutputSpec.Scalar(heightSocket, SocketName("Height (metres)"), clampedHeight),
+    ), fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)))
+})

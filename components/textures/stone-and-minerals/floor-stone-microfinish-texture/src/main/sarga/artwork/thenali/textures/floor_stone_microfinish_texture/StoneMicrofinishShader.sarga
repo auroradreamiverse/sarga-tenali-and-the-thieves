@@ -21,13 +21,13 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Text
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
 import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Size2Input
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
@@ -36,10 +36,10 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFla
 internal val microfinishChannels = listOf("roughness", "normal", "height", "grain_mask")
 
 private val coordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"),
-    ShaderFieldOutput.ScalarVector, domain = CoordinateSpaceId("floor-stone-microfinish"))
+    ShaderFieldOutput.MetricVector, domain = CoordinateSpaceId("object-local"))
 
 /** Declares the original socket order. Height is a plain Float carrying metres. */
-internal fun microfinishInterface() = TextureGroupInterface(
+fun microfinishInterface() = TextureGroupInterface(
     listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
     microfinishChannels.map { name ->
         if (name == "normal") TextureOutputSlot(SocketId(name), SocketName(name), ShaderFieldOutput.Colour)
@@ -54,16 +54,16 @@ internal fun microfinishInterface() = TextureGroupInterface(
 internal fun microfinishGroup(
     fields: PreparedBlenderFields,
     controls: StoneMicrofinishControls,
+    tile: Size2Input,
     grain: ImageInputSource.GroupMember,
     roughness: ImageInputSource.GroupMember,
     height: ImageInputSource.GroupMember,
     normal: ImageInputSource.GroupMember,
 ): TextureGroupSpec {
-    val mapping = fields.multiplyVectorComponents(ShaderFieldSpec.Input(coordinates),
-        ArtistValues.scalarVector3(ArtistValues.scalar(1.0 / controls.tileX), ArtistValues.scalar(1.0 / controls.tileY),
-            ArtistValues.scalar(0.0)))
+    // Blender multiplies metric coordinates by the inverse spans and zeros the third axis.
+    val mapping = CoordinateSpec.MetricToImage(CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)), tile)
     fun sample(name: String, image: ImageInputSource.GroupMember) = fields.sampleImageChannels(
-        ShaderImageSampleSpec(image, CoordinateSpec.ScalarVectorInput(mapping), RasterTextureProjection.Flat,
+        ShaderImageSampleSpec(image, mapping, RasterTextureProjection.Flat,
             ImageFilter.LINEAR, ImageExtend.REPEAT, TypedImageChannel.Colour,
             ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer)), ArtistValues.literal(name),
     ).colour

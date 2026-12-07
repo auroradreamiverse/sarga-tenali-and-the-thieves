@@ -1,97 +1,127 @@
 package artwork.thenali.materials.floor_joint_material
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import artwork.thenali.textures.floor_stone_microfinish_texture.microfinishInterface
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.observe
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.OwnedOrAdmitted
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupBindings
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.groupBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CappedExponentialGainSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CappedExponentialMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageObservationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSourceReadback
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SavedImageSelection
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ScalarMeanMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.cappedExponentialGain
 
-/** Exact saved texture admission, shared metric projections and original surface equations.
- * CPU readback/reduction and native image integrity are qualified SDK observations.
+internal const val floorJointMaterialId = "tenali-court-floor-joint-material"
+private const val microfinishId = "tenali-court-floor-stone-microfinish-texture"
+private const val microfinishEntity = "tenali.floor.texture.stone_microfinish"
+private const val jointEntity = "tenali.floor.material.joint_material"
+
+/**
+ * Authors the charcoal floor-joint finish from the actual saved native microfinish atlas.
+ * The owning floor model sets the joint recess. This material retains the measured surface,
+ * original reusable BSDF group, and the object-coordinate material that calls that group.
  */
-// [TEN024-01] Bind the full independent schema and original identity.
 class FloorJointMaterial : ArtistBlenderComponent<FloorJointMaterialSchema>(FloorJointMaterialSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-floor-joint-material", "1.0.0")
-    private val microInput = inputPort("stone_microfinish", ArtworkTextureGroup.contract,
-        source = ComponentOutputRef("tenali-court-floor-stone-microfinish-texture", "1.0.0", "stone_microfinish"), cardinality = Cardinality.exactly(1L))
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
-    private val groupRole = role("joint_material.bsdf", nativeName = text("joint_material.BSDF"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, text("tenali.floor.material.joint_material.bsdf")), property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-floor-joint-material")), snapshot))
-    private val materialRole = role("joint_material", nativeName = text("joint_material"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, text("tenali.floor.material.joint_material")), property("aurora_component_id", NativeMetadataType.Text, text("tenali-court-floor-joint-material")), snapshot,
-        property("aurora_component_type", NativeMetadataType.Text, text("material"))))
-    private val result = output("joint_material", ArtworkMaterial.contract,
-        entities = listOf(NativeEntityId("tenali.floor.material.joint_material")), cardinality = Cardinality.exactly(1L))
-    private val coordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"), PhysicalVector3Type(LengthUnit.METRE), null, CoordinateSpace.Object)
-    private val roughKey = TypedChannelKey("micro.roughness", ScalarType.binary64())
-    private val microHeightKey = TypedChannelKey("micro.height", LengthType(LengthUnit.METRE))
-    private val grainKey = TypedChannelKey("micro.grain_mask", ScalarType.binary64())
+    private val source = textureInput("stone_microfinish", microfinishInterface())
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val surfaceRole = role("joint-material-bsdf", roleRow(
+        constant("$jointEntity.bsdf"), constant("joint_material.BSDF"), roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, constant("$jointEntity.bsdf")),
+            property("aurora_component_id", NativeMetadataType.Text, constant(floorJointMaterialId)),
+            parameters,
+        ),
+    ))
+    private val materialRole = role("joint_material", roleRow(constant(jointEntity), constant("joint_material"), roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant(jointEntity)),
+        property("aurora_component_id", NativeMetadataType.Text, constant(floorJointMaterialId)),
+        property("aurora_component_type", NativeMetadataType.Text, constant("material")),
+        parameters,
+    )))
+    private val surfaceOutput = surfaceGroupOutput("joint-material-bsdf", surfaceRole, jointSurfaceInterface)
+    val out_joint_material = materialOutput("joint_material", materialRole)
+
+    /**
+     * Resolves the audited texture, measures the unchanged packed grain channel, and creates the
+     * material group plus its top-level native Object-coordinate binding in the same contribution.
+     */
     override fun buildChoice() = artistBuild {
-        // [TEN024-02] Exact producer/version/output/entity; source selection retains the first matching native entity.
-        require(measurements.value(schema.sourceInputId).id == microInput.id)
-        requireSource(input(microInput), measurements.settings(schema.microSourceRequirements))
-        val repeat = measurements.value(schema.physical_repeat_m)
-        requireSource(input(microInput), SourceExpectations(SpecList.of(
-            SourceCheck.MetadataEquals(MetadataKey.configurationField<Size2>("aurora_parameters_json", "physical_tile_xy_m", LengthUnit.METRE), size2(repeat, repeat)))))
-        val grainImage = images.observe(input(microInput), SavedImageSelection.NodeName(text("grain_mask")),
-            ImageObservationSpec(method = NativeFloat32RGBAReadbackV1, channels = SpecList.of(Red),
-                reduction = ScalarMeanMethod.NumpyFloat32MeanV1, promotion = Float32ReductionThenBinary64))
-        // [TEN024-03] Forty exact Float32 NumPy reductions; factorMean uses the midpoint AFTER the final bounds update.
-        val normalization = images.cappedExponentialGain(CappedExponentialGainSpec(source = grainImage.channel(Red),
-            variation = measurements.value(schema.grain_colour_variation), maximum = measurements.value(schema.grain_colour_max_factor),
-            lower = scalar(0.0), upper = scalar(20.0), iterations = 40L, targetMean = scalar(1.0), method = NumpyCappedExponentialBisectionV1))
-        // [TEN024-04] [SURF-03] Three native saved-group calls share all roughness/height/grain projections and exact direct-sum weights.
-        val normal = appearance.normalField(NormalFieldSpec.Transform(NormalFieldSpec.Geometry(CoordinateSpace.World),
-            CoordinateSpace.World, CoordinateSpace.Object, Normal, PreserveNative))
-        val projected = fields.triplanar(TriplanarSpec(coordinates = CoordinateSpec.Input(ShaderFieldSpec.Input(coordinates)),
-            normal = normal, sharpness = measurements.value(schema.projection_blend_power), absoluteUnusedInput = null,
-            denominator = WeightDenominator.DirectSum, planes = SpecList.of(YZ, XZ, XY), sources = SpecList.of(
-            TriplanarSourceSpec(FieldSourceId("stone_microfinish"), input(microInput), coordinates.key, SpecList.of(
-                ProjectionOccurrenceSpec(YZ, OccurrenceId("stone_microfinish.YZ"), text("Saved metric microfinish.YZ"), null),
-                ProjectionOccurrenceSpec(XZ, OccurrenceId("stone_microfinish.XZ"), text("Saved metric microfinish.XZ"), null),
-                ProjectionOccurrenceSpec(XY, OccurrenceId("stone_microfinish.XY"), text("Saved metric microfinish.XY"), null)))), channels = SpecList.of(
-            TriplanarChannelSpec(roughKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("stone_microfinish"), TypedSocketKey(SocketName("roughness"), ScalarType.binary64(), Output))),
-            TriplanarChannelSpec(microHeightKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("stone_microfinish"), TypedSocketKey(SocketName("height"), LengthType(LengthUnit.METRE), Output))),
-            TriplanarChannelSpec(grainKey, ShaderFieldSpec.ProjectionOutput(FieldSourceId("stone_microfinish"), TypedSocketKey(SocketName("grain_mask"), ScalarType.binary64(), Output)))), method = NativeWeightedTriplanarV1))
-        // [TEN024-05] [SURF-01] Shader POWER uses this literal Euler approximation; CPU normalization uses NumPy exp separately.
-        val sourceRoughness = measurements.value(fromSource(SourceValueRef(input(microInput), MetadataKey.configurationField<Scalar>("aurora_parameters_json", "roughness_modulation"))))
-        val roughness = fields.minimum(fields.maximum(fields.add(measurements.value(schema.roughness),
-            fields.multiply(projected.channel(roughKey), measurements.value(schema.roughness_variation) / sourceRoughness)), scalar(0.0)), scalar(1.0))
-        val limit = measurements.value(schema.height_limit_m)
-        val height = fields.minimum(fields.maximum(projected.channel(microHeightKey), -limit), limit)
-        val exponent = fields.multiply(fields.subtract(projected.channel(grainKey), normalization.mean), measurements.value(schema.grain_colour_variation))
-        val grain = fields.minimum(fields.divide(fields.power(scalar(2.718281828459045), exponent), normalization.factorMean), measurements.value(schema.grain_colour_max_factor))
-        val palette = measurements.value(schema.base_colour_linear)
-        val colour = fields.scaleColour(palette, grain)
-        val normalResponse = appearance.bumpNormal(BumpSpec(height, measurements.value(schema.microfinish_strength), literal(Length.metres(1.0)), name = text("Saved metric mineral microfinish")))
-        val finish = appearance.principled(PrincipledSpec.patch(shaderName = text("Measured charcoal mineral finish"),
-            baseColour = fields.input(colour, palette), roughness = fields.input(roughness),
-            metallic = measurements.value(schema.metallic), ior = measurements.value(schema.ior),
-            coat = CoatSpec.patch(weight = measurements.value(schema.coat_weight)), transmission = measurements.value(schema.transmission), normal = normalResponse), SurfaceDefaultsRef.NativeFresh)
-        // [TEN024-04] Retain all four reusable surface outputs and their exact native socket order.
-        val group = realizeSurfaceGroup(appearance.surfaceGroup(SurfaceGroupSpec(fakeUser = literal(true), name = text("joint_material.BSDF"),
-            inputs = SpecList.of(coordinates), outputs = SpecList.of(
-                SurfaceGroupOutputSpec.BSDF(SocketId("BSDF"), SocketName("BSDF"), finish),
-                SurfaceGroupOutputSpec.Colour(SocketId("colour"), SocketName("Base color"), colour),
-                SurfaceGroupOutputSpec.Scalar(SocketId("roughness"), SocketName("Roughness"), roughness),
-                SurfaceGroupOutputSpec.Quantity(SocketId("height"), SocketName("Height (metres)"), LengthType(LengthUnit.METRE), height)),
-            method = OrderedNativeSurfaceGroupV1)), groupRole)
-        // [TEN024-06] Top-level Object coordinates, owned metadata and original linear display pigment.
-        val material = materialize(appearance.useSurfaceGroup(group,
-            SurfaceGroupBindings(SpecList.of(groupBinding(coordinates, CoordinateSpec.ObjectShadedCurrent))), SocketId("BSDF")), materialRole,
-            MaterialDisplaySpec(diffuseColour = palette))
-        output(result, material)
+        val values = measurements
+        val admitted = input(source)
+        val texture = admitted.single()
+        val repeat = values[schema.repeat].value.inMeters()
+        val sourceRoughness = requireSource(values[schema.texture].value, texture, repeat)
+
+        // Read actual native Float32 red values. The shared reduction preserves NumPy's accumulation and 40 steps.
+        val atlas = images.observe(admitted, SavedImageSelection.NodeName(ArtistValues.literal("grain_mask")),
+            ImageObservationSpec(ImageSourceReadback.NativeFloat32RGBAReadbackV1, LargeSequence.of(RasterChannel.R),
+                reduction = ScalarMeanMethod.NumpyFloat32MeanV1))
+        val gain = images.cappedExponentialGain(CappedExponentialGainSpec(
+            atlas.channel(RasterChannel.R), values[schema.grainVariation], values[schema.gainCap],
+            ArtistValues.scalar(0.0), ArtistValues.scalar(20.0), 40L, ArtistValues.scalar(1.0),
+            CappedExponentialMethod.NumpyCappedExponentialBisectionV1,
+        ))
+
+        val colour = values[schema.colour].value
+        val palette = ObservedRgbVector(colour[0L].value, colour[1L].value, colour[2L].value).asLinearRGB()
+        val authored = jointSurface(appearance, fields, values, schema, source, texture.address, sourceRoughness, gain, palette)
+        val group = realizeSurfaceGroup(authored, surfaceRole)
+        val material = appearance.useSurfaceGroup(OwnedOrAdmitted.Owned(group),
+            SurfaceGroupBindings(LargeSequence.of(groupBinding(jointCoordinates, CoordinateSpec.ObjectShadedCurrent))), jointBsdf)
+        output(surfaceOutput, group)
+        output(out_joint_material, materialize(material, materialRole, MaterialDisplaySpec(palette)))
     }
-    // [TEN024-07] Original capture is stored provenance; shader-edit reconstruction remains unsupported.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    /** Reads the retained measurement record from the material owned by this component. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    /** Requires the exact producer port and the original physical tile before reading the native grain image. */
+    private fun requireSource(binding: ConfigurationRecord, texture: ArtworkTextureGroup, repeat: Double): Double {
+        val keys = schema.textureFields
+        require(binding.get(keys.input) == "stone_microfinish" && binding.get(keys.source) == microfinishId &&
+            binding.get(keys.version) == "1.0.0" && binding.get(keys.output) == "stone_microfinish" &&
+            binding.get(keys.entity) == microfinishEntity)
+
+        val properties = texture.descriptor.properties.properties
+        fun property(name: String) = properties.single { it.name == name }.value
+        fun text(name: String) = (property(name) as NativeMetadataValue.Text).value
+        require(texture.address.outputPortId.value == binding.get(keys.output) && text("aurora_entity_id") == microfinishEntity &&
+            text("aurora_component_id") == microfinishId && text("component_version") == binding.get(keys.version))
+        val tile = (property("physical_tile_xy_m") as NativeMetadataValue.PrimitiveList).values
+        require(tile.map { (it as NativeMetadataValue.Floating).value } == listOf(repeat, repeat))
+        return (property("roughness_modulation") as NativeMetadataValue.Floating).value.also { require(it != 0.0) }
     }
 }
