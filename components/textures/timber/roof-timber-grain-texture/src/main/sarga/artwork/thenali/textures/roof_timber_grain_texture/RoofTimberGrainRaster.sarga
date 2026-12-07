@@ -1,0 +1,238 @@
+package artwork.thenali.textures.roof_timber_grain_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.element
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.operation.PreparedRandomSamples
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.PixelCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.PixelPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.DrawId
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.RandomDrawSpec
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.RandomSampleStreamSpec
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.RandomStreamMethod
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.authoring.RasterColourTypes
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HeightNormalBoundary
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HeightNormalEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HeightNormalSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.InclusiveProjectiveAxisOrder
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.InclusiveProjectiveSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.LuminanceAlpha
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageRowOrder
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NormalizationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PeriodicRasterWarpXSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.QuantileRangeSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterEvaluationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterMathProfiles
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterNonFinite
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterRgb
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterPercentileClip
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterSampleLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterThreeToneSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterZeroSpan
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RegisteredDotMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SpectralDivisor
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SpectralFieldSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SpectralNormalizationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.homography
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.normalFromHeight
+
+/**
+ * Evaluates the independent photographic colour and seeded spectral fields. The original
+ * Python writes these top-first samples directly into the native Float32 image buffer.
+ */
+internal fun roofTimberRaster(
+    images: PreparedImages, storage: OwnedBufferStore, random: PreparedRandomSamples, source: RasterField<EncodedColour>,
+    values: Measurements, schema: RoofTimberGrainTextureSchema,
+): Map<String, ImageRecipe> {
+    val resolution = values[schema.resolution].value
+    val width = resolution[0L]
+    val height = resolution[1L]
+    val extent = ArtistValues.pixelExtent(ArtistValues.literal(width), ArtistValues.literal(height))
+    val grid = ImageGridSpec(extent, ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft)
+    val sourceBytes = Math.multiplyExact(source.grid.shape.pixelCount, 3L * Float.SIZE_BYTES)
+    val baseColor = storage.capacity.reserve("resident", sourceBytes).use {
+        val snapshot = captureTimberPhoto(images, storage, source)
+        val raw = roofTimberPigment(images, snapshot, grid, values, schema)
+        packTimberImage(images, grid, "base_color", PixelMeaning.LinearColour, ChannelEncoding.LinearRGB,
+            images.channel(raw, RasterChannel.R), images.channel(raw, RasterChannel.G), images.channel(raw, RasterChannel.B))
+    }
+
+    val count = Math.multiplyExact(width, height)
+    val fineId = DrawId("fine")
+    val warpId = DrawId("warp")
+    val figureId = DrawId("figure")
+    val figureWarpId = DrawId("figure-warp")
+
+    // Python draws four complete row-major Gaussian arrays from one PCG64 stream in this order.
+    val draws = LargeSequence.inline(listOf(fineId, warpId, figureId, figureWarpId).map { id ->
+        RandomDrawSpec.Normal(id, ArtistValues.literal(count))
+    })
+    val stream = RandomSampleStreamSpec(values[schema.seed], RandomStreamMethod.PCG64DefaultGeneratorV1, draws)
+    val evaluation = RasterEvaluationSpec(NumericPrecision.Binary64, RasterMathProfiles.NumpyUfuncV1, RasterNonFinite.Reject)
+    val spanX = values[element(schema.tile, 0L)]
+    val spanY = values[element(schema.tile, 1L)]
+    val domain = ArtistValues.size2(spanX, spanY)
+    val amplitude = values[schema.amplitude]
+    val figureWidth = values[schema.figureWidth]
+    val figureLength = values[schema.figureLength]
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+
+    /** Scales one admitted physical measure using the source's ordered Binary64 multiplication. */
+    fun scaled(length: LengthInput, factor: Double): LengthInput =
+        ArtistValues.literal(Length.meters(length.value.inMeters() * factor), Types.length, registry, context)
+
+    return random.samples(stream).use { sampled ->
+        fun spectral(id: DrawId, x: LengthInput, y: LengthInput) = images.spectralField(SpectralFieldSpec(
+            images.fromSamples(sampled.sequence(id), grid, RasterSampleLayout.RowMajorYX), domain,
+            ArtistValues.size2(x, y), SpectralNormalizationSpec(SpectralDivisor.AtLeast(ArtistValues.scalar(1e-9))),
+            RasterMathProfiles.NumpySpectralV1,
+        ))
+        fun warp(noise: RasterField<*>, span: LengthInput) = images.multiply(images.tanh(noise, evaluation),
+            scaled(span, 0.5))
+
+        // Keep the original spatial frequencies and independently warped fine and broad figure fields.
+        val fine = images.warpPeriodicX(PeriodicRasterWarpXSpec(
+            spectral(fineId, values[schema.grainWidth], values[schema.longitudinalScale]),
+            warp(spectral(warpId, figureWidth, scaled(figureLength, 0.5)), values[schema.grainWarp]),
+            spanX,
+        ))
+        val figure = images.warpPeriodicX(PeriodicRasterWarpXSpec(
+            spectral(figureId, figureWidth, figureLength),
+            warp(spectral(figureWarpId, scaled(figureWidth, 2.0),
+                scaled(figureLength, 0.4)), values[schema.figureWarp]),
+            spanX,
+        ))
+        val tanhFine = images.tanh(fine, evaluation)
+        val heightField = images.multiply(tanhFine, scaled(amplitude, 0.5))
+        val normal = images.normalFromHeight(HeightNormalSpec(
+            heightField, domain, HeightNormalBoundary.Periodic, HeightNormalEncoding.HalfBiasRGB,
+        ))
+
+        // Preserve the source's paint-independent roughness and the normalized height stored in the fourth image.
+        val roughness = values[schema.roughness].value.value
+        val variation = values[schema.variation].value.value
+        val weight = values[schema.figureWeight].value.value
+        val heightMetres = amplitude.value.inMeters()
+        fun scalar(read: (Long, Long) -> Double) = images.fromScalarRows(grid, LargeSequence.borrowed(
+            count, storage::checkActive,
+        ) { i -> FiniteScalar(read(i / width, i % width)) })
+        val rough = scalar { r, c ->
+            val mask = (0.5 + 0.22 * ((1.0 - weight) * fine[r, c].value + weight * figure[r, c].value)).coerceIn(0.0, 1.0)
+            (roughness + (mask * 2.0 - 1.0) * variation).coerceIn(0.0, 1.0)
+        }
+        val encodedHeight = scalar { r, c -> heightField[r, c].inMeters() / heightMetres + 0.5 }
+        linkedMapOf(
+            "base_color" to baseColor,
+            "roughness" to packTimberImage(images, grid, "roughness", PixelMeaning.MaskData, ChannelEncoding.RawScalar, rough),
+            "normal" to packTimberImage(images, grid, "normal", PixelMeaning.NormalData, ChannelEncoding.RawScalar,
+                images.channel(normal, RasterChannel.R), images.channel(normal, RasterChannel.G), images.channel(normal, RasterChannel.B)),
+            "height" to packTimberImage(images, grid, "height", PixelMeaning.MaskData, ChannelEncoding.RawScalar, encodedHeight),
+        )
+    }
+}
+
+/**
+ * Captures the already admitted photo words once under the original image handle, then exposes
+ * the top-first Float32 array to the verified projector while the caller owns its allocation.
+ */
+private fun captureTimberPhoto(
+    images: PreparedImages, storage: OwnedBufferStore, source: RasterField<EncodedColour>,
+): RasterField<EncodedColour> {
+    val sourceGrid = source.grid
+    val shape = sourceGrid.shape
+    val rgb = FloatArray(Math.toIntExact(Math.multiplyExact(shape.pixelCount, 3L)))
+    var offset = 0
+
+    // The pinned source view supplies the original RGB ordering and performs its normal owner checks.
+    for (row in 0L until shape.height) {
+        storage.checkActive()
+        for (column in 0L until shape.width) {
+            val value = source[row, column]
+            rgb[offset++] = value.red.value.toFloat()
+            rgb[offset++] = value.green.value.toFloat()
+            rgb[offset++] = value.blue.value.toFloat()
+        }
+    }
+    source.checkActive()
+    val scalar = ImageGridSpec(sourceGrid.extent, ChannelLayout.Scalar, NumericPrecision.Binary32, sourceGrid.origin)
+    fun channel(component: Int) = images.fromScalarRows(scalar, LargeSequence.borrowed(
+        shape.pixelCount, storage::checkActive,
+    ) { index -> FiniteScalar(rgb[Math.toIntExact(index * 3L) + component].toDouble()) })
+    return images.encodedColour(channel(0), channel(1), channel(2))
+}
+
+/** Projects the complete approved timber face and applies the original percentile pigment remap. */
+private fun roofTimberPigment(
+    images: PreparedImages, source: RasterField<EncodedColour>, grid: ImageGridSpec,
+    values: Measurements, schema: RoofTimberGrainTextureSchema,
+): RasterField<RasterRgb> {
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val quad = LargeSequence.inline(values[schema.figureCorners].value.toList().map { p ->
+        ArtistValues.literal(PixelPoint2(
+            PixelCoordinate(OriginalNumericValue.Floating(p[0L].value)),
+            PixelCoordinate(OriginalNumericValue.Floating(p[1L].value)),
+        ), Types.pixelPoint2, registry, context)
+    })
+
+    // Python stacks V, U and one in that order. The original Float32 PNG words feed the Binary64 stack.
+    val face = images.homography(source, InclusiveProjectiveSpec(grid, quad, InclusiveProjectiveAxisOrder.VU))
+    val weights = images.constant(face.grid, ArtistValues.scalarVector3(
+        ArtistValues.scalar(.2126), ArtistValues.scalar(.7152), ArtistValues.scalar(.0722),
+    ), NumericPrecision.Binary64)
+    val luminance = images.luminance(face, weights, RasterColourSpace.EncodedSRGB,
+        LuminanceAlpha.Ignore, RegisteredDotMethod.OrderedRGBProductsV1)
+    val mask = images.normalize(luminance, NormalizationSpec.LinearQuantileSpanV1(
+        QuantileRangeSpec(ArtistValues.scalar(.03), ArtistValues.scalar(.97)),
+        RasterPercentileClip.ZeroToOne, RasterZeroSpan.Reject,
+    ))
+    fun color(rgb: LargeSequence<FiniteScalar>) = ArtistValues.literal(
+        EncodedColour(rgb[0L], rgb[1L], rgb[2L]), RasterColourTypes.encoded, registry, context,
+    )
+    return images.threeTone(RasterThreeToneSpec(
+        mask, color(values[schema.dark].value), color(values[schema.middle].value), color(values[schema.light].value),
+    ))
+}
+
+/** Packs the measured samples in original row order, replicating scalar data across RGB. */
+private fun packTimberImage(
+    images: PreparedImages, grid: ImageGridSpec, channel: String, meaning: PixelMeaning, encoding: ChannelEncoding,
+    red: RasterField<*>, green: RasterField<*> = red, blue: RasterField<*> = red,
+): ImageRecipe = images.nativeFloatRGBA(NativeFloatRGBASpec(
+    ChannelPackingSpec(RasterChannelSource.Field(red), RasterChannelSource.Field(green), RasterChannelSource.Field(blue),
+        RasterChannelSource.Constant(ArtistValues.scalar(1.0)), encoding),
+    ImageGridSpec(grid.extent, ChannelLayout.RGBA, NumericPrecision.Binary32, grid.origin),
+    meaning, NativeImageUpdate.BeforePack, NativePackedImage.OpenExrFloat32ZipV1, ImageLogicalPath("packed/timber_grain_$channel.exr"),
+    nativeColourSpace = ImageColourSpace.NonColor, rowOrder = NativeImageRowOrder.PreserveRasterRowsInNativeBuffer,
+    fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+))
