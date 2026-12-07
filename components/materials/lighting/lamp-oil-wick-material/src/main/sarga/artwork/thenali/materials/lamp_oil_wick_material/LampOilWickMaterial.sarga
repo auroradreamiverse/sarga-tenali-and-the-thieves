@@ -1,129 +1,131 @@
 package artwork.thenali.materials.lamp_oil_wick_material
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.graphs.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-/** Exact saved fields, source schema and output identities.
- * Original independent material/display colours and parameter/surface snapshots.
- * Unlit oil/wick optics retain zero metallic/emission and source transmission.
- * Absorption belongs to oil; cotton/char compose their saved metric fields.
- */
-// [TEN040-01] Bind the full separate schema; framework owns all configuration parsing and publication.
-class LampOilWickMaterial : ArtistBlenderComponent<LampOilWickMaterialSchema>(LampOilWickMaterialSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-lamp-oil-wick-material", "1.0.0")
-    private val cottonInput = inputPort("cotton_fibre", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-lamp-wick-texture", "1.0.0", "cotton_fibre"), cardinality = Cardinality.exactly(1L))
-    private val charInput = inputPort("charred_detail", ArtworkTextureGroup.contract, source = ComponentOutputRef("tenali-court-lamp-wick-texture", "1.0.0", "charred_detail"), cardinality = Cardinality.exactly(1L))
-    val source_0 = input(
-        "source-image-0",
-        BlenderImageFile.contract,
-        cardinality = Cardinality.exactly(1L),
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/tenali-court-lamp-oil-wick-material/lamps_03_bowl_wick_brass.png")
-        ),
-        expectedContent = ContentPin("7fc107ea51f44d3cb04dd60944a6fd8fef11f0310239c304b7ef7394daf597db")
-    )
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
-    private val roughnessSocket = TypedSocketKey(SocketName("roughness_modulation"), ScalarType.binary64(), Output)
-    private val heightSocket = TypedSocketKey(SocketName("height_m"), LengthType(LengthUnit.METRE), Output)
+import artwork.thenali.textures.lamp_wick_texture.lampWickInterface
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.sourceArtifactsProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+import java.security.MessageDigest
+import java.util.HexFormat
 
-    private val sourceArtifacts = sourceArtifactsProperty("aurora_source_artifacts_json",
-        schema.sourceOccurrences, ConfigurationFormat.JSON, ArtifactRecordCodec.SourceArtifactRecordV1)
-    // [TEN040-03] All surfaces remain independently owned local materials with original names and parameter provenance.
-    private val oilRole = role("oil", nativeName = from(schema.oil_name), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.oil_entity_id)), snapshot,
-        snapshotProperty("aurora_surface_values_json", SchemaSelection("values.surfaces.0"), ConfigurationFormat.JSON),
-        property("aurora_geometry_coordinate_contract", NativeMetadataType.Text, from(schema.coordinate_contract)), sourceArtifacts))
-    private val oilOutput = output("oil", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.lamp_oil_wick_material.oil")), cardinality = Cardinality.exactly(1L))
-    private val cottonRole = role("cotton_wick", nativeName = from(schema.cotton_name), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.cotton_entity_id)), snapshot,
-        snapshotProperty("aurora_surface_values_json", SchemaSelection("values.surfaces.1"), ConfigurationFormat.JSON),
-        property("aurora_geometry_coordinate_contract", NativeMetadataType.Text, from(schema.coordinate_contract)), sourceArtifacts))
-    private val cottonOutput = output("cotton_wick", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.lamp_oil_wick_material.cotton_wick")), cardinality = Cardinality.exactly(1L))
-    private val charRole = role("charred_tip", nativeName = from(schema.char_name), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.char_entity_id)), snapshot,
-        snapshotProperty("aurora_surface_values_json", SchemaSelection("values.surfaces.2"), ConfigurationFormat.JSON),
-        property("aurora_geometry_coordinate_contract", NativeMetadataType.Text, from(schema.coordinate_contract)), sourceArtifacts))
-    private val charOutput = output("charred_tip", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.lamp_oil_wick_material.charred_tip")), cardinality = Cardinality.exactly(1L))
+internal const val lampOilWickMaterialId = "tenali-court-lamp-oil-wick-material"
+private const val textureOwner = "tenali-court-lamp-wick-texture"
+private const val textureEntity = "tenali.court.furnishings.texture.lamp_wick_texture"
+private const val materialEntity = "tenali.court.furnishings.material.lamp_oil_wick_material"
+private val materialNames = listOf("oil", "cotton_wick", "charred_tip")
+internal val lampMaterialTextureNames = listOf("cotton_fibre", "charred_detail")
+
+// The original binding pins compact JSON. The saved group stores the same measurements with sorted-key spacing.
+private const val compactParameters = "99f8bda31d92db8cea9421cf7794d697a1da1676824ec3bf4b3e1cf3a6a235d4"
+private const val storedParameters = "b543f5ebc398748e46d698b2bd56de2c93958ea5ee58d83c374d9044c56511ce"
+
+/**
+ * Publishes the unlit transparent oil, pale cotton and charred wick finishes. Both measured
+ * wick textures stay linked through exact saved inputs and every output retains their receipts.
+ */
+class LampOilWickMaterial : ArtistBlenderComponent<LampOilWickMaterialSchema>(LampOilWickMaterialSchema::class) {
+    private val texturePorts = lampMaterialTextureNames.map { textureInput(it, lampWickInterface()) }
+    private val parameters = snapshot("aurora_parameters_json", "/values")
+    private val materialRoles = materialNames.map { role(it, roleRow(
+        constant("$materialEntity.$it"), constant(it), roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant(lampOilWickMaterialId)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("material")),
+            property("aurora_entity_id", NativeMetadataType.Text, constant("$materialEntity.$it")),
+            property("aurora_geometry_coordinate_contract", NativeMetadataType.Text, from(schema.coordinateContract)),
+            parameters,
+        ),
+    )) }
+    val out_oil = materialOutput("oil", materialRoles[0])
+    val out_cotton_wick = materialOutput("cotton_wick", materialRoles[1])
+    val out_charred_tip = materialOutput("charred_tip", materialRoles[2])
+
+    /**
+     * Pins the two saved textures once, then authors the three materials in source order.
+     * Oil retains the same provenance but only the wick materials connect the texture fields.
+     */
     override fun buildChoice() = artistBuild {
-        // [TEN040-02] Append exact saved groups once per source container, retaining every validation and binding record.
-        requireSources(measurements.settings(schema.sourceRequirements))
-        // [TEN040-04] Oil and wick retain zero emission/metallic, explicit IOR/transmission and independent pigments.
-        val oilSurface = PrincipledSpec(name = measurements.value(schema.oil_name),
-            shaderName = text("Unlit measured lamp ") + measurements.value(schema.oil_name),
-            baseColour = measurements.value(schema.oil_base_color_linear), metallic = scalar(0.0),
-            roughness = measurements.value(schema.oil_roughness), ior = measurements.value(schema.oil_ior),
-            transmission = measurements.value(schema.oil_transmission))
-        val oil = materialize(appearance.dielectric(DielectricSpec(surface = oilSurface,
-            absorption = AbsorptionSpec(colour = measurements.value(schema.oil_absorption_color_linear),
-                density = measurements.value(schema.oil_absorption_density_per_m)))), oilRole,
-            MaterialDisplaySpec(diffuseColour = measurements.value(schema.oil_base_color_linear)))
-        output(oilOutput, oil)
-        // [TEN040-05] [SURF-01] The owning recipe preserves these source construction steps and their exact declared controls.
-        val cottonCallFields = fields.savedGroup(measurements.settings(schema.cottonCall(cottonInput, SpecList.of(roughnessSocket, heightSocket), OccurrenceId("Actual saved cotton_fibre"))))
-        val cottonModulation = cottonCallFields.output(roughnessSocket)
-        val cottonHeight = cottonCallFields.output(heightSocket)
-        val cottonGain = fields.add(scalar(1.0), fields.multiply(cottonModulation,
-            measurements.value(schema.cotton_source_tonal_variation_peak_to_peak) / scalar(2.0)))
-        // Identity conversion is a zero-node native socket view, preserving the direct scalar link.
-        val cottonColourGain = fields.arithmetic(ArithmeticFieldSpec<Colour>(ArithmeticOperation.Identity,
-            SpecList.of(ShaderValue.Link(cottonGain)), clamp = false, conversion = FieldConversion.NativeScalarToColourV1))
-        val cottonColour = fields.mix(MixFieldSpec(factor = scalar(1.0),
-            left = measurements.value(schema.cotton_base_color_linear), right = fields.input(cottonColourGain), method = ColourMixMethod.Multiply))
-        val cottonBase = appearance.principled(PrincipledSpec.patch(
-            shaderName = text("Unlit measured lamp ") + measurements.value(schema.cotton_name),
-            baseColour = fields.input(cottonColour, measurements.value(schema.cotton_base_color_linear)),
-            metallic = scalar(0.0), roughness = measurements.value(schema.cotton_roughness), ior = measurements.value(schema.cotton_ior),
-            transmission = measurements.value(schema.cotton_transmission), emission = EmissionSpec.patch(strength = scalar(0.0)),
-            specularIorLevel = measurements.value(schema.cotton_specular_ior_level), specularTint = measurements.value(schema.cotton_specular_tint_linear),
-            subsurface = SubsurfaceSpec.patch(weight = measurements.value(schema.cotton_subsurface_weight), scale = measurements.value(schema.cotton_subsurface_scale_m))),
-            SurfaceDefaultsRef.NativeFresh)
-        val cotton = materialize(appearance.finish(cottonBase, SurfaceFinishSpec(
-            roughness = fields.add(measurements.value(schema.cotton_roughness),
-                fields.multiply(cottonModulation, measurements.value(schema.cotton_roughness_variation))),
-            bump = BumpSpec(cottonHeight, measurements.value(schema.cotton_normal_strength), literal(Length.metres(1.0)),
-                name = text("Real saved fibre / char depth in metres")))), cottonRole,
-            MaterialDisplaySpec(diffuseColour = measurements.value(schema.cotton_base_color_linear)))
-        output(cottonOutput, cotton)
-        val charCallFields = fields.savedGroup(measurements.settings(schema.charCall(charInput, SpecList.of(roughnessSocket, heightSocket), OccurrenceId("Actual saved charred_detail"))))
-        val charModulation = charCallFields.output(roughnessSocket)
-        val charHeight = charCallFields.output(heightSocket)
-        val charGain = fields.add(scalar(1.0), fields.multiply(charModulation,
-            measurements.value(schema.char_source_tonal_variation_peak_to_peak) / scalar(2.0)))
-        // Identity conversion is a zero-node native socket view, preserving the direct scalar link.
-        val charColourGain = fields.arithmetic(ArithmeticFieldSpec<Colour>(ArithmeticOperation.Identity,
-            SpecList.of(ShaderValue.Link(charGain)), clamp = false, conversion = FieldConversion.NativeScalarToColourV1))
-        val charColour = fields.mix(MixFieldSpec(factor = scalar(1.0),
-            left = measurements.value(schema.char_base_color_linear), right = fields.input(charColourGain), method = ColourMixMethod.Multiply))
-        val charBase = appearance.principled(PrincipledSpec.patch(
-            shaderName = text("Unlit measured lamp ") + measurements.value(schema.char_name),
-            baseColour = fields.input(charColour, measurements.value(schema.char_base_color_linear)),
-            metallic = scalar(0.0), roughness = measurements.value(schema.char_roughness), ior = measurements.value(schema.char_ior),
-            transmission = measurements.value(schema.char_transmission), emission = EmissionSpec.patch(strength = scalar(0.0)),
-            specularIorLevel = measurements.value(schema.char_specular_ior_level), specularTint = measurements.value(schema.char_specular_tint_linear),
-            subsurface = SubsurfaceSpec.patch(weight = measurements.value(schema.char_subsurface_weight), scale = measurements.value(schema.char_subsurface_scale_m))),
-            SurfaceDefaultsRef.NativeFresh)
-        val char = materialize(appearance.finish(charBase, SurfaceFinishSpec(
-            roughness = fields.add(measurements.value(schema.char_roughness),
-                fields.multiply(charModulation, measurements.value(schema.char_roughness_variation))),
-            bump = BumpSpec(charHeight, measurements.value(schema.char_normal_strength), literal(Length.metres(1.0)),
-                name = text("Real saved fibre / char depth in metres")))), charRole,
-            MaterialDisplaySpec(diffuseColour = measurements.value(schema.char_base_color_linear)))
-        output(charOutput, char)
+        val values = measurements
+        val sourceRows = values[schema.sourceRows].value
+        val textureSources = texturePorts.mapIndexed { index, port ->
+            val source = input(port).single()
+            requireTexture(sourceRows[index.toLong()], lampMaterialTextureNames[index], source)
+            TextureInput(port, source.address)
+        }
+        val provenance = sourceArtifactsProperty("aurora_source_artifacts_json", LargeSequence.inline(
+            texturePorts.map { assemblies.source(it.key, 0L) },
+        ), ConfigurationFormat.JSONSortedKeys)
+        val outputs = listOf(out_oil, out_cotton_wick, out_charred_tip)
+        val keys = schema.surfaceFields
+        val surfaces = values[schema.surfaces].value
+
+        for ((index, role) in materialRoles.withIndex()) {
+            val surface = surfaces[index.toLong()]
+            val name = materialNames[index]
+            require(surface.get(keys.name) == name && surface.get(keys.entity) == "$materialEntity.$name")
+            val recipe = if (index == 0) {
+                oilSurface(appearance, values, keys, surface)
+            } else {
+                val source = textureSources[index - 1]
+                require(surface.get(keys.texture) == lampMaterialTextureNames[index - 1])
+                wickSurface(appearance, fields, values, keys, surface, source)
+            }
+            val preview = MaterialDisplaySpec(lampMaterialColour(surface.get(keys.colour)))
+            output(outputs[index], materialize(recipe, role, preview, roleProperties(provenance)))
+        }
     }
-    // Source metadata is an explicit provenance capture.
-    // [TEN040-06] Original capture scans owned parameter JSON and fails if no record exists.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    /** Restores the full authored parameter record from the first material in native order. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    /** Verifies the saved source's identity and measurements after its actual receipt and bytes have been admitted. */
+    private fun requireTexture(binding: ConfigurationRecord, texturePort: String, texture: ArtworkTextureGroup) {
+        val keys = schema.sourceFields
+        val entity = "$textureEntity.$texturePort"
+        require(binding.get(keys.input) == texturePort && binding.get(keys.component) == textureOwner &&
+            binding.get(keys.version) == "1.0.0" && binding.get(keys.output) == texturePort && binding.get(keys.entity) == entity &&
+            binding.get(keys.measurement) == "court_lamp_wick_texture" && binding.get(keys.parameters) == compactParameters)
+        fun textProperty(key: String) =
+            (texture.descriptor.properties.properties.single { it.name == key }.value as NativeMetadataValue.Text).value
+        require(texture.address.outputPortId.value == texturePort && textProperty("aurora_entity_id") == entity &&
+            textProperty("aurora_component_id") == textureOwner)
+        val stored = textProperty("aurora_parameters_json").toByteArray(Charsets.UTF_8)
+        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(stored))
+        require(digest == storedParameters) { "Saved lamp-wick measurements differ for $texturePort." }
     }
+
+    /** Captures the exact original JSON subtree as metadata on the declared role. */
+    private fun snapshot(key: String, path: String) = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text(key), FieldPath.parse(path), ConfigurationFormat.JSONSortedKeys,
+    ))
 }
+
+/** Converts one authored RGB triple to its exact opaque linear colour. */
+internal fun lampMaterialColour(values: LargeSequence<FiniteScalar>) =
+    ObservedRgbVector(values[0L].value, values[1L].value, values[2L].value).asLinearRGB()
