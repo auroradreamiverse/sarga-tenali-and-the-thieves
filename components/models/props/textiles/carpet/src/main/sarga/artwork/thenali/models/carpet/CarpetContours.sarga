@@ -1,179 +1,234 @@
 package artwork.thenali.models.carpet
 
-import aurora.dreamiverse.sarga.creative.blender.evaluation.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import kotlin.math.*
-import artwork.thenali.geometry.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.math.model.*
-import aurora.dreamiverse.sarga.creative.foundation.media.model.*
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.CanonicalElements
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import kotlin.math.abs
 
-private sealed interface ContourKey
-private data class CornerKey(val index: Long) : ContourKey
-private data class EdgeKey(val a: Long, val b: Long) : ContourKey
+/** The geometry and counters derived from the exact selected saved scalar raster. */
+internal data class CarpetEmbroideryMesh(
+    val mesh: MeshData,
+    val patchCount: Long,
+    val activeCells: Long,
+    val maskCells: Long,
+)
 
-// [TEN001-09] Complete shared-boundary scalar contour extraction, including the source
-// centre-fan clipping and its explicit saddle tie policy. No motif is redrawn.
-internal suspend fun scalarContourRelief(
-    ctx: BlenderBuildContext,
-    g: StageGeometry,
-    role: String,
-    field: FloatPlaneView,
-    physical: Pair<Double,
-    Double>,
-    depth: Double,
-    material: String,
+/** One marching-cell sample in padded image coordinates. */
+private data class ContourSample(val key: Long, val x: Double, val y: Double, val value: Double)
+
+/**
+ * Traces the source's row-major centre-fan contour. Grid corners and unordered intersections have
+ * shared vertex identities. Only exposed edges become walls, in first-encounter order, after both
+ * sheets have been laid out. UVs follow the same measured cloth mapping as the carrier.
+ */
+internal fun carpetEmbroidery(
+    storage: OwnedBufferStore,
+    surface: CarpetSurface,
+    imageWidth: Int,
+    imageHeight: Int,
+    mask: (Int, Int) -> Float,
+    physicalWidth: Double,
     threshold: Double,
-    saddleMargin: Double
-): NativeObject {
-    val imageHeight = field.height;
-    val imageWidth = field.width;
-    val height = imageHeight + 2L;
-    val width = imageWidth + 2L;
-    val gridCount = height * width
-    fun value(row: Long, col: Long): Float = if (row == 0L || col == 0L || row == height - 1L || col == width -
-        1L) 0.0f else field[row - 1L, col - 1L]
-    val positions = linkedMapOf<Long, Vector2d>();
-    val scalars = linkedMapOf<Long, Double>();
-    val vertices = mutableListOf<Vector2d>();
-    val vertexIndices = linkedMapOf<ContourKey, Long>();
-    val polygons = mutableListOf<LongArray>()
-    fun corner(row: Long, col: Long): Long {
-        val key = row * width + col;
-        if (key !in positions) {
-            positions[key] = Vector2d(col - 0.5, row - 0.5);
-            scalars[key] = value(row, col).toDouble()
-        };
-        return key
-    }
-    fun index(key: Long): Long = vertexIndices.getOrPut(CornerKey(key)) {
-        val result = vertices.size.toLong();
-        vertices.add(positions.getValue(key));
-        result
-    }
-    fun intersection(a: Long, b: Long): Long {
-        if (abs(scalars.getValue(a) - threshold)<1e-10)
-            return index(a);
-        if (abs(scalars.getValue(b) - threshold)<1e-10)
-            return index(b)
-        val key = EdgeKey(min(a, b), max(a, b))
-        return vertexIndices.getOrPut(key) {
-            val t = (threshold - scalars.getValue(a)) / (scalars.getValue(b) - scalars.getValue(a));
-            val pa = positions.getValue(a);
-            val pb = positions.getValue(b)
-            val result = vertices.size.toLong();
-            vertices.add(Vector2d(pa.x + t * (pb.x - pa.x), pa.y + t * (pb.y - pa.y)));
-            result
-        }
-    }
-    fun clipTriangle(keys: LongArray) {
-        val polygon = mutableListOf<Long>()
-        for (i in keys.indices) {
-            val a = keys[i];
-            val b = keys[(i + 1) % keys.size];
-            val insideA = scalars.getValue(a)>threshold;
-            val insideB = scalars.getValue(b)>threshold
-            if (insideA)
-                polygon.add(index(a));
-            if (insideA != insideB)
-                polygon.add(intersection(a, b))
-        }
-        val cleaned = polygon.filterIndexed {
-            i, p -> i == 0 || p != polygon[i - 1]
-        }.toMutableList();
-        if (cleaned.size>1 && cleaned.first() == cleaned.last())
-            cleaned.removeAt(cleaned.lastIndex)
-        if (cleaned.size >= 3)
-            polygons.add(cleaned.toLongArray())
-    }
-    var activeCells = 0L;
+    saddleMargin: Double,
+    rise: Double,
+    embed: Double,
+    inset: Double,
+    region: String,
+): CarpetEmbroideryMesh {
+    val width = Math.addExact(imageWidth, 2)
+    val height = Math.addExact(imageHeight, 2)
+    val gridCount = width.toLong() * height
+    val coordinates = CanonicalElements.exactFiniteBinary32
+    val indices = CanonicalElements.u32
     val threshold32 = threshold.toFloat()
-    // Source nonzero(active) is row-major; Float32 comparisons precede Python scalar promotion.
-    for (row in 0L until height - 1L)
-        for (col in 0L until width - 1L) {
-        if (
-            !(
-                value(row, col)>threshold32 || value(row, col + 1L)>threshold32 || value(row + 1L, col)>threshold32 ||
-                value(row + 1L, col + 1L)>threshold32
-            )
-        )
-            continue
-        activeCells++;
-        val keys = longArrayOf(
-            corner(row, col),
-            corner(row, col + 1L),
-            corner(row + 1L, col + 1L),
-            corner(row + 1L, col)
-        );
-        val inside = keys.map {
-            scalars.getValue(it)>threshold
-        }
-        if (inside.all {
-            it
-        }) {
-            polygons.add(keys.map {
-                index(it)
-            }.toLongArray());
-            continue
-        }
-        val centre = gridCount + row * (width - 1L) + col;
-        positions[centre] = Vector2d(col.toDouble(), row.toDouble());
-        var sum = 0.0;
-        for (key in keys)
-            sum += scalars.getValue(key);
-        var centreValue = sum / 4.0
-        if (
-            inside[0] == inside[2] && inside[1] == inside[3] && inside[0] != inside[1] && abs(centreValue - threshold)<saddleMargin
-        )
-            centreValue = threshold - saddleMargin
-        scalars[centre] = centreValue;
-        for (i in keys.indices)
-            clipTriangle(longArrayOf(keys[i], keys[(i + 1) % keys.size], centre))
-        }
-    // [TEN001-10] Close both contour faces with exposed boundary walls only.
-    val draft = StageMeshAuthor(ctx);
-    val count = vertices.size.toLong()
-    for (y in listOf(0.0, -depth))
-        for (point in vertices)
-            draft.vertex(
-                NativeVec3.binary32(
-                    (point.x / imageWidth - 0.5) * physical.first,
-                    y,
-                    (0.5 - point.y / imageHeight) * physical.second
-                )
-            )
-    val edges = linkedMapOf<Pair<Long, Long>, Pair<Long, Long>?>()
-    for (polygon in polygons) {
-        draft.face(polygon.reversedArray());
-        draft.face(polygon.map {
-            it + count
-        }.toLongArray())
-        for (i in polygon.indices) {
-            val a = polygon[i];
-            val b = polygon[(i + 1) % polygon.size];
-            val key = min(a, b) to max(a, b);
-            if (key in edges)
-                edges[key] = null else edges[key] = a to b
+    require(imageWidth > 0 && imageHeight > 0 && physicalWidth > 0.0 && rise > 0.0 && embed >= 0.0 && inset >= 0.0)
+    require(threshold > 0.0 && saddleMargin > 0.0)
+
+    fun ordered(index: Long) = index.toString().padStart(20, '0')
+    // Typed scratch storage can spill without bringing all detected polygons into the resident working set.
+    storage.index<String, Long>({ it }, indices).use { vertexIds ->
+        storage.index<Long, Float>(::ordered, coordinates).use { points ->
+            storage.index<Long, Long>(::ordered, indices).use { patches ->
+                storage.index<String, Long>({ it }, indices).use { edgeStarts ->
+                    storage.index<Long, Long>(::ordered, indices).use { boundary ->
+                        val rowBytes = Math.multiplyExact(width.toLong(), 2L * Float.SIZE_BYTES)
+                        storage.capacity.reserve("resident", rowBytes).use {
+                            var current = FloatArray(width)
+                            var next = FloatArray(width)
+                            var vertexCount = 0L
+                            var patchCount = 0L
+                            var edgeCount = 0L
+                            var activeCells = 0L
+                            var maskCells = 0L
+
+                            /** Capture the flat native coordinates at the same Float32 boundary as the source mesh. */
+                            fun vertex(key: String, x: Double, y: Double): Long {
+                                vertexIds[key]?.let { return it }
+                                val index = vertexCount++
+                                vertexIds[key] = index
+                                points[2 * index] = ((x / imageWidth - 0.5) * physicalWidth).toFloat()
+                                points[2 * index + 1] = ((0.5 - y / imageHeight) * surface.length).toFloat()
+                                return index
+                            }
+
+                            fun corner(sample: ContourSample) = vertex("corner-${sample.key}", sample.x, sample.y)
+
+                            /** Snap an isovalue endpoint before forming an undirected interpolated edge identity. */
+                            fun intersection(a: ContourSample, b: ContourSample): Long {
+                                if (abs(a.value - threshold) < 1e-10) return corner(a)
+                                if (abs(b.value - threshold) < 1e-10) return corner(b)
+                                val t = (threshold - a.value) / (b.value - a.value)
+                                return vertex(
+                                    "edge-${minOf(a.key, b.key)}-${maxOf(a.key, b.key)}",
+                                    a.x + t * (b.x - a.x), a.y + t * (b.y - a.y),
+                                )
+                            }
+
+                            /** Save each patch once and pair its directed edges with neighbouring patches. */
+                            fun append(polygon: List<Long>) {
+                                val offset = 5 * patchCount++
+                                patches[offset] = polygon.size.toLong()
+                                polygon.forEachIndexed { index, a ->
+                                    patches[offset + index + 1] = a
+                                    val b = polygon[(index + 1) % polygon.size]
+                                    val key = "${minOf(a, b)}-${maxOf(a, b)}"
+                                    val previous = edgeStarts[key]
+                                    if (previous == null) {
+                                        val edge = 2 * edgeCount++
+                                        edgeStarts[key] = edge + 1
+                                        boundary[edge] = a
+                                        boundary[edge + 1] = b
+                                    } else {
+                                        require(previous != 0L) { "The cloth contour has a nonmanifold edge." }
+                                        require(boundary[previous - 1] == b && boundary[previous] == a) {
+                                            "The cloth contour has an inconsistent shared edge direction."
+                                        }
+                                        boundary.remove(previous - 1)
+                                        boundary.remove(previous)
+                                        edgeStarts[key] = 0L
+                                    }
+                                }
+                                for (index in polygon.size + 1..4) patches[offset + index] = 0L
+                            }
+
+                            fun clip(first: ContourSample, second: ContourSample, centre: ContourSample) {
+                                val triangle = listOf(first, second, centre)
+                                val polygon = ArrayList<Long>(4)
+                                fun add(index: Long) {
+                                    if (polygon.lastOrNull() != index) polygon.add(index)
+                                }
+                                for (index in triangle.indices) {
+                                    val a = triangle[index]
+                                    val b = triangle[(index + 1) % 3]
+                                    val inside = a.value > threshold
+                                    if (inside) add(corner(a))
+                                    if (inside != (b.value > threshold)) add(intersection(a, b))
+                                }
+                                if (polygon.size > 1 && polygon.first() == polygon.last()) polygon.removeAt(polygon.lastIndex)
+                                if (polygon.size >= 3) append(polygon)
+                            }
+
+                            /** Use the Float32 admission test first, then promote for the source contour arithmetic. */
+                            fun scanRow(row: Int) {
+                                for (column in 0 until width - 1) {
+                                    val a = current[column]
+                                    val b = current[column + 1]
+                                    val c = next[column + 1]
+                                    val d = next[column]
+                                    if (a <= threshold32 && b <= threshold32 && c <= threshold32 && d <= threshold32) continue
+                                    activeCells++
+                                    val key = row.toLong() * width + column
+                                    val corners = listOf(
+                                        ContourSample(key, column - 0.5, row - 0.5, a.toDouble()),
+                                        ContourSample(key + 1, column + 0.5, row - 0.5, b.toDouble()),
+                                        ContourSample(key + width + 1, column + 0.5, row + 0.5, c.toDouble()),
+                                        ContourSample(key + width, column - 0.5, row + 0.5, d.toDouble()),
+                                    )
+                                    val inside = corners.map { it.value > threshold }
+                                    if (inside.all { it }) {
+                                        append(corners.map(::corner))
+                                        continue
+                                    }
+                                    val mean = corners.sumOf { it.value } / 4.0
+                                    val saddle = inside[0] == inside[2] && inside[1] == inside[3] && inside[0] != inside[1]
+                                    val centreValue = if (saddle && abs(mean - threshold) < saddleMargin) threshold - saddleMargin else mean
+                                    val centre = ContourSample(
+                                        gridCount + row.toLong() * (width - 1) + column,
+                                        column.toDouble(), row.toDouble(), centreValue,
+                                    )
+                                    for (index in corners.indices) clip(corners[index], corners[(index + 1) % 4], centre)
+                                }
+                            }
+
+                            for (row in 0 until height - 1) {
+                                storage.checkActive()
+                                next.fill(0.0f)
+                                if (row < imageHeight) {
+                                    for (column in 0 until imageWidth) {
+                                        val sample = mask(row, column)
+                                        require(sample.isFinite()) { "The saved embroidery mask contains a nonfinite sample." }
+                                        if (sample > threshold32) maskCells++
+                                        next[column + 1] = sample
+                                    }
+                                }
+                                scanRow(row)
+                                val previous = current
+                                current = next
+                                next = previous
+                            }
+
+                            require(patchCount > 0 && boundary.count > 0) { "The selected gold mask has no closed relief." }
+                            val pointRows = points.sequence(storage)
+                            val patchRows = patches.sequence(storage)
+                            val edgeRows = boundary.sequence(storage)
+                            try {
+                                val depth = (rise + embed).toFloat().toDouble()
+                                val count = Math.toIntExact(vertexCount)
+                                fun developed(index: Int): UV2 {
+                                    val record = 2L * (index % count)
+                                    val s = (pointRows[record + 1].toDouble() + surface.length / 2.0).coerceIn(0.0, surface.length)
+                                    val halfWidth = surface.width(s) / 2.0
+                                    val u = pointRows[record].toDouble().coerceIn(-halfWidth + inset, halfWidth - inset)
+                                    return UV2(u, s)
+                                }
+                                fun polygon(index: Long): List<Int> {
+                                    if (index < 2 * patchCount) {
+                                        val record = 5 * (index / 2)
+                                        val polygon = List(patchRows[record].toInt()) { corner ->
+                                            Math.toIntExact(patchRows[record + corner + 1])
+                                        }
+                                        // Raster Y runs opposite to physical developed arc. Bottom and top have opposite winds.
+                                        return if (index % 2 == 0L) polygon else polygon.asReversed().map { it + count }
+                                    }
+                                    val record = 2 * (index - 2 * patchCount)
+                                    val a = Math.toIntExact(edgeRows[record])
+                                    val b = Math.toIntExact(edgeRows[record + 1])
+                                    return listOf(b, a, a + count, b + count)
+                                }
+                                val relief = CarpetMesh(2 * vertexCount, 2 * patchCount + edgeRows.count / 2,
+                                    position = { index ->
+                                        val uv = developed(Math.toIntExact(index))
+                                        val offset = if (index < vertexCount) 0.0 else depth
+                                        surface.point(uv.u, uv.v, surface.half + offset - embed)
+                                    }, polygon = ::polygon, slot = { 0 },
+                                    uv = { _, _, index -> developed(index) }, smooth = false,
+                                ).capture(storage, mapOf(
+                                    region to { 1.0 },
+                                    "tenali.carpet.actual_embroidery_side_depth_m" to { index ->
+                                        if (index < vertexCount) 0.0 else depth
+                                    },
+                                ))
+                                return CarpetEmbroideryMesh(relief, patchCount, activeCells, maskCells)
+                            } finally {
+                                (edgeRows as? AutoCloseable)?.close()
+                                (patchRows as? AutoCloseable)?.close()
+                                (pointRows as? AutoCloseable)?.close()
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    for (pair in edges.values)
-        if (pair != null)
-            draft.face(pair.first, pair.second, pair.second + count, pair.first + count)
-    val obj = g.mesh(role, draft, material);
-    ctx.blender.properties.integer(obj, "actual_numeric_contour_face_count", polygons.size.toLong())
-    ctx.blender.properties.integer(obj, "actual_numeric_contour_active_cells", activeCells);
-    ctx.blender.properties.number(obj, "actual_numeric_contour_threshold", threshold)
-    var sourceCells = 0L;
-    for (row in 0L until imageHeight)
-        for (col in 0L until imageWidth)
-            if (field[row, col]>threshold32)
-                sourceCells++
-    ctx.blender.properties.integer(obj, "actual_source_mask_cells", sourceCells)
-    ctx.blender.properties.string(
-        obj,
-        "numeric_contour_policy",
-        "Linear scalar contours of genuine saved field; same image/physical bounds and stable entity. Shared boundary vertices and exposed outer walls only. No raster-cell staircase, internal side walls, source colour projection or pattern redraw."
-    )
-    return obj
 }

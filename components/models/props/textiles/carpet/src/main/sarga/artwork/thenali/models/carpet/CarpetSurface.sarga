@@ -1,76 +1,85 @@
 package artwork.thenali.models.carpet
 
-import kotlin.math.*
-import artwork.thenali.geometry.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.foundation.math.model.*
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+import kotlin.math.sqrt
 
-// [TEN001-05] Pure Binary64 equivalent of the source NumPy interpolated support field.
-// Values remain the receiving schema's immutable configuration, never a new value class.
-internal class CarpetSurface(private val values: ConfigurationRecord) {
-    val length = values.metres("developed_length_m");
-    val half = values.metres("cloth_total_thickness_m") / 2.0
-    val arc = values.metreScalars("centreline_top_developed_s_m")
-    private val carrier = values.metrePairs("centreline_mid_surface_yz_m")
-    private val knots = values.metrePairs("width_profile_y_m")
-    private val hump = values.record("source_landing_support_envelope")
-    private val height = hump.metres("raised_support_top_z_m") - hump.metres("stone_top_z_m")
-    private val centre = hump.metreScalars("centre_xy_m");
-    private val dimensions = hump.metreScalars("source_gold_bbox_width_depth_m")
-    private val padding = hump.metreScalars("transition_padding_xy_m")
-    private fun smooth(t: Double) = t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
-    private fun weight(a: Double, h: Double, p: Double) = 1.0 - smooth(((abs(a) - h) / p).coerceIn(0.0, 1.0))
-    private fun interpolate(at: Double, x: (Long) -> Double, y: (Long) -> Double, count: Long): Double {
-        if (at<x(0L))
-            return y(0L);
-        if (at>x(count - 1L))
-            return y(count - 1L)
-        var lo = 0L;
-        var hi = count - 1L
-        while (hi - lo>1L) {
-            val mid = (lo + hi) / 2L;
-            if (x(mid) <= at)
-                lo = mid else hi = mid
-        }
-        if (at == x(lo))
-            return y(lo);
-        if (at == x(hi))
-            return y(hi)
-        // NumPy interp's direct slope formula; this is not a normalized profile.
-        val slope = (y(hi) - y(lo)) / (x(hi) - x(lo));
-        return slope * (at - x(lo)) + y(lo)
+/**
+ * Evaluates the continuous centreline from the authored station and height tables. The narrow
+ * landing support lifts the centre of the cloth, and a finite-difference normal carries all
+ * layers through the same measured stair folds.
+ */
+internal class CarpetSurface(values: Measurements, schema: CarpetSchema) {
+    val length = values[schema.length].value.inMeters()
+    val half = values[schema.thickness].value.inMeters() / 2.0
+    private val stations = lengths(values[schema.stations].value)
+    private val worldY = component(values[schema.centreline].value, 0)
+    private val worldZ = component(values[schema.centreline].value, 1)
+    private val widthY = component(values[schema.widthProfile].value, 0)
+    private val widthM = component(values[schema.widthProfile].value, 1)
+    val rows get() = stations.size
+
+    private val landing = values[schema.landing].value
+    private val padding = lengths(landing.get(schema.landingFields.padding))
+    private val centre = lengths(landing.get(schema.landingFields.centre))
+    private val span = lengths(landing.get(schema.landingFields.extent))
+    private val lift = landing.get(schema.landingFields.support).inMeters() - landing.get(schema.landingFields.base).inMeters()
+    val step = values[schema.resolution].value.get(schema.resolutionFields.step).inMeters()
+
+    init {
+        require(length > 0.0 && half > 0.0 && step > 0.0 && padding.all { it > 0.0 })
+        require(stations.size == worldY.size && stations.size == worldZ.size)
+        require(stations.first() == 0.0 && stations.last() == length)
+        require((1 until stations.size).all { stations[it] > stations[it - 1] })
+        require((1 until widthY.size).all { widthY[it] > widthY[it - 1] })
     }
-    private fun yAt(s: Double) = interpolate(s, {
-        arc[it]
-    }, {
-        carrier[it].x
-    }, arc.size)
-    private fun zAt(s: Double) = interpolate(s, {
-        arc[it]
-    }, {
-        carrier[it].y
-    }, arc.size)
-    fun width(s: Double): Double {
-        val y = yAt(s);
-        return interpolate(y, {
-            knots[it].x
-        }, {
-            knots[it].y
-        }, knots.size)
+
+    /** Returns the exact source station without recomputing its arc length. */
+    fun station(row: Int) = stations[row]
+
+    /** Resolves the measured cloth width from its world-Y profile. */
+    fun width(s: Double) = interpolate(interpolate(s, stations, worldY), widthY, widthM)
+
+    /** Offsets the neutral surface along the same oriented normal used by the original builder. */
+    fun point(u: Double, s: Double, offset: Double): Vec3 {
+        val center = midpoint(u, s)
+        val du = midpoint(u + step, s) - midpoint(u - step, s)
+        val ds = midpoint(u, minOf(s + step, length)) - midpoint(u, maxOf(s - step, 0.0))
+        val normal = du.cross(ds)
+        return center + (normal / sqrt(normal.dot(normal))) * offset
     }
-    private fun midpoint(u: Double, s: Double): Vector3d {
-        val y = yAt(s);
-        var z = zAt(s)
-        z -= height * weight(y - centre[1L], dimensions[1L] / 2.0, padding[1L]) * (1.0 - weight(u - centre[0L], dimensions[0L] /
-            2.0, padding[0L]));
-        return Vector3d(u, y, z)
+
+    /** The measured landing support feathers in both axes without altering the width or UV path. */
+    private fun midpoint(u: Double, s: Double): Vec3 {
+        val y = interpolate(s, stations, worldY)
+        val correction = lift * weight(y - centre[1], span[1] / 2.0, padding[1]) *
+            (1.0 - weight(u - centre[0], span[0] / 2.0, padding[0]))
+        return Vec3(u, y, interpolate(s, stations, worldZ) - correction)
     }
-    fun point(u: Double, s: Double, offset: Double): Vector3d {
-        val e = values.record("resolution").metres("surface_derivative_step_m");
-        val c = midpoint(u, s)
-        val du = midpoint(u + e, s) - midpoint(u - e, s);
-        val dv = midpoint(u, min(s + e, length)) - midpoint(u, max(s - e, 0.0))
-        val normal = du.cross(dv);
-        return c + normal / normal.length * offset
+
+    private fun weight(distance: Double, radius: Double, transition: Double): Double {
+        val t = ((abs(distance) - radius) / transition).coerceIn(0.0, 1.0)
+        return 1.0 - t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
     }
+
+    /** The same endpoint-clamped interpolation as the authored NumPy tables. */
+    private fun interpolate(at: Double, x: DoubleArray, y: DoubleArray): Double {
+        if (at <= x.first()) return y.first()
+        if (at >= x.last()) return y.last()
+        val found = x.binarySearch(at)
+        if (found >= 0) return y[found]
+        val upper = -found - 1
+        val lower = upper - 1
+        val slope = (y[upper] - y[lower]) / (x[upper] - x[lower])
+        return (at - x[lower]) * slope + y[lower]
+    }
+
+    private fun lengths(rows: LargeSequence<Length>) =
+        DoubleArray(Math.toIntExact(rows.count)) { rows[it.toLong()].inMeters() }
+
+    private fun component(rows: LargeSequence<LargeSequence<Length>>, index: Long) =
+        DoubleArray(Math.toIntExact(rows.count)) { rows[it.toLong()][index].inMeters() }
 }

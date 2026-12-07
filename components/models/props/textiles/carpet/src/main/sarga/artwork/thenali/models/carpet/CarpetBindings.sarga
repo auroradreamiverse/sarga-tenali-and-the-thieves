@@ -1,0 +1,79 @@
+package artwork.thenali.models.carpet
+
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.sqrt
+
+/** The four rolled pipes and four sewn strips sampled from the carrier's measured surface. */
+internal class CarpetBindings(
+    private val surface: CarpetSurface,
+    private val inset: Double,
+    private val width: Double,
+    private val radius: Double,
+    private val surfaceEmbed: Double,
+    private val stripEmbed: Double,
+    private val stripRelief: Double,
+    private val segments: Int,
+    private val endSamples: Int,
+) {
+    private val half = surface.half
+
+    init {
+        require(inset >= 0.0 && width > 0.0 && radius > 0.0 && surfaceEmbed >= 0.0)
+        require(stripEmbed >= 0.0 && stripRelief > 0.0 && segments >= 3 && endSamples >= 2)
+    }
+
+    /** Follow each original developed station and use its across-surface derivative as the roll axis. */
+    fun sideRoll(sign: Int): CarpetMesh {
+        require(sign == -1 || sign == 1)
+        val e = surface.step
+        val frames = List(surface.rows) { row ->
+            val s = surface.station(row)
+            val u = sign * (surface.width(s) / 2.0 - inset)
+            val centre = surface.point(u, s, half - surfaceEmbed)
+            val across = surface.point(u + e, s, half) - surface.point(u - e, s, half)
+            val normal = (surface.point(u, s, half + e) - surface.point(u, s, half)) / e
+            CarpetBindingFrame(centre, normalized(across), normal)
+        }
+        return carpetRoll(frames, radius, segments)
+    }
+
+    /** Trace an end roll at its exact first or last station with the source surface-normal axis. */
+    fun endRoll(atEntry: Boolean): CarpetMesh {
+        val s = if (atEntry) 0.0 else surface.length
+        val uMax = surface.width(s) / 2.0 - inset
+        val frames = List(endSamples) { index ->
+            val u = carpetSpacing(-uMax, uMax, endSamples, index)
+            val centre = surface.point(u, s, half - surfaceEmbed)
+            val normal = (surface.point(u, s, half + 0.001) - surface.point(u, s, half)) / 0.001
+            val tangent = normalized(normal.cross(Vec3(1.0, 0.0, 0.0)))
+            CarpetBindingFrame(centre, tangent, normal)
+        }
+        return carpetRoll(frames, radius, segments)
+    }
+
+    /** Sew the side strip in the same UV domain as the cloth, immediately inside each edge roll. */
+    fun sideStrip(sign: Int): CarpetMesh {
+        require(sign == -1 || sign == 1)
+        val coordinates = List(surface.rows) { row ->
+            val s = surface.station(row)
+            val edge = surface.width(s) / 2.0 - inset
+            UV2(sign * (edge - width), s) to UV2(sign * edge, s)
+        }
+        return carpetStrip(surface, coordinates, -stripEmbed, stripRelief)
+    }
+
+    /** Keep each end strip inside the cloth carrier exactly one measured binding width. */
+    fun endStrip(atEntry: Boolean): CarpetMesh {
+        val s = if (atEntry) 0.0 else surface.length
+        val inside = if (atEntry) s + width else s - width
+        val uMax = surface.width(s) / 2.0 - width
+        val coordinates = List(endSamples) { index ->
+            val u = carpetSpacing(-uMax, uMax, endSamples, index)
+            UV2(u, s) to UV2(u, inside)
+        }
+        return carpetStrip(surface, coordinates, -stripEmbed, stripRelief)
+    }
+
+    private fun normalized(direction: Vec3): Vec3 = direction / sqrt(direction.dot(direction))
+}

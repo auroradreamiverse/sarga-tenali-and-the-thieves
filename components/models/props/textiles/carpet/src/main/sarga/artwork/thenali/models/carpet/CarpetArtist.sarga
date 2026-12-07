@@ -1,223 +1,189 @@
 package artwork.thenali.models.carpet
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.ArtworkInput
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.graphs.model.ResolvedShaderGroupCall
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ResolvedMaterialAppearance
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageObservationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSourceReadback
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SavedImageSelection
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.HexFormat
+import kotlin.math.abs
 
+internal const val carrierRole = "cloth.continuous_six_fold_closed_carrier"
+internal const val embroideryRole = "embroidery.actual_saved_gold_field"
 
+internal fun carpetSideRole(sign: Int) = if (sign < 0) "-1" else "+1"
 
-class CarpetArtist(val art:BlenderArtwork,val v:BoundSourceView,val root:ArtworkCollection,
-    val materials:Map<String,MaterialInput>,val componentId:String) {
-    private val g=art.forms.metric(MetricFormDefaults(root,componentId,"1.0.0",v.text("entity_namespace"),materials,
-        uv=NativeDominantPlaneMetres,normals=RecalculateExterior,edgeFinish=MeasuredLiveBevelThenWeightedNormals))
-    suspend fun compose() {
-        val contract = v.record("saved_geometry_surface_contract");
-        val binding = v.record("saved_region_binding");
-        val surface = CarpetArtistSurface(v)
-        val length = surface.length;
-        val half = surface.half;
-        val arc = surface.arc;
-        val resolution = v.record("resolution")
-        // [TEN001-06] Every carrier/embroidery/binding part is a closed outward solid.
-        suspend fun solid(obj:ArtworkObject):ArtworkObject {
-    art.topology.cleanClosedPositive(obj,ClosedPositiveSpec(recalculateNormals=true,minimumVolume=1e-14,attributes=PreserveOrFail));return obj
-}
-        suspend fun attribute(obj:ArtworkObject,name:String,value:Double) {
-    art.attributes.write(obj,AttributeSpec.PointScalar(name,art.fields.literal(value)))
-}
-        fun native(p: MetreVector3) = MetreVector3.binary32(p.x, p.y, p.z)
-        fun linspace(start: Double, stop: Double, count: Long, index: Long) = if (index == count - 1L) stop else start +
-        index * ((stop - start) / (count - 1L))
-        // [TEN001-07] One closed continuous carrier; pile/backing split only on real side regions.
-        val nu = resolution.count("across_subdivisions");
-        val nv = arc.size - 1L;
-        val widths=arc.map { s -> surface.width(s) }
-        val field=MetricSurfaceField.Indexed { j,i,offset ->
-            val u=linspace(-.5,.5,nu+1L,i)*widths[j];surface.point(u,arc[j],offset) }
-        val carrier=art.solids.surface(field,SurfaceSampling.ClosedLayeredGrid(nu,nv,
-            frontMetres=half,backMetres= -half,sideLayerMetres= -half+v.metres("backing_thickness_m"),
-            ordering=SourceLayerThenRowThenColumn,frontAndUpperSideSlot=0L,backAndLowerSideSlot=1L,
-            uv=MetricUVField.Indexed { j,i -> MetreVector2(linspace(-.5,.5,nu+1L,i)*widths[j],arc[j]) }))
-        val cloth=solid(g.mesh("cloth.continuous_six_fold_closed_carrier",carrier,"crimson_pile",true))
-        art.appearance.appendMaterial(cloth,materials.getValue("woven_backing"))
-        attribute(cloth, binding.text("geometry_embroidery_attribute"), 1.0);
-        art.assemblies.properties.integer(cloth, "actual_carrier_rows", arc.size);
-        art.assemblies.properties.integer(cloth, "actual_stair_fold_count", 6L)
-        art.assemblies.properties.number(cloth, "physical_backing_thickness_m", v.metres("backing_thickness_m"));
-        art.assemblies.properties.number(cloth, "physical_pile_thickness_m", v.metres("pile_height_m"))
-        art.assemblies.properties.string(cloth, "uv_policy", "Actual continuous developed metres; no fold reset or glyph scaling");
-        art.assemblies.properties.number(cloth, "actual_backing_clearance_m", v.metres("surface_clearance_m"))
-        // [TEN001-08] Traverse the genuine saved Material's complete nested image trees.
-        val dimensions=contract.counts("field_dimensions_px")
-        val image=art.images.requireMaterialImage(MaterialImageSelectionSpec(materials.getValue("crimson_pile"),
-            entityProperty="aurora_entity_id",entity=contract.text("mask_image_entity_id"),traverseNestedGroups=true,
-            distinctNativeIdentity=true,exactCount=1L,requirePacked=true,colourSpace="Non-Color",width=dimensions[0L],height=dimensions[1L]))
-        val data=art.images.readRawFloat32RGBA(image,RawPixelReadSpec(flipVertical=true,detached=true))
-        val field = data.channel(0);
-        val physical = contract.metreScalars("physical_bounds_x_s_m");
-        val xmin = physical[0L];
-        val xmax = physical[1L];
-        val smax = physical[3L];
-        require(abs(smax - length)<1e-8)
-        val embroidery = v.record("embroidery_geometry");
-        val threshold = embroidery.scalar("mask_threshold")
-        val relief=g.mesh("embroidery.actual_saved_gold_field",art.details.scalarContourRelief(MetricScalarContourReliefSpec(field,
-            physicalWidth=xmax-xmin,physicalHeight=length,depth=contract.metres("gold_relief_m")+embroidery.metres("carrier_embed_m"),
-            threshold=threshold,saddleMargin=embroidery.scalar("saddle_value_margin"),method=Float32BilinearSaddleSafeContourV1)),"gold_yarn")
-        // [TEN001-11] Read native Float32 mesh coordinates back as Binary64, then apply
-        // the original surface mapping, boundary inset and exact developed-metre UV.
-        val sourceFlat=art.observations.metrePositions(relief,PositionReadSpec.NativeFloat32ToBinary64Detached)
-        val mappedU=sourceFlat.map { p -> val s=(p.z+length/2).coerceIn(0.0,length);val width=surface.width(s)
-            p.x.coerceIn(-width/2+embroidery.metres("boundary_inset_m"),width/2-embroidery.metres("boundary_inset_m")) }
-        val mappedS=sourceFlat.map { p -> (p.z+length/2).coerceIn(0.0,length) }
-        art.topology.mapIndexedMetrePositions(relief) { index,p ->
-            surface.point(mappedU[index],mappedS[index],half-p.y-embroidery.metres("carrier_embed_m")) }
-        art.placements.setMetricFrame(relief,MetricMatrix4.identity())
-        art.uv.projectField(relief,MetricUVField.IndexedVertex { index -> MetreVector2(mappedU[index],mappedS[index]) })
-        solid(relief)
-        art.attributes.write(relief,AttributeSpec.PointScalar("tenali.carpet.actual_embroidery_side_depth_m",
-            IndexedScalarField { index -> -sourceFlat[index].y }))
-        attribute(relief, binding.text("geometry_embroidery_attribute"), 1.0)
-        art.assemblies.properties.string(
-            relief,
-            "source_mask_entity_id",
-            art.assemblies.properties.string(image, "aurora_entity_id")
-        );
-        art.assemblies.properties.string(
-            relief,
-            "source_mask_float32_sha256",
-            art.images.rawPixelDigest(data,PixelDigestSpec.Float32RGBA(LittleEndian))
+/**
+ * Realizes the exact carrier, raised embroidery, rolls and sewn strips in their source order. The
+ * selected texture is the very same typed group used in the admitted pile material's shader graph.
+ */
+internal class CarpetArtist(
+    private val art: BlenderArtwork,
+    private val schema: CarpetSchema,
+    private val root: OwnedCollectionRef,
+    private val materials: Map<String, ArtworkMaterial>,
+    private val roles: Map<String, RoleFamily>,
+) {
+    private val values = art.measurements
+    private val storage = requireNotNull(DescriptorRowAccess.context(values).storage)
+
+    /** Build the two-material carrier, read the admitted gold field, then lay the four binding pairs. */
+    suspend fun compose(texture: ArtworkInput<ArtworkTextureGroup>) {
+        val surface = CarpetSurface(values, schema)
+        val counts = values[schema.resolution].value
+        val resolution = schema.resolutionFields
+        val region = values[schema.region].value
+        val regionFields = schema.regionFields
+        val attribute = region.get(regionFields.attribute)
+        val raised = region.get(regionFields.raised).value
+        require(region.get(regionFields.type) == "FLOAT" && region.get(regionFields.domain) == "POINT" &&
+            region.get(regionFields.missing).value == 0.0 && raised == 1.0)
+
+        val backing = values[schema.backing].value.inMeters()
+        val pile = values[schema.pile].value.inMeters()
+        val carrier = carpetCarrier(surface, Math.toIntExact(counts.get(resolution.across)), backing)
+        val carrierMesh = carrier.capture(storage, mapOf(attribute to { raised }))
+        write(carrierRole, carrierMesh, listOf("crimson_pile", "woven_backing"), roleProperties(
+            property("actual_carrier_rows", NativeMetadataType.Integer, constant(surface.rows.toLong())),
+            property("actual_stair_fold_count", NativeMetadataType.Integer, constant(6L)),
+            scalar("physical_backing_thickness_m", backing),
+            scalar("physical_pile_thickness_m", pile),
+            scalar("actual_backing_clearance_m", values[schema.clearance].value.inMeters()),
+            property("uv_policy", NativeMetadataType.Text, constant("Actual continuous developed metres; no fold reset or glyph scaling")),
+        ))
+
+        val imageEntity = writeEmbroidery(surface, attribute, texture)
+        val edge = values[schema.edge].value
+        val keys = schema.edgeFields
+        val radius = edge.get(keys.radius).inMeters()
+        val width = edge.get(keys.width).inMeters()
+        val bindings = CarpetBindings(surface, edge.get(keys.inset).inMeters(), width, radius,
+            edge.get(keys.embed).inMeters(), edge.get(keys.stripEmbed).inMeters(), edge.get(keys.stripRelief).inMeters(),
+            Math.toIntExact(counts.get(resolution.ring)), Math.toIntExact(counts.get(resolution.ends)))
+        val rolled = roleProperties(
+            scalar("actual_closed_rolled_binding_radius_m", radius),
+            property("actual_metric_edge_uv", NativeMetadataType.Boolean, constant(true)),
         )
-        var cells = 0L;
-        for (row in 0L until field.height)
-            for (col in 0L until field.width)
-                if (field[row, col]>threshold.toFloat())
-                    cells++
-        art.assemblies.properties.integer(relief, "actual_source_mask_cells", cells);
-        art.assemblies.properties.integer(
-            relief,
-            "actual_central_motif_count",
-            v.metreScalars("central_motif_developed_centres_m").size
-        )
-        art.assemblies.properties.number(relief, "actual_applique_height_above_pile_m", contract.metres("gold_relief_m"));
-        art.assemblies.properties.boolean(relief, "no_model_pattern_redraw", true)
-        // [TEN001-12] Closed rolled piping, physical arc-length UV and corrected corner seam.
-        val edge = v.record("edge_geometry");
-        val n = resolution.count("edge_ring_segments");
-        val radius = edge.metres("rolled_radius_m");
-        val ringPitch = 2.0 * radius * sin(PI / n)
-        suspend fun pipe(role:String,centres:List<MetreVector3>,axesU:List<MetreVector3>,axesN:List<MetreVector3>) {
-    val lengths=art.paths.accumulatedMetricLengths(centres)
-    val field=MetricSurfaceField.Indexed { j,theta -> centres[j]+(axesU[j]*cos(theta)+axesN[j]*sin(theta))*radius }
-    val shape=art.solids.surface(field,SurfaceSampling.IndexedRows(centres.size,n,vRange=0.0..2*PI,wrapV=true,caps=Flat,
-        uv=MetricUVField.Indexed { j,k -> MetreVector2(k*ringPitch,lengths[j]) },seamU=n*ringPitch))
-    val obj=solid(g.mesh(role,shape,"gold_yarn",true))
-    art.assemblies.properties.number(obj,"actual_closed_rolled_binding_radius_m",radius)
-    art.assemblies.properties.boolean(obj,"actual_metric_edge_uv",true)
-}
-        fun normalized(p: MetreVector3) = p / p.length
-        for (sign in listOf(-1, 1)) {
-            val centres = mutableListOf<MetreVector3>();
-            val axes = mutableListOf<MetreVector3>();
-            val normals = mutableListOf<MetreVector3>();
-            val e = resolution.metres("surface_derivative_step_m")
-            for (j in 0L until arc.size) {
-                val u = sign * (widths[j] / 2.0 - edge.metres("binding_inset_m"));
-                val s = arc[j]
-                centres.add(surface.point(u, s, half - edge.metres("surface_embed_m")));
-                axes.add(normalized(surface.point(u + e, s, half) - surface.point(u - e, s, half)));
-                normals.add((surface.point(u, s, half + e) - surface.point(u, s, half)) / e)
+        val flat = roleProperties(scalar("actual_flat_binding_width_m", width))
+
+        for (sign in listOf(-1, 1)) writeGold("binding.side.${carpetSideRole(sign)}", bindings.sideRoll(sign), rolled)
+        writeGold("binding.entry", bindings.endRoll(atEntry = true), rolled)
+        writeGold("binding.stage_end", bindings.endRoll(atEntry = false), rolled)
+        for (sign in listOf(-1, 1)) writeGold("binding.sewn_flat_side.${carpetSideRole(sign)}", bindings.sideStrip(sign), flat)
+        writeGold("binding.sewn_flat_entry", bindings.endStrip(atEntry = true), flat)
+        writeGold("binding.sewn_flat_stage_end", bindings.endStrip(atEntry = false), flat)
+
+        art.assemblies.applyProperties(root, roleProperties(
+            property("actual_complete_carpet_count", NativeMetadataType.Integer, constant(1L)),
+            property("actual_motif_count", NativeMetadataType.Integer, constant(values[schema.motifs].value.count)),
+            property("actual_stair_fold_count", NativeMetadataType.Integer, constant(6L)),
+            property("actual_source_mask_entity_id", NativeMetadataType.Text, constant(imageEntity)),
+        ))
+    }
+
+    /** Follow the pile material's exact group address and hash the same top-down RGBA words as bpy. */
+    private suspend fun writeEmbroidery(
+        surface: CarpetSurface, attribute: String, texture: ArtworkInput<ArtworkTextureGroup>,
+    ): String {
+        val field = values[schema.goldField].value
+        val controls = schema.goldFields
+        val group = texture.single()
+        val appearances = materials.getValue("crimson_pile").descriptor.appearance as ResolvedMaterialAppearance.Surface
+        val calls = appearances.graph.nodes.filterIsInstance<ResolvedShaderGroupCall>()
+        require(calls.any { it.source.address == group.address }) { "The saved pile material does not use this gold field." }
+        val image = checkNotNull(group.descriptor.imageTextureNodes().firstOrNull()?.second)
+        val expectedImage = field.get(controls.image)
+        require(image.localId.value == expectedImage && group.address.localId.value == field.get(controls.texture)) {
+            "The pile shader does not use the exact authored gold group and packed image."
+        }
+        val bounds = field.get(controls.bounds)
+        val width = bounds[1].inMeters() - bounds[0].inMeters()
+        require(abs(bounds[3].inMeters() - surface.length) < 1e-8 && bounds[2].inMeters() == 0.0 &&
+            field.get(controls.mask) == 0L && field.get(controls.motifs) == values[schema.motifs].value.count)
+        val dimensions = field.get(controls.pixels)
+        val pixelWidth = Math.toIntExact(dimensions[0])
+        val pixelHeight = Math.toIntExact(dimensions[1])
+        val channels = RasterChannel.entries
+        val observation = art.images.observe(texture, SavedImageSelection.FirstImageTextureInNativeOrder,
+            ImageObservationSpec(
+                ImageSourceReadback.NativeFloat32RGBAReadbackV1, LargeSequence.inline(channels),
+                extent = ArtistValues.pixelExtent(ArtistValues.literal(pixelWidth.toLong()), ArtistValues.literal(pixelHeight.toLong())),
+                nativeColourSpace = ImageColourSpace.NonColor,
+            ))
+        val pixels = channels.map { observation.channel(it).nativeSamples() }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val settings = values[schema.embroidery].value
+        val keys = schema.embroideryFields
+        val threshold = settings.get(keys.threshold).value
+        val rise = field.get(controls.relief).inMeters()
+        val rowBytes = Math.multiplyExact(pixelWidth, channels.size * Float.SIZE_BYTES)
+
+        // Blender supplies bottom-up rows. Feed the original source's top-down red mask to the contour
+        // and update the SHA-256 with every original channel word in that same row order.
+        val relief = storage.capacity.reserve("resident", rowBytes.toLong()).use {
+            val rowBuffer = ByteBuffer.allocate(rowBytes).order(ByteOrder.LITTLE_ENDIAN)
+            storage.withVerifiedBufferReads {
+                carpetEmbroidery(storage, surface, pixelWidth, pixelHeight, mask = { row, column ->
+                    val ordinal = (pixelHeight - 1L - row) * pixelWidth + column
+                    val red = pixels[0][ordinal]
+                    rowBuffer.putInt(red.toRawBits())
+                    for (channel in 1 until channels.size) rowBuffer.putInt(pixels[channel][ordinal].toRawBits())
+                    if (column == pixelWidth - 1) {
+                        digest.update(rowBuffer.array())
+                        rowBuffer.clear()
+                    }
+                    red
+                }, physicalWidth = width, threshold = threshold, saddleMargin = settings.get(keys.saddle).value,
+                    rise = rise, embed = settings.get(keys.embed).inMeters(), inset = settings.get(keys.boundaryInset).inMeters(),
+                    region = attribute)
             }
-            pipe("binding.side." + (if (sign>0) "+1" else "-1"), centres, axes, normals)
         }
-        for ((label, s) in listOf("entry" to 0.0, "stage_end" to length)) {
-            val count = resolution.count("end_binding_samples");
-            val lo = -surface.width(s) / 2.0 + edge.metres("binding_inset_m");
-            val hi = surface.width(s) / 2.0 - edge.metres("binding_inset_m")
-            val centres = mutableListOf<MetreVector3>();
-            val tangents = mutableListOf<MetreVector3>();
-            val normals = mutableListOf<MetreVector3>()
-            for (i in 0L until count) {
-                val u = linspace(lo, hi, count, i);
-                val normal = (surface.point(u, s, half + 0.001) - surface.point(u, s, half)) / 0.001
-                centres.add(surface.point(u, s, half - edge.metres("surface_embed_m")));
-                normals.add(normal);
-                tangents.add(normalized(normal.cross(MetreVector3(1.0, 0.0, 0.0))))
-            }
-            pipe("binding.$label", centres, tangents, normals)
-        }
-        // [TEN001-13] Separate closed sewn flat strips use the same continuous carrier.
-        suspend fun boundStrip(role:String,rows:List<Pair<MetreVector2,MetreVector2>>) {
-    val field=MetricSurfaceField.Indexed { j,i,offset -> val q=if(i==0L)rows[j].first else rows[j].second;surface.point(q.x,q.y,offset) }
-    val shape=art.solids.surface(field,SurfaceSampling.ClosedLayeredGrid(1L,rows.size-1L,
-        frontMetres=half+edge.metres("flat_strip_relief_m"),backMetres=half-edge.metres("flat_strip_embed_m"),
-        ordering=SourceLayerThenRowThenColumn,uv=MetricUVField.Indexed { j,i -> if(i==0L)rows[j].first else rows[j].second }))
-    val obj=solid(g.mesh(role,shape,"gold_yarn",true))
-    art.assemblies.properties.number(obj,"actual_flat_binding_width_m",edge.metres("binding_width_m"))
-}
-        for (sign in listOf(-1, 1)) {
-            val rows = (0L until arc.size).map {
-                j -> MetreVector2(
-                    sign * (
-                        widths[j] / 2.0 - edge.metres("binding_inset_m") - edge.metres("binding_width_m")
-                    ),
-                    arc[j]
-                ) to MetreVector2(sign * (widths[j] / 2.0 - edge.metres("binding_inset_m")), arc[j])
-            }
-            boundStrip("binding.sewn_flat_side." + (if (sign>0) "+1" else "-1"), rows)
-        }
-        for (
-            (label, s, sign) in listOf(Triple("entry", 0.0, 1), Triple("stage_end", length, -1))
-        ) {
-            val count = resolution.count("end_binding_samples");
-            val lo = -surface.width(s) / 2.0 + edge.metres("binding_width_m");
-            val hi = surface.width(s) / 2.0 - edge.metres("binding_width_m")
-            val rows = (0L until count).map {
-                i -> val u = linspace(lo, hi, count, i);
-                MetreVector2(u, s) to MetreVector2(u, s + sign * edge.metres("binding_width_m"))
-            };
-            boundStrip("binding.sewn_flat_$label", rows)
-        }
-        // [TEN001-14] Whole-asset identity/counts retain the exact original constants.
-        for (obj in root.allObjects)
-            art.assemblies.properties.string(
-                obj,
-                "aurora_whole_asset_owner",
-                art.assemblies.properties.string(root, "aurora_entity_id")
-            )
-        require(
-            root.allObjects.map {
-                art.assemblies.properties.string(it, "aurora_entity_id")
-            }.toSet().size == root.allObjects.size
-        )
-        art.assemblies.properties.integer(root, "actual_complete_carpet_count", 1L);
-        art.assemblies.properties.integer(root, "actual_motif_count", 28L);
-        art.assemblies.properties.integer(root, "actual_stair_fold_count", 6L)
-        art.assemblies.properties.string(
-            root,
-            "actual_source_mask_entity_id",
-            art.assemblies.properties.string(image, "aurora_entity_id")
-        );
-        art.assemblies.properties.recordAsJson(
-            root,
-            "placement_interface_json",
-            v.record("placement_interface"),
-            StructuredEncoding.PYTHON_JSON_SORTED_UTF8
-        )
+        write(embroideryRole, relief.mesh, listOf("gold_yarn"), roleProperties(
+            property("actual_numeric_contour_face_count", NativeMetadataType.Integer, constant(relief.patchCount)),
+            property("actual_numeric_contour_active_cells", NativeMetadataType.Integer, constant(relief.activeCells)),
+            property("actual_source_mask_cells", NativeMetadataType.Integer, constant(relief.maskCells)),
+            property("actual_central_motif_count", NativeMetadataType.Integer, constant(values[schema.motifs].value.count)),
+            scalar("actual_numeric_contour_threshold", threshold),
+            scalar("actual_applique_height_above_pile_m", rise),
+            property("source_mask_entity_id", NativeMetadataType.Text, constant(expectedImage)),
+            property("source_mask_float32_sha256", NativeMetadataType.Text, constant(HexFormat.of().formatHex(digest.digest()))),
+            property("no_model_pattern_redraw", NativeMetadataType.Boolean, constant(true)),
+            property("numeric_contour_policy", NativeMetadataType.Text, constant(
+                "Linear scalar contours of genuine saved field; same image/physical bounds and stable entity. " +
+                    "Shared boundary vertices and exposed outer walls only. No raster-cell staircase, internal side walls, source colour projection or pattern redraw."
+            )),
+        ))
+        return expectedImage
+    }
 
+    private fun scalar(key: String, value: Double) = property(key, NativeMetadataType.Scalar, constant(FiniteScalar(value)))
+
+    private suspend fun writeGold(name: String, mesh: CarpetMesh, properties: RoleProperties) =
+        write(name, mesh.capture(storage), listOf("gold_yarn"), properties)
+
+    private suspend fun write(name: String, mesh: MeshData, slots: List<String>, properties: RoleProperties) {
+        art.createMesh(mesh, carpetSpace, roles.getValue(name).at(values, 0), root, slots.map(materials::getValue), properties)
     }
 }
