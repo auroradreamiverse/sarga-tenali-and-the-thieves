@@ -1,32 +1,34 @@
 package artwork.thenali.textures.roof_gilt_microfinish_texture
 
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.ConfigurationFormat
-import aurora.dreamiverse.sarga.creative.components.data.model.SchemaDataEncoding
-import aurora.dreamiverse.sarga.creative.components.data.operation.DataSchemas
-import aurora.dreamiverse.sarga.creative.components.schema.model.ComponentOwner
-import aurora.dreamiverse.sarga.creative.foundation.model.CreativeContext
-import aurora.dreamiverse.sarga.creative.foundation.model.CreativeModel
-import aurora.dreamiverse.sarga.creative.foundation.model.CreativeModelProvider
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.ResourceKind
-import java.nio.file.Files
-import java.security.MessageDigest
-import java.util.HexFormat
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.operation.providedBlenderArtistProfile
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.registerComponentAuthor
+import aurora.dreamiverse.sarga.contracts.core.resources.model.ResourceKind
+import aurora.dreamiverse.sarga.libraries.components.component.model.ComponentAuthorDefaults
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.component.model.PublicationPolicy
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentOwner
+import aurora.dreamiverse.sarga.libraries.core.registry.CreativeExtension
+import aurora.dreamiverse.sarga.libraries.core.registry.RegistryBuilder
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeContext
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModel
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModelProvider
 
+/** Registers the metric gilt finish author and its original measurement schema under the Blender profile. */
+class RoofGiltMicrofinishLibrary : CreativeExtension {
+    override fun register(registry: RegistryBuilder) {
+        val profile = registry.freeze().providedBlenderArtistProfile()
+        val defaults = ComponentAuthorDefaults(profile.reference, PublicationPolicy.Contribution(MetadataPolicy.None))
+        val owner = ComponentOwner.ProjectLocal("artwork.thenali.court-roof-gilt-microfinish-texture", "1.0.0")
+        registry.registerComponentAuthor(
+            ::RoofGiltMicrofinishTexture, RoofGiltMicrofinishTextureSchema::class, owner, roofGiltId, 1, defaults,
+        )
+    }
+}
+
+/** Declares the exact measurement document used by the source gilt recipe. */
 class RoofGiltMicrofinishProvider : CreativeModelProvider {
     override fun buildModel(context: CreativeContext): CreativeModel = context.model(roofGiltId) {
-        val path = "src/main/resources/measurement-sets/court-roof-gilt-microfinish-texture/surface-parameters/court_roof_gilt_microfinish_texture.json"
-        val bytes = Files.readAllBytes(context.invocationRoot.resolve(path))
-        val pin = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        check(pin == "bdb4c3d21408f05c14acb9a2568aad1b914ecbfb8011c6d36a2bf9db9e732eda") {
-            "The roof gilt controls differ from the authored measurement"
-        }
-        val schema = DataSchemas.prepare(RoofGiltMicrofinishTextureSchema::class,
-            ComponentOwner.ProjectLocal(roofGiltExtensionId, roofGiltVersion), roofGiltId, 1, context.registry)
-        val storage = checkNotNull(codecContext.storage)
-        schema.decode(bytes.inputStream(), SchemaDataEncoding(ConfigurationFormat.JSON), storage).use { data ->
-            check(data.values.get(schema.declaration.componentId) == roofGiltId &&
-                data.values.get(schema.declaration.componentVersion) == roofGiltVersion)
-        }
-        resource("controls", path, ResourceKind.FILE)
+        val values = "src/main/resources/measurement-sets/$roofGiltId/surface-parameters"
+        resource("controls", "$values/court_roof_gilt_microfinish_texture.json", ResourceKind.FILE)
     }
 }

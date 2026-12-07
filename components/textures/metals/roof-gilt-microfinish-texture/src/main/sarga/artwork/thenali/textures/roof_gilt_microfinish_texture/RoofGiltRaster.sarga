@@ -1,0 +1,148 @@
+package artwork.thenali.textures.roof_gilt_microfinish_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.operation.PreparedRandomSamples
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.DrawId
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.RandomDrawSpec
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.RandomSampleStreamSpec
+import aurora.dreamiverse.sarga.libraries.foundation.numerics.random.model.RandomStreamMethod
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageRowOrder
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Bakes the original periodic grooves, roughness, normal, recoverable signed height and
+ * tarnish. The separable groove field keeps the original full tile with bounded scratch.
+ */
+internal fun roofGiltRaster(
+    images: PreparedImages, storage: OwnedBufferStore, random: PreparedRandomSamples,
+    values: Measurements, schema: RoofGiltMicrofinishTextureSchema,
+): Map<String, ImageRecipe> {
+    val resolution = values[schema.resolution].value
+    val width = Math.toIntExact(resolution[0L])
+    val height = Math.toIntExact(resolution[1L])
+    require(width > 1 && height > 1)
+    val area = Math.multiplyExact(width, height)
+    val tile = values[schema.tile].value
+    val spanX = tile[0L].inMeters()
+    val spanY = tile[1L].inMeters()
+    val pitch = values[schema.pitch].value.inMeters()
+    val amplitude = values[schema.amplitude].value.inMeters()
+    require(spanX > 0.0 && spanY > 0.0 && pitch > 0.0 && amplitude > 0.0)
+    val count = Math.toIntExact(Math.rint(spanX / pitch).toLong())
+    require(count > 0 && abs(count * pitch - spanX) < 1e-9) { "The measured groove pitch must tile exactly." }
+
+    // Match NumPy's PCG64 call order. Tarnish consumes the first draw after the independent groove depths.
+    val depths = DrawId("groove-amplitudes")
+    val phase = DrawId("tarnish-phase")
+    val stream = RandomSampleStreamSpec(values[schema.seed], RandomStreamMethod.PCG64DefaultGeneratorV1, LargeSequence.of(
+        RandomDrawSpec.Uniform(depths, ArtistValues.literal(count.toLong()), ArtistValues.scalar(0.5), ArtistValues.scalar(1.0)),
+        RandomDrawSpec.Uniform(phase, ArtistValues.literal(1L), ArtistValues.scalar(0.0), ArtistValues.scalar(6.28)),
+    ))
+    val words = Math.addExact(count.toLong(), 2L * width + 2L * height)
+
+    return storage.capacity.reserve("resident", Math.multiplyExact(words, Double.SIZE_BYTES.toLong())).use {
+        val groove = DoubleArray(width)
+        val columnTarnish = DoubleArray(width)
+        val modulation = DoubleArray(height)
+        val rowTarnish = DoubleArray(height)
+        random.samples(stream).use { sampled ->
+            val samples = sampled.rows(depths)
+            val grooveAmplitudes = DoubleArray(count) { samples[it.toLong()].value }
+            val tarnishPhase = sampled.rows(phase)[0L].value
+            for (column in 0 until width) {
+                val x = column * spanX / width
+                val location = x / pitch
+                val nearest = floor(location + 0.5)
+                val distance = (location - nearest) * pitch
+                val normalized = distance / (pitch * 0.1)
+                groove[column] = exp(-0.5 * (normalized * normalized)) * grooveAmplitudes[nearest.toInt() % count]
+                columnTarnish[column] = 0.5 + 0.25 * sin(2.0 * PI * (x / spanX) + tarnishPhase)
+            }
+        }
+        for (row in 0 until height) {
+            val y = row * spanY / height
+            modulation[row] = 0.85 + 0.15 * cos(2.0 * PI * y / spanY)
+            rowTarnish[row] = 0.25 * cos(4.0 * PI * (y / spanY))
+        }
+
+        // All modulation and groove factors are nonnegative, so the exact product extrema are separable.
+        val low = -modulation.max() * groove.max()
+        val high = -modulation.min() * groove.min()
+        require(high > low) { "The gilt height field has no measured range." }
+        val span = high - low
+        val roughness = values[schema.roughness].value.value
+        val variation = values[schema.variation].value.value
+        val dx = 2.0 * spanX / width
+        val dy = 2.0 * spanY / height
+
+        fun signedHeight(row: Int, column: Int) = ((-modulation[row] * groove[column] - low) / span - 0.5) * amplitude
+        val grid = ImageGridSpec(
+            ArtistValues.pixelExtent(ArtistValues.literal(width.toLong()), ArtistValues.literal(height.toLong())),
+            ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft,
+        )
+        fun field(read: (Int, Int) -> Double) = RasterChannelSource.Field(images.fromScalarRows(grid,
+            LargeSequence.borrowed(area.toLong(), storage::checkActive) { index ->
+                FiniteScalar(read((index / width).toInt(), (index % width).toInt()))
+            },
+        ))
+
+        // Preserve the original wraparound central differences and vector normalization before Float32 rounding.
+        fun normal(component: Int) = field { row, column ->
+            val x = -(signedHeight(row, (column + 1) % width) - signedHeight(row, (column + width - 1) % width)) / dx
+            val y = -(signedHeight((row + 1) % height, column) - signedHeight((row + height - 1) % height, column)) / dy
+            val length = sqrt(x * x + y * y + 1.0)
+            val value = when (component) {
+                0 -> x
+                1 -> y
+                else -> 1.0
+            }
+            value / length * 0.5 + 0.5
+        }
+        val opaque = RasterChannelSource.Constant(ArtistValues.scalar(1.0))
+        fun pack(
+            name: String, red: RasterChannelSource, green: RasterChannelSource = red, blue: RasterChannelSource = red,
+        ) = images.nativeFloatRGBA(NativeFloatRGBASpec(
+            ChannelPackingSpec(red, green, blue, opaque, ChannelEncoding.RawScalar),
+            ImageGridSpec(grid.extent, ChannelLayout.RGBA, NumericPrecision.Binary32, grid.origin),
+            if (name == "normal") PixelMeaning.NormalData else PixelMeaning.MaskData,
+            NativeImageUpdate.BeforePack, NativePackedImage.OpenExrFloat32ZipV1,
+            ImageLogicalPath("packed/gilt_microfinish_$name.exr"),
+            rowOrder = NativeImageRowOrder.PreserveRasterRowsInNativeBuffer,
+            fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        ))
+
+        // Python writes the generated row order directly to Blender, with no top/bottom reversal.
+        linkedMapOf(
+            "roughness" to pack("roughness", field { r, c -> (roughness + signedHeight(r, c) / amplitude * 2.0 * variation).coerceIn(0.0, 1.0) }),
+            "normal" to pack("normal", normal(0), normal(1), normal(2)),
+            "height" to pack("height", field { r, c -> signedHeight(r, c) / amplitude + 0.5 }),
+            "tarnish_mask" to pack("tarnish_mask", field { r, c -> (columnTarnish[c] + rowTarnish[r]).coerceIn(0.0, 1.0) }),
+        )
+    }
+}
