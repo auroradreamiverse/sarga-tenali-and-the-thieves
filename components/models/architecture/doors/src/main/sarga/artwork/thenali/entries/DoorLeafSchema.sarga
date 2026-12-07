@@ -1,522 +1,125 @@
 package artwork.thenali.entries
 
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val text = StringType(1L)
+private val pin = StringType(64L, 64L)
+private fun distances(size: Long) = ListType(metres, minimum = size, maximum = size)
+private fun scalars(size: Long) = ListType(scalar, minimum = size, maximum = size)
 
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-
-// [TEN009-01] Schema-only field fragments bind every original parameter and array contract.
-// Planned V2 declaration spellings; these classes hold keys, never measurement values.
-class DoorLeafRecord2Keys(id: String) {
-    val type = RecordType(id)
-    val name = type.field("name", StringType(minimumLength = 1L))
-    val kind = type.field("kind", StringType(minimumLength = 1L))
-    val centre_uv = type.field(
-        "centre_uv",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 2L, maximum = 2L)
-    )
-    val radius_m = type.field("radius_m", LengthType(LengthUnit.METRE))
-    val axis_x_multiplier = type.field("axis_x_multiplier", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val contour_radii_m = type.field(
-        "contour_radii_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 256L, maximum = 256L)
-    )
-    val petals = type.field("petals", IntegerType())
-    val relief_m = type.field("relief_m", LengthType(LengthUnit.METRE))
+/** The exact original producer and native material entity for one leaf surface. */
+class DoorLeafMaterialSource : ConfigurationSchema() {
+    val input = required("input_id", text)
+    val component = required("component_id", text)
+    val version = required("version", text)
+    val output = required("output_name", text)
+    val entity = required("entity_id", text)
 }
 
-class DoorLeafRecord3Keys(id: String, rear: Boolean = false) {
-    val type = RecordType(id)
-    val column_count = type.field("column_count", IntegerType())
-    val row_count = type.field("row_count", IntegerType())
-    val front_relief_offsets_m = type.field(
-        "front_relief_offsets_m",
-        ListType(
-            ListType(
-                LengthType(LengthUnit.METRE),
-                minimumSize = if (rear) 192L else 384L,
-                maximumSize = if (rear) 192L else 384L
-            ),
-            minimum = 768L,
-            maximum = 768L
-        )
-    )
+/** The measured centre, petal count, relief and sampled outline for one authored flower. */
+class DoorLeafFlower : ConfigurationSchema() {
+    val name = required("name", text)
+    val kind = required("kind", text)
+    val centre = required("centre_uv", scalars(2L))
+    val radius = required("radius_m", metres)
+    val xScale = required("axis_x_multiplier", scalar)
+    val contour = required("contour_radii_m", distances(256L))
+    val petals = required("petals", IntegerType(3L))
+    val relief = required("relief_m", metres)
 }
 
-class DoorLeafRecord1Keys(id: String, rear: Boolean = false) {
-    val type = RecordType(id)
-    val width_height_depth_m = type.field(
-        "width_height_depth_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L)
-    )
-    val hinge_origin_xyz_m = type.field(
-        "hinge_origin_xyz_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L)
-    )
-    val closed_extent_x_m = type.field(
-        "closed_extent_x_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L)
-    )
-    val panel_count = type.field("panel_count", IntegerType())
-    val boss_panel_indices = type.field(
-        "boss_panel_indices",
-        ListType(
-            ScalarType.binary64(PrecisionConversion.AllowRounding),
-            minimumSize = if (rear) 2L else 1L,
-            maximumSize = if (rear) 2L else 1L
-        )
-    )
-    val hardware_mount_panel_index = type.field("hardware_mount_panel_index", IntegerType())
-    val back_to_front_depth_range_m = type.field(
-        "back_to_front_depth_range_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L)
-    )
-    val panel_outer_margin_m = type.field("panel_outer_margin_m", LengthType(LengthUnit.METRE))
-    val panel_rail_m = type.field("panel_rail_m", LengthType(LengthUnit.METRE))
-    val panel_recess_m = type.field("panel_recess_m", LengthType(LengthUnit.METRE))
-    val gilt_relief_height_m = type.field("gilt_relief_height_m", LengthType(LengthUnit.METRE))
-    val boss_diameter_m = type.field("boss_diameter_m", LengthType(LengthUnit.METRE))
-    val corner_flower_diameter_m = type.field("corner_flower_diameter_m", LengthType(LengthUnit.METRE))
-    val edge_bevel_m = type.field("edge_bevel_m", LengthType(LengthUnit.METRE))
-    val meeting_edge_rebate_width_depth_m = type.field(
-        "meeting_edge_rebate_width_depth_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L)
-    )
-    val handed_direction = type.field("handed_direction", StringType(minimumLength = 1L))
-    val body_bottom_z_m = type.field("body_bottom_z_m", LengthType(LengthUnit.METRE))
-    val frame_hinge_inset_m = type.field("frame_hinge_inset_m", LengthType(LengthUnit.METRE))
-    val meeting_clearance_m = type.field("meeting_clearance_m", LengthType(LengthUnit.METRE))
-    val relief_reference_ray_origin_xyz_m = type.field(
-        "relief_reference_ray_origin_xyz_m",
-        ListType(LengthType(LengthUnit.METRE), minimum = 3L, maximum = 3L)
-    )
-    val panel_rects_uv = type.field(
-        "panel_rects_uv",
-        ListType(
-            ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 4L, maximum = 4L),
-            minimumSize = if (rear) 3L else 2L,
-            maximumSize = if (rear) 3L else 2L
-        )
-    )
-    val panel_ring_width_m = type.field("panel_ring_width_m", LengthType(LengthUnit.METRE))
-    val back_recess_m = type.field("back_recess_m", LengthType(LengthUnit.METRE))
-    val flowersItemKeys = DoorLeafRecord2Keys(id + ".flowersItem")
-    val flowers = type.field(
-        "flowers",
-        ListType(
-            flowersItemKeys.type,
-            minimumSize = if (rear) 14L else 9L,
-            maximumSize = if (rear) 14L else 9L
-        )
-    )
-    val gilt_contoursKeys = DoorLeafRecord3Keys(id + ".gilt_contours", rear)
-    val gilt_contours = type.field("gilt_contours", gilt_contoursKeys.type)
+/** Negative samples denote absent carving cells in the measured gilt field. */
+class DoorLeafContour : ConfigurationSchema() {
+    val columns = required("column_count", IntegerType(1L))
+    val rows = required("row_count", IntegerType(1L))
+    val relief = required("front_relief_offsets_m", ListType(ListType(metres, minimum = 1L), minimum = 1L))
 }
 
-class DoorLeafRecord13Keys(id: String) {
-    val type = RecordType(id)
-    val solid_wood = type.field("solid_wood", StringType(minimumLength = 1L))
-    val carved_borders_bosses_corner_flowers = type.field("carved_borders_bosses_corner_flowers", StringType(minimumLength =
-        1L))
-}
+/** One independently measured leaf, including its handed cut, panel sections and reference rays. */
+class DoorLeafVariant : ConfigurationSchema() {
+    private val flowerType = RecordType(DoorLeafFlower::class)
+    private val contourType = RecordType(DoorLeafContour::class)
+    internal val flowerFields get() = flowerType.schema
+    internal val contourFields get() = contourType.schema
 
-class DoorLeafRecord14Keys(id: String) {
-    val type = RecordType(id)
-    val input_id = type.field("input_id", StringType(minimumLength = 1L))
-    val component_id = type.field("component_id", StringType(minimumLength = 1L))
-    val version = type.field("version", StringType(minimumLength = 1L))
-    val output_name = type.field("output_name", StringType(minimumLength = 1L))
-    val entity_id = type.field("entity_id", StringType(minimumLength = 1L))
-}
+    val size = required("width_height_depth_m", distances(3L))
+    val hingeType = distances(3L)
+    val hinge = required("hinge_origin_xyz_m", hingeType)
+    val xExtent = required("closed_extent_x_m", distances(2L))
+    val panels = required("panel_count", IntegerType(1L))
+    val hardwarePanel = required("hardware_mount_panel_index", IntegerType(0L))
+    val depthRange = required("back_to_front_depth_range_m", distances(2L))
+    val panelRecess = required("panel_recess_m", metres)
+    val edgeBevel = required("edge_bevel_m", metres)
+    val rebate = required("meeting_edge_rebate_width_depth_m", distances(2L))
+    val handedness = required("handed_direction", text)
+    val base = required("body_bottom_z_m", metres)
+    val rayOrigin = required("relief_reference_ray_origin_xyz_m", distances(3L))
+    val panelRects = required("panel_rects_uv", ListType(scalars(4L), minimum = 1L))
+    val ringWidth = required("panel_ring_width_m", metres)
+    val backRecess = required("back_recess_m", metres)
+    val flowers = required("flowers", ListType(flowerType, minimum = 1L))
+    val gilt = required("gilt_contours", contourType)
 
-class DoorLeafSchema : ConfigurationSchema() {
-    val main_leftKeys = DoorLeafRecord1Keys("DoorLeafSchema.main_left")
-    val main_left = field("values.variants.main_left", main_leftKeys.type)
-    val main_rightKeys = DoorLeafRecord1Keys("DoorLeafSchema.main_right")
-    val main_right = field("values.variants.main_right", main_rightKeys.type)
-    val rear_leftKeys = DoorLeafRecord1Keys("DoorLeafSchema.rear_left", rear = true)
-    val rear_left = field("values.variants.rear_left", rear_leftKeys.type)
-    val rear_rightKeys = DoorLeafRecord1Keys("DoorLeafSchema.rear_right", rear = true)
-    val rear_right = field("values.variants.rear_right", rear_rightKeys.type)
-    val leaf_fit_clearance_m = field("values.leaf_fit_clearance_m", LengthType(LengthUnit.METRE))
-    val panel_centre_rule = field("values.panel_centre_rule", StringType(minimumLength = 1L))
-    val back_face = field("values.back_face", StringType(minimumLength = 1L))
-    val grain_direction = field("values.grain_direction", StringType(minimumLength = 1L))
-    val material_regionsKeys = DoorLeafRecord13Keys("DoorLeafSchema.material_regions")
-    val material_regions = field("values.material_regions", material_regionsKeys.type)
-    val ownership = field("values.ownership", StringType(minimumLength = 1L))
-    val source_png_sha256 = field("values.source_png_sha256", StringType(minimumLength = 1L))
-    val input_bindingsItemKeys = DoorLeafRecord14Keys("DoorLeafSchema.input_bindingsItem")
-    val input_bindings = field(
-        "values.input_bindings",
-        ListType(input_bindingsItemKeys.type, minimum = 2L, maximum = 2L)
-    )
-    val geometry_weld_tolerance_m = field("values.geometry_weld_tolerance_m", LengthType(LengthUnit.METRE))
-    val round_segments = field("values.round_segments", IntegerType())
-    val dome_rings = field("values.dome_rings", IntegerType())
-    val petal_cross_segments = field("values.petal_cross_segments", IntegerType())
-    val petal_path_segments = field("values.petal_path_segments", IntegerType())
-    val source_authority = field("values.source_authority", StringType(minimumLength = 1L))
-    val arris_segments = field("values.arris_segments", IntegerType())
-    val tube_segments = field("values.tube_segments", IntegerType())
-    val gilt_embed_m = field("values.gilt_embed_m", LengthType(LengthUnit.METRE))
-    val petal_tip_fraction = field("values.petal_tip_fraction", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val petal_width_exponent = field("values.petal_width_exponent", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val petal_width_fraction = field("values.petal_width_fraction", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val boss_inner_fraction = field("values.boss_inner_fraction", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val corner_inner_fraction = field("values.corner_inner_fraction", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val boss_bead_fraction = field("values.boss_bead_fraction", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val flower_contour_subdivisions = field("values.flower_contour_subdivisions", IntegerType())
-    val relief_depth_reconstruction_iterations = field("values.relief_depth_reconstruction_iterations", IntegerType
-        .int64())
-    val flower_contour_inner_fraction = field("values.flower_contour_inner_fraction", ScalarType.binary64(finite =
-        true))
-    val boss_petal_centre_fraction = field("values.boss_petal_centre_fraction", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val boss_petal_tangent_fraction = field("values.boss_petal_tangent_fraction", ScalarType.binary64(finite =
-        true))
-    val boss_inner_rim_fraction = field("values.boss_inner_rim_fraction", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val boss_rim_scallop_fraction = field("values.boss_rim_scallop_fraction", ScalarType.binary64(PrecisionConversion.AllowRounding))
-    val boss_rim_subdivisions = field("values.boss_rim_subdivisions", IntegerType())
-    // [TEN009-01/02] Pure bindings to the four ORIGINAL record owners; source shape stays intact.
-    val artistLeaves = SpecList.of(
-        DoorLeafSource("main_left","main_leaf_left",main_left,main_leftKeys),
-        DoorLeafSource("main_right","main_leaf_right",main_right,main_rightKeys),
-        DoorLeafSource("rear_left","rear_leaf_left",rear_left,rear_leftKeys),
-        DoorLeafSource("rear_right","rear_leaf_right",rear_right,rear_rightKeys))
-    val artistMaterialSources = rowBindings(input_bindingsItemKeys.type) {
-        val k=input_bindingsItemKeys
-        EntityMaterialLoadSpec.bind(inputId=fromRow(k.input_id),producerComponent=fromRow(k.component_id),
-            producerVersion=fromRow(k.version),output=fromRow(k.output_name),entity=fromRow(k.entity_id),
-            entityProperty=NativePropertyKey("aurora_entity_id"),method=AppendAllThenFirstEntityV1)
-    }
-    fun artistEdge(p:ConfigurationRecord,k:DoorLeafRecord1Keys) = MeasuredEdgeFinishSpec.bind(
-        radius=constant(p[k.edge_bevel_m]),nativeSegments=nativeIntegerBindingFromLong(from(arris_segments)),
-        bevelName=constant("Owned measured arris"),normalName=constant("Preserve planar normals"),
-        method=TruthyWidthLiveBevelNormalsV1)
-
-    private val sourceShape0 = SourceShape.Numeric(kind = SourceNumericKind.NUMBER)
-    private val sourceShape1 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape0, minimumCount =
-        3L, maximumCount = 3L)
-    private val sourceShape2 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape0, minimumCount =
-        2L, maximumCount = 2L)
-    private val sourceShape3 = SourceShape.Numeric(kind = SourceNumericKind.INTEGER)
-    private val sourceShape4 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape0, minimumCount =
-        1L, maximumCount = 1L)
-    private val sourceShape5 = SourceShape.Text(minLength = 1L)
-    private val sourceShape6 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape0, minimumCount =
-        4L, maximumCount = 4L)
-    private val sourceShape7 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape6, minimumCount =
-        2L, maximumCount = 2L)
-    private val sourceShape8 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape0, minimumCount =
-        256L, maximumCount = 256L)
-    private val sourceShape9 = SourceShape.Reject
-    private val sourceShape10 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("name", sourceShape5),
-            SourceProperty("kind", sourceShape5),
-            SourceProperty("centre_uv", sourceShape2),
-            SourceProperty("radius_m", sourceShape0),
-            SourceProperty("axis_x_multiplier", sourceShape0),
-            SourceProperty("contour_radii_m", sourceShape8),
-            SourceProperty("petals", sourceShape3),
-            SourceProperty("relief_m", sourceShape0)
-        ),
-        required = setOf(
-            "name",
-            "kind",
-            "centre_uv",
-            "radius_m",
-            "axis_x_multiplier",
-            "contour_radii_m",
-            "petals",
-            "relief_m"
-        ),
-        additionalProperties = sourceShape9
-    )
-    private val sourceShape11 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape10, minimumCount =
-        9L, maximumCount = 9L)
-    private val sourceShape12 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape0, minimumCount =
-        384L, maximumCount = 384L)
-    private val sourceShape13 = SourceShape.ArrayShape(
-        prefixItems = listOf(),
-        items = sourceShape12,
-        minimumCount = 768L,
-        maximumCount = 768L
-    )
-    private val sourceShape14 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("column_count", sourceShape3),
-            SourceProperty("row_count", sourceShape3),
-            SourceProperty("front_relief_offsets_m", sourceShape13)
-        ),
-        required = setOf("column_count", "row_count", "front_relief_offsets_m"),
-        additionalProperties = sourceShape9
-    )
-    private val sourceShape15 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("width_height_depth_m", sourceShape1),
-            SourceProperty("hinge_origin_xyz_m", sourceShape1),
-            SourceProperty("closed_extent_x_m", sourceShape2),
-            SourceProperty("panel_count", sourceShape3),
-            SourceProperty("boss_panel_indices", sourceShape4),
-            SourceProperty("hardware_mount_panel_index", sourceShape3),
-            SourceProperty("back_to_front_depth_range_m", sourceShape2),
-            SourceProperty("panel_outer_margin_m", sourceShape0),
-            SourceProperty("panel_rail_m", sourceShape0),
-            SourceProperty("panel_recess_m", sourceShape0),
-            SourceProperty("gilt_relief_height_m", sourceShape0),
-            SourceProperty("boss_diameter_m", sourceShape0),
-            SourceProperty("corner_flower_diameter_m", sourceShape0),
-            SourceProperty("edge_bevel_m", sourceShape0),
-            SourceProperty("meeting_edge_rebate_width_depth_m", sourceShape2),
-            SourceProperty("handed_direction", sourceShape5),
-            SourceProperty("body_bottom_z_m", sourceShape0),
-            SourceProperty("frame_hinge_inset_m", sourceShape0),
-            SourceProperty("meeting_clearance_m", sourceShape0),
-            SourceProperty("relief_reference_ray_origin_xyz_m", sourceShape1),
-            SourceProperty("panel_rects_uv", sourceShape7),
-            SourceProperty("panel_ring_width_m", sourceShape0),
-            SourceProperty("back_recess_m", sourceShape0),
-            SourceProperty("flowers", sourceShape11),
-            SourceProperty("gilt_contours", sourceShape14)
-        ),
-        required = setOf(
-            "width_height_depth_m",
-            "hinge_origin_xyz_m",
-            "closed_extent_x_m",
-            "panel_count",
-            "boss_panel_indices",
-            "hardware_mount_panel_index",
-            "back_to_front_depth_range_m",
-            "panel_outer_margin_m",
-            "panel_rail_m",
-            "panel_recess_m",
-            "gilt_relief_height_m",
-            "boss_diameter_m",
-            "corner_flower_diameter_m",
-            "edge_bevel_m",
-            "meeting_edge_rebate_width_depth_m",
-            "handed_direction",
-            "body_bottom_z_m",
-            "frame_hinge_inset_m",
-            "meeting_clearance_m",
-            "relief_reference_ray_origin_xyz_m",
-            "panel_rects_uv",
-            "panel_ring_width_m",
-            "back_recess_m",
-            "flowers",
-            "gilt_contours"
-        ),
-        additionalProperties = sourceShape9
-    )
-    private val sourceShape16 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape6, minimumCount =
-        3L, maximumCount = 3L)
-    private val sourceShape17 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape10, minimumCount =
-        14L, maximumCount = 14L)
-    private val sourceShape18 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape0, minimumCount =
-        192L, maximumCount = 192L)
-    private val sourceShape19 = SourceShape.ArrayShape(
-        prefixItems = listOf(),
-        items = sourceShape18,
-        minimumCount = 768L,
-        maximumCount = 768L
-    )
-    private val sourceShape20 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("column_count", sourceShape3),
-            SourceProperty("row_count", sourceShape3),
-            SourceProperty("front_relief_offsets_m", sourceShape19)
-        ),
-        required = setOf("column_count", "row_count", "front_relief_offsets_m"),
-        additionalProperties = sourceShape9
-    )
-    private val sourceShape21 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("width_height_depth_m", sourceShape1),
-            SourceProperty("hinge_origin_xyz_m", sourceShape1),
-            SourceProperty("closed_extent_x_m", sourceShape2),
-            SourceProperty("panel_count", sourceShape3),
-            SourceProperty("boss_panel_indices", sourceShape2),
-            SourceProperty("hardware_mount_panel_index", sourceShape3),
-            SourceProperty("back_to_front_depth_range_m", sourceShape2),
-            SourceProperty("panel_outer_margin_m", sourceShape0),
-            SourceProperty("panel_rail_m", sourceShape0),
-            SourceProperty("panel_recess_m", sourceShape0),
-            SourceProperty("gilt_relief_height_m", sourceShape0),
-            SourceProperty("boss_diameter_m", sourceShape0),
-            SourceProperty("corner_flower_diameter_m", sourceShape0),
-            SourceProperty("edge_bevel_m", sourceShape0),
-            SourceProperty("meeting_edge_rebate_width_depth_m", sourceShape2),
-            SourceProperty("handed_direction", sourceShape5),
-            SourceProperty("body_bottom_z_m", sourceShape0),
-            SourceProperty("frame_hinge_inset_m", sourceShape0),
-            SourceProperty("meeting_clearance_m", sourceShape0),
-            SourceProperty("relief_reference_ray_origin_xyz_m", sourceShape1),
-            SourceProperty("panel_rects_uv", sourceShape16),
-            SourceProperty("panel_ring_width_m", sourceShape0),
-            SourceProperty("back_recess_m", sourceShape0),
-            SourceProperty("flowers", sourceShape17),
-            SourceProperty("gilt_contours", sourceShape20)
-        ),
-        required = setOf(
-            "width_height_depth_m",
-            "hinge_origin_xyz_m",
-            "closed_extent_x_m",
-            "panel_count",
-            "boss_panel_indices",
-            "hardware_mount_panel_index",
-            "back_to_front_depth_range_m",
-            "panel_outer_margin_m",
-            "panel_rail_m",
-            "panel_recess_m",
-            "gilt_relief_height_m",
-            "boss_diameter_m",
-            "corner_flower_diameter_m",
-            "edge_bevel_m",
-            "meeting_edge_rebate_width_depth_m",
-            "handed_direction",
-            "body_bottom_z_m",
-            "frame_hinge_inset_m",
-            "meeting_clearance_m",
-            "relief_reference_ray_origin_xyz_m",
-            "panel_rects_uv",
-            "panel_ring_width_m",
-            "back_recess_m",
-            "flowers",
-            "gilt_contours"
-        ),
-        additionalProperties = sourceShape9
-    )
-    private val sourceShape22 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("main_left", sourceShape15),
-            SourceProperty("main_right", sourceShape15),
-            SourceProperty("rear_left", sourceShape21),
-            SourceProperty("rear_right", sourceShape21)
-        ),
-        required = setOf("main_left", "main_right", "rear_left", "rear_right"),
-        additionalProperties = sourceShape9
-    )
-    private val sourceShape23 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("solid_wood", sourceShape5),
-            SourceProperty("carved_borders_bosses_corner_flowers", sourceShape5)
-        ),
-        required = setOf("solid_wood", "carved_borders_bosses_corner_flowers"),
-        additionalProperties = sourceShape9
-    )
-    private val sourceShape24 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("input_id", sourceShape5),
-            SourceProperty("component_id", sourceShape5),
-            SourceProperty("version", sourceShape5),
-            SourceProperty("output_name", sourceShape5),
-            SourceProperty("entity_id", sourceShape5)
-        ),
-        required = setOf("input_id", "component_id", "version", "output_name", "entity_id"),
-        additionalProperties = sourceShape9
-    )
-    private val sourceShape25 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape24, minimumCount =
-        2L, maximumCount = 2L)
-    private val sourceShape26 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("variants", sourceShape22),
-            SourceProperty("leaf_fit_clearance_m", sourceShape0),
-            SourceProperty("panel_centre_rule", sourceShape5),
-            SourceProperty("back_face", sourceShape5),
-            SourceProperty("grain_direction", sourceShape5),
-            SourceProperty("material_regions", sourceShape23),
-            SourceProperty("ownership", sourceShape5),
-            SourceProperty("source_png_sha256", sourceShape5),
-            SourceProperty("input_bindings", sourceShape25),
-            SourceProperty("geometry_weld_tolerance_m", sourceShape0),
-            SourceProperty("round_segments", sourceShape3),
-            SourceProperty("dome_rings", sourceShape3),
-            SourceProperty("petal_cross_segments", sourceShape3),
-            SourceProperty("petal_path_segments", sourceShape3),
-            SourceProperty("source_authority", sourceShape5),
-            SourceProperty("arris_segments", sourceShape3),
-            SourceProperty("tube_segments", sourceShape3),
-            SourceProperty("gilt_embed_m", sourceShape0),
-            SourceProperty("petal_tip_fraction", sourceShape0),
-            SourceProperty("petal_width_exponent", sourceShape0),
-            SourceProperty("petal_width_fraction", sourceShape0),
-            SourceProperty("boss_inner_fraction", sourceShape0),
-            SourceProperty("corner_inner_fraction", sourceShape0),
-            SourceProperty("boss_bead_fraction", sourceShape0),
-            SourceProperty("flower_contour_subdivisions", sourceShape3),
-            SourceProperty("relief_depth_reconstruction_iterations", sourceShape3),
-            SourceProperty("flower_contour_inner_fraction", sourceShape0),
-            SourceProperty("boss_petal_centre_fraction", sourceShape0),
-            SourceProperty("boss_petal_tangent_fraction", sourceShape0),
-            SourceProperty("boss_inner_rim_fraction", sourceShape0),
-            SourceProperty("boss_rim_scallop_fraction", sourceShape0),
-            SourceProperty("boss_rim_subdivisions", sourceShape3)
-        ),
-        required = setOf(
-            "variants",
-            "leaf_fit_clearance_m",
-            "panel_centre_rule",
-            "back_face",
-            "grain_direction",
-            "material_regions",
-            "ownership",
-            "source_png_sha256",
-            "input_bindings",
-            "geometry_weld_tolerance_m",
-            "round_segments",
-            "dome_rings",
-            "petal_cross_segments",
-            "petal_path_segments",
-            "source_authority",
-            "arris_segments",
-            "tube_segments",
-            "gilt_embed_m",
-            "petal_tip_fraction",
-            "petal_width_exponent",
-            "petal_width_fraction",
-            "boss_inner_fraction",
-            "corner_inner_fraction",
-            "boss_bead_fraction",
-            "flower_contour_subdivisions",
-            "relief_depth_reconstruction_iterations",
-            "flower_contour_inner_fraction",
-            "boss_petal_centre_fraction",
-            "boss_petal_tangent_fraction",
-            "boss_inner_rim_fraction",
-            "boss_rim_scallop_fraction",
-            "boss_rim_subdivisions"
-        ),
-        additionalProperties = sourceShape9
-    )
     init {
-        fixed("schema_version", IntegerType(), 1L)
-        field("measurement_id", StringType())
-        fixed("component.id", StringType(), "tenali-court-entry-door-leaf")
-        fixed("component.version", StringType(), "1.0.0")
-        constrainSource(FieldPath.parse("values"), sourceShape26)
-        rejectUndeclaredAttributes()
+        metadata("boss_panel_indices", "panel_outer_margin_m", "panel_rail_m", "gilt_relief_height_m",
+            "boss_diameter_m", "corner_flower_diameter_m", "frame_hinge_inset_m", "meeting_clearance_m")
+    }
+}
+
+/** Preserves the original four-leaf measurement document and the common sculpture controls. */
+class DoorLeafSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val variants = values.scope("variants")
+    private val variantType = RecordType(DoorLeafVariant::class)
+    private val sourceType = RecordType(DoorLeafMaterialSource::class)
+    internal val variantFields get() = variantType.schema
+    internal val sourceFields get() = sourceType.schema
+
+    val mainLeft = variants.required("main_left", variantType)
+    val mainRight = variants.required("main_right", variantType)
+    val rearLeft = variants.required("rear_left", variantType)
+    val rearRight = variants.required("rear_right", variantType)
+    val materials = values.required("input_bindings", ListType(sourceType, minimum = 2L, maximum = 2L))
+    val sourceHash = values.required("source_png_sha256", pin)
+    val weld = values.required("geometry_weld_tolerance_m", metres)
+    val roundSegments = values.required("round_segments", IntegerType(3L))
+    val domeRings = values.required("dome_rings", IntegerType(1L))
+    val petalCross = values.required("petal_cross_segments", IntegerType(3L))
+    val petalPath = values.required("petal_path_segments", IntegerType(1L))
+    val arrisSegments = values.required("arris_segments", IntegerType(1L))
+    val tubeSegments = values.required("tube_segments", IntegerType(3L))
+    val giltEmbed = values.required("gilt_embed_m", metres)
+    val petalTip = values.required("petal_tip_fraction", scalar)
+    val petalExponent = values.required("petal_width_exponent", scalar)
+    val petalWidth = values.required("petal_width_fraction", scalar)
+    val bossInner = values.required("boss_inner_fraction", scalar)
+    val cornerInner = values.required("corner_inner_fraction", scalar)
+    val bossBead = values.required("boss_bead_fraction", scalar)
+    val subdivisions = values.required("flower_contour_subdivisions", IntegerType(0L))
+    val rayIterations = values.required("relief_depth_reconstruction_iterations", IntegerType(1L))
+    val contourInner = values.required("flower_contour_inner_fraction", scalar)
+    val bossCentre = values.required("boss_petal_centre_fraction", scalar)
+    val bossTangent = values.required("boss_petal_tangent_fraction", scalar)
+    val innerRim = values.required("boss_inner_rim_fraction", scalar)
+    val rimScallop = values.required("boss_rim_scallop_fraction", scalar)
+    val rimSamples = values.required("boss_rim_subdivisions", IntegerType(1L))
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("leaf_fit_clearance_m", "panel_centre_rule", "back_face", "grain_direction",
+            "material_regions", "ownership", "source_authority")
+        constructionValues("values")
     }
 }

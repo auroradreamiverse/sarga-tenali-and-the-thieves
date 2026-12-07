@@ -50,7 +50,11 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:roof-painted-timber-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:roof-timber-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:wood-material", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:doors", "components"))
+        val doorLeaf = GradleLibraries.project(":components:models:architecture:doors", "components")
+        apiLibraries.add(doorLeaf)
+        extensions.add(GradleExtensions.library(
+            doorLeaf, "artwork.thenali.entries.DoorLeafLibrary", "artwork.thenali.entry-door-leaf", "1.0.0",
+        ))
         val doorHardware = GradleLibraries.project(":components:models:architecture:doors", "hardware")
         apiLibraries.add(doorHardware)
         extensions.add(GradleExtensions.library(

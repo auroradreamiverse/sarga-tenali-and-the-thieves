@@ -1,0 +1,191 @@
+package artwork.thenali.entries
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+internal val leafSpace = CoordinateSpaceId("local")
+
+/** One rectangular profile in a handed leaf's native XZ plane. */
+internal data class LeafRect(val left: Double, val bottom: Double, val right: Double, val top: Double) {
+    fun expand(width: Double) = LeafRect(left - width, bottom - width, right + width, top + width)
+
+    fun corners(y: Double) = listOf(Vec3(left, y, bottom), Vec3(right, y, bottom),
+        Vec3(right, y, top), Vec3(left, y, top))
+}
+
+/** A closed indexed piece before the SDK constructs its owned native mesh. */
+internal data class LeafMesh(val points: List<Vec3>, val faces: List<List<Int>>, val smooth: Boolean = false) {
+    /**
+     * Capture Float32 vertices and rebuild the original metre XZ channel from those same
+     * positions. Every face corner retains its own UV even when it shares a vertex.
+     */
+    fun capture(storage: OwnedBufferStore): MeshData {
+        val prefixSize = Math.incrementExact(faces.size)
+        return storage.capacity.reserve("resident", prefixSize.toLong() * Long.SIZE_BYTES).use {
+            val offsets = LongArray(prefixSize)
+            for ((index, face) in faces.withIndex()) {
+                storage.checkActive()
+                offsets[index + 1] = Math.addExact(offsets[index], face.size.toLong())
+            }
+            val uvs = LargeSequence.borrowed(offsets.last(), storage::checkActive) { index ->
+                val found = offsets.binarySearch(index)
+                val face = if (found >= 0) found else -found - 2
+                val corner = Math.toIntExact(index - offsets[face])
+                val point = faces[face][corner].let(points::get)
+                UV2(point.x.toFloat().toDouble(), point.z.toFloat().toDouble())
+            }
+            val shade = if (smooth) FaceShade.Smooth else FaceShade.Flat
+            meshData(storage, leafSpace) {
+                vertices(points.size.toLong()) { index ->
+                    val point = points[Math.toIntExact(index)]
+                    Point3(leafSpace, Length.meters(point.x.toFloat().toDouble()),
+                        Length.meters(point.y.toFloat().toDouble()), Length.meters(point.z.toFloat().toDouble()))
+                }
+                edges(0L) { error("Door leaf edges are defined by the exact authored face loops.") }
+                faces(this@LeafMesh.faces.size.toLong()) { index -> Face(this@LeafMesh.faces[Math.toIntExact(index)], 0, shade) }
+                uvMaps(1L) { UVMap(NativeId("door-leaf-metric-xz"), uvs, NativeName("Physical metres XZ")) }
+            }
+        }
+    }
+
+    /** Solve the source BMesh exterior orientation for a consistently wound closed shell. */
+    fun exterior(): LeafMesh {
+        var volume = 0.0
+        for (face in faces) {
+            val a = points[face.first()]
+            for (index in 1 until face.lastIndex) {
+                val b = points[face[index]]
+                val c = points[face[index + 1]]
+                volume += a.dot(b.cross(c))
+            }
+        }
+        require(volume.isFinite() && volume != 0.0) { "A door leaf part must enclose a finite, nonzero volume." }
+        return if (volume < 0.0) copy(faces = faces.map { face -> listOf(face.first()) + face.drop(1).asReversed() }) else this
+    }
+}
+
+/** Small per-corner key. Front and back retain separate vertices even when their XZ values match. */
+private data class LeafCorner(val column: Int, val row: Int, val front: Boolean)
+
+/** One shared-corner closed grid, including only boundary walls between occupied and cut cells. */
+private class LeafGrid(private val position: (Int, Int, Boolean) -> Vec3) {
+    private val indices = HashMap<LeafCorner, Int>()
+    private val points = ArrayList<Vec3>()
+    private val faces = ArrayList<List<Int>>()
+
+    private fun face(vararg corners: LeafCorner) {
+        faces += corners.map { corner ->
+            indices.getOrPut(corner) {
+                points.size.also { points.add(position(corner.column, corner.row, corner.front)) }
+            }
+        }
+    }
+
+    /** Add one retained cell and clip its walls against the original neighbouring occupancy. */
+    fun append(i: Int, j: Int, contains: (Int, Int) -> Boolean) {
+        val a = LeafCorner(i, j, true)
+        val b = LeafCorner(i + 1, j, true)
+        val c = LeafCorner(i + 1, j + 1, true)
+        val d = LeafCorner(i, j + 1, true)
+        val e = a.copy(front = false)
+        val f = b.copy(front = false)
+        val g = c.copy(front = false)
+        val h = d.copy(front = false)
+        face(a, b, c, d)
+        face(e, h, g, f)
+        if (!contains(i - 1, j)) face(a, d, h, e)
+        if (!contains(i + 1, j)) face(b, f, g, c)
+        if (!contains(i, j - 1)) face(a, e, f, b)
+        if (!contains(i, j + 1)) face(d, c, g, h)
+    }
+
+    fun mesh(smooth: Boolean) = LeafMesh(points, faces, smooth)
+}
+
+/** The solid stiles and rails use welded split stations and strict midpoint cut inclusion. */
+internal fun leafCore(outer: LeafRect, cuts: List<LeafRect>, front: Double, back: Double, weld: Double): LeafMesh {
+    fun welded(values: List<Double>): List<Double> = buildList {
+        for (value in values.sorted()) if (isEmpty() || value - last() > weld) add(value)
+    }
+
+    val xs = welded(listOf(outer.left, outer.right) + cuts.flatMap { listOf(it.left, it.right) })
+    val zs = welded(listOf(outer.bottom, outer.top) + cuts.flatMap { listOf(it.bottom, it.top) })
+    val occupancy = Array(xs.lastIndex) { i ->
+        val x = (xs[i] + xs[i + 1]) / 2.0
+        BooleanArray(zs.lastIndex) { j ->
+            val z = (zs[j] + zs[j + 1]) / 2.0
+            cuts.none { x > it.left && x < it.right && z > it.bottom && z < it.top }
+        }
+    }
+    fun contains(i: Int, j: Int) = i in occupancy.indices && j in 0 until zs.lastIndex && occupancy[i][j]
+    val grid = LeafGrid { i, j, near -> Vec3(xs[i], if (near) front else back, zs[j]) }
+    for (i in occupancy.indices) for (j in 0 until zs.lastIndex) {
+        if (contains(i, j)) grid.append(i, j, ::contains)
+    }
+    return grid.mesh(smooth = false)
+}
+
+/** The handed rebate and each recessed panel are complete rectangular solids. */
+internal fun leafBox(rect: LeafRect, front: Double, back: Double): LeafMesh {
+    val faces = listOf(listOf(0, 3, 2, 1), listOf(4, 5, 6, 7), listOf(0, 1, 5, 4),
+        listOf(1, 2, 6, 5), listOf(2, 3, 7, 6), listOf(3, 0, 4, 7))
+    return LeafMesh(rect.corners(front) + rect.corners(back), faces).exterior()
+}
+
+/** Seven authored sections form the closed ogee shoulder around a recessed panel. */
+internal fun leafPanelRing(
+    rect: LeafRect, width: Double, front: Double, back: Double,
+    recess: Double, backRecess: Double, bevel: Double,
+): LeafMesh {
+    val sections = listOf(
+        width to front, width * .8 to front - bevel, width * .55 to front + recess * .15,
+        width * .32 to front + recess * .6, 0.0 to front + recess, 0.0 to back - backRecess, width to back,
+    )
+    val points = sections.flatMap { (offset, y) -> rect.expand(offset).corners(y) }
+    val faces = sections.indices.flatMap { station ->
+        val next = (station + 1) % sections.size
+        (0 until 4).map { side ->
+            val across = (side + 1) % 4
+            listOf(station * 4 + side, station * 4 + across, next * 4 + across, next * 4 + side)
+        }
+    }
+    return LeafMesh(points, faces).exterior()
+}
+
+/** The gilt carving uses the source grid and the real shoulder or rebate depth at every XY sample. */
+internal fun leafRelief(
+    x0: Double, z0: Double, width: Double, height: Double, offsets: Array<DoubleArray>,
+    embed: Double, surfaceY: (Double, Double) -> Double,
+): LeafMesh {
+    val rows = offsets.size
+    val columns = offsets.first().size
+    require(offsets.all { it.size == columns })
+    fun contains(i: Int, j: Int) = j in offsets.indices && i in 0 until columns && offsets[j][i] >= 0.0
+    val grid = LeafGrid { i, j, front ->
+        val x = x0 + i * width / columns
+        val z = z0 + j * height / rows
+        val base = surfaceY(x, z)
+        val y = if (front) {
+            val neighbours = listOf(i - 1 to j - 1, i to j - 1, i to j, i - 1 to j)
+                .filter { (col, row) -> contains(col, row) }
+            base - neighbours.sumOf { (col, row) -> offsets[row][col] } / neighbours.size
+        } else base + embed
+        Vec3(x, y, z)
+    }
+    for (j in 0 until rows) for (i in 0 until columns) {
+        if (contains(i, j)) grid.append(i, j, ::contains)
+    }
+    return grid.mesh(smooth = true)
+}

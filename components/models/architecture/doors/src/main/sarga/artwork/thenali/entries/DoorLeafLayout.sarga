@@ -1,0 +1,77 @@
+package artwork.thenali.entries
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/** Measured geometry in the leaf's own frame. Handed leaves differ at the meeting edge. */
+internal class DoorLeafLayout(record: ConfigurationRecord, fields: DoorLeafVariant) {
+    private val size = record.get(fields.size)
+    val width = size[0].inMeters()
+    val height = size[1].inMeters()
+    private val xExtent = record.get(fields.xExtent)
+    val x0 = xExtent[0].inMeters()
+    private val x1 = xExtent[1].inMeters()
+    val z0 = record.get(fields.base).inMeters()
+    private val yExtent = record.get(fields.depthRange)
+    val front = yExtent[0].inMeters()
+    val back = yExtent[1].inMeters()
+    val ringWidth = record.get(fields.ringWidth).inMeters()
+    val recess = record.get(fields.panelRecess).inMeters()
+    val backRecess = record.get(fields.backRecess).inMeters()
+    val bevel = record.get(fields.edgeBevel).inMeters()
+    val handedness = record.get(fields.handedness)
+    private val left = handedness == "left"
+    private val rebateSize = record.get(fields.rebate)
+    private val rebateWidth = rebateSize[0].inMeters()
+    private val rebateDepth = rebateSize[1].inMeters()
+    val rebate = if (left) LeafRect(x1 - rebateWidth, z0, x1, z0 + height)
+        else LeafRect(x0, z0, x0 + rebateWidth, z0 + height)
+    val panels = record.get(fields.panelRects).map { uv ->
+        LeafRect(x0 + uv[0].value * width, z0 + uv[1].value * height,
+            x0 + uv[2].value * width, z0 + uv[3].value * height)
+    }
+    val hardwarePanel = Math.toIntExact(record.get(fields.hardwarePanel))
+    val hinge = record.get(fields.hinge)
+    val rayOrigin = record.get(fields.rayOrigin).let { Vec3(it[0].inMeters(), it[1].inMeters(), it[2].inMeters()) }
+    private val shoulders = listOf(0.0 to front, .2 to front - bevel, .45 to front + recess * .15,
+        .68 to front + recess * .6, 1.0 to front + recess)
+
+    init {
+        require(handedness == "left" || handedness == "right")
+        require(width > 0.0 && height > 0.0 && ringWidth > 0.0 && front < back)
+        require(panels.size.toLong() == record.get(fields.panels) && hardwarePanel in panels.indices)
+    }
+
+    /** The source cuts the rebate and all expanded panel outlines out of the continuous body. */
+    fun core(weld: Double): LeafMesh = leafCore(LeafRect(x0, z0, x1, z0 + height),
+        panels.map { it.expand(ringWidth) } + rebate, front, back, weld)
+
+    /** The rebate remains a solid on the appropriate front or rear half of the handed leaf. */
+    fun rebateMesh(): LeafMesh = leafBox(rebate, if (left) front else front + rebateDepth,
+        if (left) back - rebateDepth else back)
+
+    fun ring(index: Int): LeafMesh = leafPanelRing(panels[index], ringWidth, front, back, recess, backRecess, bevel)
+
+    fun inset(index: Int): LeafMesh = leafBox(panels[index], front + recess, back - backRecess)
+
+    /** Hardware follows the chosen recessed panel and retains its separate hinge origin. */
+    fun hardwareMount(): Vec3 {
+        val panel = panels[hardwarePanel]
+        return Vec3((panel.left + panel.right) / 2.0, front + recess, (panel.bottom + panel.top) / 2.0)
+    }
+
+    /** Interpolate the same ogee depths seen by the carving and the reference-ray reconstruction. */
+    fun surfaceY(x: Double, z: Double): Double {
+        for (panel in panels) {
+            val inside = minOf(x - panel.left, panel.right - x, z - panel.bottom, panel.top - z)
+            if (inside >= 0.0) return front + recess
+            if (inside >= -ringWidth) {
+                val t = (inside + ringWidth) / ringWidth
+                for ((a, b) in shoulders.zipWithNext()) {
+                    if (t in a.first..b.first) return a.second + (b.second - a.second) * (t - a.first) / (b.first - a.first)
+                }
+            }
+        }
+        return if (!left && x in rebate.left..rebate.right) front + rebateDepth else front
+    }
+}
