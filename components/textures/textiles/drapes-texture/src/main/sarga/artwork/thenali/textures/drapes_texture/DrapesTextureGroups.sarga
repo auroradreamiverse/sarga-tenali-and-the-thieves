@@ -1,0 +1,164 @@
+package artwork.thenali.textures.drapes_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelColourTransfer
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelDecodeSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ImageInputSource
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RasterTextureProjection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderImageSampleSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ADD
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.FRACT
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SINE
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import kotlin.math.PI
+
+private typealias ScalarField = ShaderFieldSpec<FiniteScalar>
+
+private val drapeCoordinates = TextureInputSpec(
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
+    domain = CoordinateSpaceId("drape-developed"),
+)
+
+internal val drapeChannels = listOf(
+    "reference_colour", "damask_mask", "gold_mask", "weave_height", "thread_height",
+    "relief_height", "colour_variation", "roughness_variation",
+)
+
+/** Both variants expose identical names and ordering on the original metre-based interface. */
+internal fun drapesInterface() = TextureGroupInterface(
+    listOf(TextureInputSlot(drapeCoordinates.id, drapeCoordinates.name, drapeCoordinates.type, null, drapeCoordinates.domain)),
+    drapeChannels.map { name ->
+        if (name == "reference_colour") TextureOutputSlot(SocketId(name), SocketName(name), ShaderFieldOutput.Colour)
+        else TextureOutputSlot(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar)
+    },
+)
+
+/** Wires the original drape group operations through Sarga's typed Blender shader bindings. */
+internal class DrapesTextureGroups(private val fields: PreparedBlenderFields) {
+    /**
+     * Samples the exact physical repeat from the owned field. The independent reference
+     * Colour socket samples the entire packed original through the measured ROI transform.
+     */
+    fun variant(
+        values: ConfigurationRecord,
+        schema: DrapesVariant,
+        source: ImageInputSource.GroupMember,
+        field: ImageInputSource.GroupMember,
+        imageWidth: Long,
+        imageHeight: Long,
+    ): TextureGroupSpec {
+        val pattern = values.get(schema.pattern)
+        require(pattern == "gold" || pattern == "damask")
+
+        // Multiply the undeformed coordinates by the same componentwise repeat frequencies.
+        val coordinates = ShaderFieldSpec.Input(drapeCoordinates)
+        val physicalRepeat = values.get(schema.repeat)
+        val cell = fields.multiplyVectorComponents(coordinates, ArtistValues.scalarVector3(
+            ArtistValues.scalar(1.0 / physicalRepeat[0L].inMeters()),
+            ArtistValues.scalar(1.0 / physicalRepeat[1L].inMeters()),
+            ArtistValues.scalar(0.0),
+        ))
+
+        val baked = fields.sampleImageChannels(sample(field, cell, ImageExtend.REPEAT),
+            ArtistValues.literal("Owned literal-source periodic tonal field"))
+        val channels = fields.separateRgb(baked.colour)
+
+        // The inactive mask uses the same native zero calculation as the source group.
+        val zero = math(MULTIPLY, channels.red.link(), number(0.0))
+        val damask = if (pattern == "damask") channels.red else zero
+        val gold = if (pattern == "gold") channels.red else zero
+        val relief = math(MULTIPLY, channels.red.link(), number(values.get(schema.relief).inMeters()))
+
+        // Colour is a multiplier around one, while roughness is a signed offset around zero.
+        fun variation(amplitude: Double) = math(
+            MULTIPLY, math(SUBTRACT, channels.green.link(), number(0.5)).link(), number(amplitude),
+        )
+        val colour = math(ADD, variation(values.get(schema.colourVariation).value).link(), number(1.0))
+        val roughness = variation(values.get(schema.roughnessVariation).value)
+
+        // Warp and weft are measured in metres and the same wave drives two separate output nodes.
+        val pitches = values.get(schema.weavePitch)
+        fun sine(axis: Axis, pitch: Double) =
+            math(SINE, math(MULTIPLY, fields.component(coordinates, axis).link(), number(2.0 * PI / pitch)).link())
+        val weave = math(MULTIPLY,
+            sine(Axis.X, pitches[0L].inMeters()).link(), sine(Axis.Y, pitches[1L].inMeters()).link())
+        val height = number(values.get(schema.weaveHeight).inMeters() / 2.0)
+
+        // Map the repeating cell back into the original image, accounting for Blender's bottom-first V axis.
+        val roi = values.get(schema.roi)
+        fun crop(axis: Axis, start: Long, length: Long, dimension: Long) = math(ADD,
+            math(MULTIPLY, math(FRACT, fields.component(cell, axis).link()).link(),
+                number(length.toDouble() / dimension)).link(),
+            number(start.toDouble() / dimension),
+        )
+        val reference = fields.sampleImageChannels(
+            sample(source, fields.combineXYZ(
+                crop(Axis.X, roi[0L], roi[2L] - roi[0L], imageWidth).link(),
+                crop(Axis.Y, imageHeight - roi[3L], roi[3L] - roi[1L], imageHeight).link(),
+            ), ImageExtend.CLAMP),
+            ArtistValues.literal("Diagnostic original colour, never baked-light BSDF albedo"),
+        ).colour
+
+        val outputs = LargeSequence.of(
+            out("reference_colour", reference),
+            out("damask_mask", damask),
+            out("gold_mask", gold),
+            out("weave_height", math(MULTIPLY, weave.link(), height)),
+            out("thread_height", math(MULTIPLY, weave.link(), height)),
+            out("relief_height", relief),
+            out("colour_variation", colour),
+            out("roughness_variation", roughness),
+        )
+        return TextureGroupSpec(
+            ArtistValues.literal(values.get(schema.name)), LargeSequence.of(drapeCoordinates), outputs,
+            TextureGroupMethod.OrderedNativeFieldsV1, fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        )
+    }
+
+    /** Keeps the original Blender Linear texture filter and address extension on each image node. */
+    private fun sample(image: ImageInputSource.GroupMember, coordinates: ShaderFieldSpec<ScalarVector3>, extension: ImageExtend) =
+        ShaderImageSampleSpec(
+            image, CoordinateSpec.ScalarVectorInput(coordinates), RasterTextureProjection.Flat,
+            ImageFilter.LINEAR, extension, TypedImageChannel.Colour,
+            ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer),
+        )
+
+    private fun math(operation: ScalarMathOperation, vararg operands: ShaderValue<FiniteScalar>) =
+        fields.arithmetic(ArithmeticFieldSpec.Scalar(operation, operands.map { ArithmeticOperand.Exact(it) }))
+
+    private fun ScalarField.link() = ShaderValue.Link(this)
+
+    private fun number(value: Double) = ShaderValue.Literal(ArtistValues.scalar(value))
+
+    private fun <T : Any> out(name: String, field: ShaderFieldSpec<T>) =
+        TextureOutputSpec(SocketId(name), SocketName(name), field.output, field)
+}
