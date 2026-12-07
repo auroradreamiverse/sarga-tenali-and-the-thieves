@@ -1,0 +1,84 @@
+package artwork.thenali.textures.roof_red_painting_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelColourTransfer
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelDecodeSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ImageInputSource
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RasterTextureProjection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderImageSampleSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+
+internal val roofRedChannels = listOf("base_color", "paint_mask", "roughness", "height")
+
+private val coordinates = TextureInputSpec(
+    SocketId("uv"), SocketName("UV"), ShaderFieldOutput.ScalarVector, domain = CoordinateSpaceId("roof-red-painting"),
+)
+
+/**
+ * Declares the original UV input and the four typed outputs in native Blender socket order.
+ * The height value is expressed in metres through the original plain float socket.
+ */
+internal fun roofRedPaintingInterface() = TextureGroupInterface(
+    listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
+    roofRedChannels.map { name ->
+        val type = if (name == "base_color") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
+        TextureOutputSlot(SocketId(name), SocketName(name), type)
+    },
+)
+
+/**
+ * Recreates the original group graph with four separate linear image samplers in one UV domain.
+ * The native height multiply follows sampling, so the encoded height bytes remain the paint mask.
+ */
+internal fun roofRedPaintingGroup(
+    fields: PreparedBlenderFields, name: String, images: Map<String, ImageInputSource.GroupMember>, height: Double,
+): TextureGroupSpec {
+    val uv = ShaderFieldSpec.Input(coordinates)
+    val outputs = roofRedChannels.map { channel ->
+        // Each named image uses the source Blender interpolation, projection, and edge extension.
+        val sample = fields.sampleImageChannels(ShaderImageSampleSpec(
+            images.getValue(channel), CoordinateSpec.ScalarVectorInput(uv), RasterTextureProjection.Flat,
+            ImageFilter.LINEAR, ImageExtend.CLAMP, TypedImageChannel.Colour,
+            ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer),
+        ), ArtistValues.literal(channel)).colour
+
+        when (channel) {
+            "base_color" -> output(channel, sample)
+            "height" -> output(channel, fields.arithmetic(ArithmeticFieldSpec.Scalar(MULTIPLY, listOf(
+                ArithmeticOperand.Exact(ShaderValue.Link(fields.colourToScalar(sample))),
+                ArithmeticOperand.Exact(ShaderValue.Literal(ArtistValues.scalar(height))),
+            ))))
+            else -> output(channel, fields.colourToScalar(sample))
+        }
+    }
+
+    return TextureGroupSpec(
+        ArtistValues.literal(name), LargeSequence.of(coordinates), LargeSequence.inline(outputs),
+        TextureGroupMethod.OrderedNativeFieldsV1, fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+    )
+}
+
+private fun <T : Any> output(name: String, field: ShaderFieldSpec<T>) =
+    TextureOutputSpec(SocketId(name), SocketName(name), field.output, field)
