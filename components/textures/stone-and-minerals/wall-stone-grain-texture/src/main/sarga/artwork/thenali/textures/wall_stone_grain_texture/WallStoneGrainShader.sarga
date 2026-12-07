@@ -1,0 +1,124 @@
+package artwork.thenali.textures.wall_stone_grain_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelColourTransfer
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ChannelDecodeSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ImageInputSource
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RasterTextureProjection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderImageSampleSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderNodeMemberKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedImageChannel
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.VoronoiFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.VoronoiFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.VoronoiMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.addVector
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyVectorComponents
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.ADD
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MINIMUM
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.MULTIPLY
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation.SUBTRACT
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.VoronoiDistance
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.VoronoiFeature
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageExtend
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ImageFilter
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NoiseDimensions
+
+private val coordinates = TextureInputSpec(
+    SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
+    domain = CoordinateSpaceId("wall-stone-grain"),
+)
+
+internal val wallStoneChannels = listOf("base_color", "roughness", "height")
+
+/** Publishes the original channel names, types and metre-space input. */
+internal fun wallStoneInterface() = TextureGroupInterface(
+    listOf(TextureInputSlot(coordinates.id, coordinates.name, coordinates.type, null, coordinates.domain)),
+    wallStoneChannels.map { name ->
+        val type = if (name == "base_color") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
+        TextureOutputSlot(SocketId(name), SocketName(name), type)
+    },
+)
+
+/**
+ * Keeps an ordinary Linear/Repeat paint sample separate from the continuous native Voronoi fields.
+ * The cells share the seeded coordinate offset, are individually clamped to one, and feed the
+ * same nested mean before roughness and height apply their independent scales.
+ */
+internal fun wallStoneShader(
+    fields: PreparedBlenderFields, span: LargeSequence<Length>, paint: ImageInputSource.GroupMember,
+    phase: ScalarVector3, grain: LargeSequence<Length>, pores: LargeSequence<Length>, variation: Double, amplitude: Double,
+): TextureGroupSpec {
+    val point = ShaderFieldSpec.Input(coordinates)
+    fun vector(x: Double, y: Double, z: Double) = ArtistValues.scalarVector3(
+        ArtistValues.scalar(x), ArtistValues.scalar(y), ArtistValues.scalar(z),
+    )
+    val uv = fields.multiplyVectorComponents(point, vector(1.0 / span[0L].inMeters(), 1.0 / span[1L].inMeters(), 0.0))
+    val colour = fields.sampleImageChannels(
+        ShaderImageSampleSpec(paint, CoordinateSpec.ScalarVectorInput(uv), RasterTextureProjection.Flat, ImageFilter.LINEAR,
+            ImageExtend.REPEAT, TypedImageChannel.Colour, ChannelDecodeSpec.Identity(ChannelColourTransfer.NoColourTransfer)),
+        ArtistValues.literal("Approved stone mineral painting"),
+    ).colour
+    val shifted = CoordinateSpec.ScalarVectorInput(fields.addVector(point, vector(phase.x, phase.y, phase.z)))
+
+    fun number(value: Double) = ShaderValue.Literal(ArtistValues.scalar(value))
+    fun ShaderFieldSpec<FiniteScalar>.link() = ShaderValue.Link(this)
+    fun math(operation: ScalarMathOperation, a: ShaderValue<FiniteScalar>, b: ShaderValue<FiniteScalar>) =
+        fields.arithmetic(ArithmeticFieldSpec.Scalar(operation, listOf(ArithmeticOperand.Exact(a), ArithmeticOperand.Exact(b))))
+
+    // Keep each authored diameter visible on the Blender node and feed native distance directly into Minimum.
+    fun cell(name: String, diameter: Length): ShaderFieldSpec<FiniteScalar> {
+        val metres = diameter.inMeters()
+        require(metres > 0.0) { "Wall stone requires positive grain and pore diameters." }
+        val raw = fields.voronoi(VoronoiFieldSpec(shifted, ArtistValues.literal(NoiseDimensions.D3),
+            VoronoiFeature.F1, VoronoiDistance.EUCLIDEAN, VoronoiFieldOutput.NativeDistanceScalar,
+            scale = number(1.0 / metres), randomness = number(1.0), method = VoronoiMethod.NativeVoronoiV1))
+        val named = fields.annotate(raw, name = ArtistValues.literal(name), member = ShaderNodeMemberKey.Result,
+            properties = roleProperties(property("physical_cell_diameter_m", NativeMetadataType.Scalar,
+                constant(FiniteScalar(metres)))))
+        return math(MINIMUM, named.link(), number(1.0))
+    }
+    val g0 = cell("grain_0", grain[0L])
+    val g1 = cell("grain_1", grain[1L])
+    val p0 = cell("pore_0", pores[0L])
+    val p1 = cell("pore_1", pores[1L])
+    val sum = math(ADD, math(ADD, g0.link(), g1.link()).link(), math(ADD, p0.link(), p1.link()).link())
+    val average = math(MULTIPLY, sum.link(), number(.25))
+    val signed = math(SUBTRACT, math(MULTIPLY, average.link(), number(2.0)).link(), number(1.0))
+    val roughness = math(ADD, math(MULTIPLY, signed.link(), number(variation)).link(), number(.5))
+    val height = math(MULTIPLY, signed.link(), number(amplitude))
+    fun <T : Any> out(name: String, field: ShaderFieldSpec<T>) = TextureOutputSpec(
+        SocketId(name), SocketName(name), field.output, field,
+    )
+    return TextureGroupSpec(
+        ArtistValues.literal(stoneLabel), LargeSequence.of(coordinates),
+        LargeSequence.of(out("base_color", colour), out("roughness", roughness), out("height", height)),
+        TextureGroupMethod.OrderedNativeFieldsV1, fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+    )
+}

@@ -1,0 +1,134 @@
+package artwork.thenali.textures.wall_stone_grain_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageRowOrder
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+import kotlin.math.floor
+
+/** One corner of the original affine crop in the original PNG's pixel lattice. */
+internal data class StoneGrainPixel(val x: Double, val y: Double) {
+    operator fun plus(other: StoneGrainPixel) = StoneGrainPixel(x + other.x, y + other.y)
+    operator fun minus(other: StoneGrainPixel) = StoneGrainPixel(x - other.x, y - other.y)
+}
+
+/**
+ * Rebuilds the authored four-way mirrored seam. The source window is copied once.
+ * Sampling, reflection weights and colour conversion preserve the Python Float64
+ * operation order before the SDK captures the final Float32 image.
+ */
+internal fun bakeWallStone(
+    images: PreparedImages, storage: OwnedBufferStore, source: RasterField<EncodedColour>,
+    quad: List<StoneGrainPixel>, width: Int, height: Int, seamU: Double, seamV: Double,
+): ImageRecipe {
+    require(quad.size == 4 && width > 0 && height > 0 && seamU > 0.0 && seamV > 0.0)
+
+    // Bound the admitted pixel read to the exact crop and its bilinear neighbours.
+    val origin = quad[0]
+    val along = quad[1] - origin
+    val across = quad[3] - origin
+    val corners = listOf(origin, origin + along, origin + across, origin + along + across)
+    val left = floor(corners.minOf { it.x } - 0.5).toInt()
+    val top = floor(corners.minOf { it.y } - 0.5).toInt()
+    val right = floor(corners.maxOf { it.x } - 0.5).toInt() + 1
+    val bottom = floor(corners.maxOf { it.y } - 0.5).toInt() + 1
+    val sourceSize = source.grid.shape
+    require(left >= 0 && top >= 0 && right < sourceSize.width && bottom < sourceSize.height)
+    val stride = Math.addExact(Math.subtractExact(right, left), 1)
+    val count = Math.multiplyExact(Math.multiplyExact(stride, Math.addExact(Math.subtractExact(bottom, top), 1)), 3)
+    val resident = Math.addExact(count.toLong() * Float.SIZE_BYTES, width.toLong() * 3 * Double.SIZE_BYTES)
+
+    return storage.capacity.reserve("resident", resident).use {
+        val words = FloatArray(count)
+        var index = 0
+        for (row in top..bottom) {
+            storage.checkActive()
+            for (column in left..right) {
+                val pixel = source[row.toLong(), column.toLong()]
+                words[index++] = pixel.red.value.toFloat()
+                words[index++] = pixel.green.value.toFloat()
+                words[index++] = pixel.blue.value.toFloat()
+            }
+        }
+        source.checkActive()
+
+        // Each output row is calculated once at the original Float64 cell centres.
+        val projectedRow = DoubleArray(Math.multiplyExact(width, 3))
+        var previousRow = -1L
+        fun sample(u: Double, v: Double, ch: Int): Double {
+            val x = origin.x + u * along.x + v * across.x - .5
+            val y = origin.y + u * along.y + v * across.y - .5
+            val ix = x.toInt()
+            val iy = y.toInt()
+            val wx = x - ix
+            val wy = y - iy
+            val cell = ((iy - top) * stride + ix - left) * 3
+            val above = words[cell + ch] * (1.0 - wx) + words[cell + 3 + ch] * wx
+            val below = words[cell + stride * 3 + ch] * (1.0 - wx) + words[cell + stride * 3 + 3 + ch] * wx
+            return above * (1.0 - wy) + below * wy
+        }
+
+        fun paint(row: Long, column: Long, component: Int): Double {
+            if (previousRow != row) {
+                storage.checkActive()
+                val v = 1.0 - (row.toDouble() + .5) / height
+                val reflectedV = 1.0 - v
+                val wy = .5 * (1.0 - minOf(v, reflectedV) / seamV).coerceIn(0.0, 1.0)
+                for (col in 0 until width) {
+                    val u = (col.toDouble() + .5) / width
+                    val reflectedU = 1.0 - u
+                    val wx = .5 * (1.0 - minOf(u, reflectedU) / seamU).coerceIn(0.0, 1.0)
+
+                    // Blend the encoded RGB with the same four weights and associations as NumPy.
+                    val a = (1.0 - wx) * (1.0 - wy)
+                    val b = wx * (1.0 - wy)
+                    val c = (1.0 - wx) * wy
+                    val d = wx * wy
+                    for (ch in 0..2) {
+                        val rgb = sample(u, v, ch) * a + sample(reflectedU, v, ch) * b +
+                            sample(u, reflectedV, ch) * c + sample(reflectedU, reflectedV, ch) * d
+                        projectedRow[col * 3 + ch] =
+                            if (rgb <= .04045) rgb / 12.92 else Math.pow((rgb + .055) / 1.055, 2.4)
+                    }
+                }
+                previousRow = row
+            }
+            return projectedRow[column.toInt() * 3 + component]
+        }
+
+        val extent = ArtistValues.pixelExtent(ArtistValues.literal(width.toLong()), ArtistValues.literal(height.toLong()))
+        val scalar = ImageGridSpec(extent, ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft)
+        val area = Math.multiplyExact(width.toLong(), height.toLong())
+        fun channel(component: Int) = RasterChannelSource.Field(images.fromScalarRows(scalar,
+            LargeSequence.borrowed(area, storage::checkActive) { i -> FiniteScalar(paint(i / width, i % width, component)) }))
+        images.nativeFloatRGBA(NativeFloatRGBASpec(
+            ChannelPackingSpec(channel(0), channel(1), channel(2), RasterChannelSource.Constant(ArtistValues.scalar(1.0)),
+                ChannelEncoding.LinearRGB),
+            ImageGridSpec(extent, ChannelLayout.RGBA, NumericPrecision.Binary32, PixelOrigin.TopLeft),
+            PixelMeaning.LinearColour, NativeImageUpdate.BeforePack, NativePackedImage.OpenExrFloat32ZipV1,
+            ImageLogicalPath("packed/$stoneLabel.base_color.exr"), nativeColourSpace = ImageColourSpace.NonColor,
+            rowOrder = NativeImageRowOrder.PreserveRasterRowsInNativeBuffer,
+            fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        ))
+    }
+}
