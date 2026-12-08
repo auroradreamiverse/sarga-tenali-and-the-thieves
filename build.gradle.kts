@@ -1,2 +1,2 @@
-// Parent project only. Each functional leaf owns its source, resources and library target.
+// The root hosts the standalone storyboard files. Component leaves own their native declarations.
 plugins { base }
