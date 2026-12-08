@@ -150,7 +150,6 @@ if (!storyboardOnly) {
     include(":components:textures:timber:roof-timber-grain-texture")
     include(":components:textures:timber:wood-grain-texture")
     include(":components:utilities:preview")
-    include(":components:utilities:stage-geometry")
 }
 
 // Named-owner storyboard modules: all aspects remain inside the same Gradle leaf.
