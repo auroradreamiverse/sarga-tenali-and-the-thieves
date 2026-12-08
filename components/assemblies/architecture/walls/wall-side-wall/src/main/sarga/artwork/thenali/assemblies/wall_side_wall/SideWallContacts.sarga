@@ -1,0 +1,133 @@
+package artwork.thenali.assemblies.wall_side_wall
+
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedCollectionSources
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.BlenderArtworkAssets
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SourceBoxExtentSide
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SourceBoxExtentSpace
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ObservedRecordDescriptor
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.StoredParameterViewSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import kotlin.math.abs
+
+/** Clearances derived from the exact selected sources and the wall's measured mount offsets. */
+internal data class SideWallClearances(
+    val civilSupportGap: Double,
+    val pilasterFriezeDepth: Double,
+    val friezeBottom: Double,
+    val muralHeight: Double,
+)
+
+/**
+ * Relate the saved shell apertures and decorative profiles before copying any
+ * objects. These measurements decide where each unchanged saved child fits.
+ */
+internal class SideWallContacts(
+    private val measurements: Measurements,
+    private val schema: WallSideWallSchema,
+    private val assets: BlenderArtworkAssets,
+    private val sources: SavedCollectionSources,
+) {
+    private val parameters = MetadataKey.text("aurora_parameters_json")
+    private val selected = measurements.selection()
+    private val tolerance = measurements[schema.tolerance].value.inMeters()
+
+    /** Verify the original placement interfaces and return the physical support and frieze contacts. */
+    suspend fun measure(windows: List<ConfigurationRecord>, murals: List<ConfigurationRecord>): SideWallClearances {
+        val shell = stored("wall_shell", schema.shellGeometry)
+        val frieze = stored("frieze_register", schema.friezeGeometry)
+        val mural = stored("mural_panel", schema.muralGeometry)
+        val trim = stored("decorative_trim", schema.trimGeometry)
+        val sf = schema.shellGeometry.fields
+        val ff = schema.friezeGeometry.fields
+        val mf = schema.muralGeometry.fields
+        val tf = schema.trimGeometry.fields
+        val mount = schema.instanceKeys
+
+        val span = measurements[schema.rear].value.inMeters() - measurements[schema.front].value.inMeters()
+        require(listOf(shell[sf.length], frieze[ff.length], trim[tf.length]).all { abs(it.inMeters() - span) <= tolerance }) {
+            "Saved wall children disagree with the owning assembly span."
+        }
+        require(frieze[ff.count] == measurements[schema.medallionCount].value) {
+            "The saved frieze count disagrees with the owning assembly."
+        }
+
+        // Every mural uses the complete painted panel. Its edges must stay
+        // inside the neighbouring pilasters that hide the picture joints.
+        val pilasters = shell[sf.pilasters].map { it.inMeters() }
+        val muralWidth = mural[mf.width].inMeters()
+        val mask = trim[tf.mask].inMeters()
+        require(murals.size.toLong() == measurements[schema.muralCount].value && pilasters.size > murals.size)
+        for ((index, instance) in murals.withIndex()) {
+            val left = pilasters[index]
+            val right = pilasters[index + 1]
+            val expected = (left + right) / 2 - muralWidth / 2
+            val start = instance.get(mount.translation)[0L].inMeters()
+            val end = start + muralWidth
+            require(abs(start - expected) <= tolerance) { "A saved whole painting is off centre in its bay." }
+            require(start <= left + mask + tolerance && end >= right - mask - tolerance) {
+                "A saved painting joint extends beyond its occluding pilaster."
+            }
+        }
+
+        // Each measured aperture receives its matching native window family
+        // member, with the original centre, rough width and rough height.
+        val openings = shell[sf.openings]
+        val opening = sf.openingKeys
+        val window = schema.windowGeometry.fields
+        val slotCount = measurements[schema.slotCount].value
+        require(openings.count == slotCount && windows.size.toLong() == slotCount) {
+            "All shell slots require a genuine saved window instance."
+        }
+        val selectedWindows = windows.map { it.get(mount.input) }.distinct().associateWith { key ->
+            val kind = key.removePrefix("window_")
+            val view = stored(key, schema.windowGeometry)
+            view[window.rough.getValue(kind)].map { it.inMeters() } to view[window.centreZ.getValue(kind)].inMeters()
+        }
+        for ((aperture, instance) in openings.zip(windows)) {
+            val type = aperture.get(opening.variant)
+            val centre = aperture.get(opening.centre).map { it.inMeters() }
+            val key = instance.get(mount.input)
+            require(key == "window_$type" && instance.get(mount.translation).map { it.inMeters() } == centre) {
+                "The saved window placement disagrees with the reviewed shell opening."
+            }
+            val (rough, centreZ) = selectedWindows.getValue(key)
+            require(rough == aperture.get(opening.rough).map { it.inMeters() } && centreZ == centre[2]) {
+                "The saved window rough aperture does not match the shell."
+            }
+        }
+
+        val trimPilasters = trim[tf.pilasters].map { it.inMeters() }
+        require(trimPilasters.size == pilasters.size && pilasters.zip(trimPilasters).all { (a, b) -> abs(a - b) <= tolerance }) {
+            "Saved civil and decorative pilasters use different court registrations."
+        }
+
+        // Use the original local yz profiles for the civil body and support
+        // panel, then query the real saved frieze box for its leading face.
+        val shellOffset = measurements[schema.shell].value.get(mount.translation)
+        val trimOffset = measurements[schema.trim].value.get(mount.translation)
+        val friezeOffset = measurements[schema.frieze].value.get(mount.translation)
+        val panelFront = shell[sf.panel].minOf { it[0L].inMeters() } + shellOffset[1L].inMeters()
+        val shaftBack = trim[tf.back].inMeters() + trim[tf.mount].inMeters() + trimOffset[1L].inMeters()
+        val gap = abs(panelFront - shaftBack)
+        require(gap <= tolerance) { "The trim shaft back does not meet its saved civil support." }
+        val bodyFront = shell[sf.body].minOf { it[0L].inMeters() } + shellOffset[1L].inMeters()
+        val friezeFront = assets.sourceBoxExtent(sources["frieze_register"], Axis.Y,
+            SourceBoxExtentSide.Minimum, SourceBoxExtentSpace.World).value.inMeters() + friezeOffset[1L].inMeters()
+        require(bodyFront < friezeFront - tolerance) { "The saved frieze projects in front of the civil pilaster." }
+        val friezeZ = frieze[ff.z]
+        val friezeTop = friezeZ[1L].inMeters() + friezeOffset[2L].inMeters()
+        require(abs(friezeTop - measurements[schema.friezeTop].value.inMeters()) <= tolerance) {
+            "The frieze top does not meet the saved trim guard."
+        }
+        return SideWallClearances(gap, friezeFront - bodyFront,
+            friezeZ[0L].inMeters() + friezeOffset[2L].inMeters(), mural[mf.height].inMeters())
+    }
+
+    /** Read a typed projection from the original property of the exact admitted saved collection. */
+    private fun <S : ConfigurationSchema> stored(key: String, projection: ObservedRecordDescriptor<S>) =
+        assets.parameters(sources[key], StoredParameterViewSpec(parameters, projection.schemaRef, selected, projection.policy))
+}
