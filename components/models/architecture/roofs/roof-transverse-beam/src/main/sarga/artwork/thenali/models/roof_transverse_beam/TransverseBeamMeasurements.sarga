@@ -1,0 +1,119 @@
+package artwork.thenali.models.roof_transverse_beam
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.authoring.blender.core.solids.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HalfLapLayoutSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LengthEndpointPairSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.element
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.valueRows
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+private val lengthPair = ListType(metres, minimum = 2L, maximum = 2L)
+private val text = StringType(1L)
+
+/** One height interval through the transverse beam and its authored recess, if present. */
+class TransverseStockSection : ConfigurationSchema() {
+    val height = required("z_range_m", lengthPair)
+    val width = required("section_width_m", metres)
+    val recess = defaulted("recess_m", metres, Length.meters(0.0))
+
+    init { metadata("name", "material") }
+}
+
+/** Bind saved timber and gilding to the original producing component and version. */
+class TransverseMaterialProducer : ConfigurationSchema() {
+    val component = required("component", text)
+    val version = required("version", text)
+}
+
+/** The saved input's native material name is separate from the model's material-region label. */
+class TransverseMaterialBinding : ConfigurationSchema() {
+    val input = required("id", text)
+    val output = required("source_output", text)
+    private val source = RecordType(TransverseMaterialProducer::class)
+    internal val sourceFields get() = source.schema
+    val producer = required("source", source)
+
+    init { metadata("data_kind", "multiplicity", "optional") }
+}
+
+/**
+ * Capture the source half-lap positions, five section profiles, repeating
+ * artwork and gold trim. Preserve the full original construction snapshot.
+ */
+class TransverseBeamMeasurements : ConfigurationSchema() {
+    private val values = scope("values")
+    private val geometry = values.scope("geometry")
+    private val lap = geometry.scope("half_lap")
+    private val fascia = geometry.scope("floral_fascia")
+    private val artwork = values.scope("artwork")
+    private val generation = values.scope("generation")
+    private val underside = values.scope("underside_binding")
+
+    val entity = values.required("entity_id", text)
+    val sourcePath = values.required("source_path", text)
+    val sourceDigest = values.required("source_sha256", text)
+    val pigment = values.required("red_rail_pigment_uv",
+        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 2L, maximum = 2L))
+
+    private val profile = RecordType(TransverseStockSection::class)
+    private val material = RecordType(TransverseMaterialBinding::class)
+    internal val profileFields get() = profile.schema
+    internal val materialFields get() = material.schema
+    val profiles = geometry.required("profile", ListType(profile, minimum = 5L, maximum = 5L))
+    val materials = values.required("material_bindings", ListType(material, minimum = 3L, maximum = 3L))
+
+    val length = geometry.required("length_m", metres)
+    val bodyWidth = geometry.required("body_width_m", metres)
+    val fillet = geometry.required("fillet_radius_m", metres)
+    val centres = lap.required("rail_centres_x_m", ListType(metres, minimum = 1L))
+    val widths = lap.required("notch_widths_m", ListType(metres, minimum = 1L))
+    val removal = lap.required("removed_z_range_m", lengthPair)
+    val halfLap = HalfLapLayoutSpec.bind(from(length), valueRows(centres), valueRows(widths),
+        LengthEndpointPairSpec.bind(from(element(removal, 0L)), from(element(removal, 1L))))
+
+    val fasciaOrigin = artwork.required("origin_x_m", metres)
+    val fasciaPeriod = artwork.required("period_m", metres)
+    val fasciaCentre = artwork.required("centre_z_m", metres)
+    val fasciaHeight = artwork.required("height_m", metres)
+    val edgeHeights = values.required("fascia_edge_z_m", lengthPair)
+    val edgeEmbed = values.required("fascia_edge_embed_m", metres)
+    val edgeRadius = values.required("fascia_edge_radius_m", metres)
+    val undersideWidth = underside.required("v_width_m", metres)
+    val undersideInput = underside.required("material_input", text)
+
+    val beadDiameter = fascia.required("bead_diameter_m", metres)
+    val beadAxes = fascia.required("bead_axis_dimensions_m", ListType(metres, minimum = 3L, maximum = 3L))
+    val beadPitch = fascia.required("selected_bead_centre_pitch_m", metres)
+    val beadEmbedding = values.required("bead_embed_m", metres)
+    val beadHeight = values.required("bead_row_z_m", metres)
+    val beadRailHeight = fascia.required("gold_moulding_rail_height_m", metres)
+    val beadRailDepth = fascia.required("gold_moulding_rail_normal_depth_m", metres)
+    val bevelSegments = generation.required("bevel_segments", IntegerType(1L))
+    val beadSegments = generation.required("bead_segments", IntegerType(3L))
+    val beadRings = generation.required("bead_rings", IntegerType(3L))
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("numeric_conventions", "source_profile_fit")
+        geometry.metadata("role", "local_frame", "width_m", "depth_m", "height_m", "bounds_xyz_m", "body_height_m",
+            "profile_axis_conversion", "edge_radius_m", "material_regions", "geometry_ownership")
+        lap.metadata("nominal_clearance_m")
+        fascia.metadata("visible_height_m", "repeat_pitch_m", "flower_diameter_m", "vine_stroke_m", "phase_m",
+            "bead_pitch_m", "bead_fit_convention")
+        underside.metadata("u_axis", "v_axis", "source_reference", "source_sha256", "policy")
+        constructionValues("values")
+    }
+}

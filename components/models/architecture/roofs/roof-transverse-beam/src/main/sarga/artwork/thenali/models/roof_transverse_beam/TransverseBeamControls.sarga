@@ -1,0 +1,115 @@
+package artwork.thenali.models.roof_transverse_beam
+
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.NativeSegmentsBevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.WeightedNormalSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.AxisStoredBoxSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BeamStorageSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BeamUVSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HalfLapLayout
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HalfLapLayoutSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LengthEndpointPairSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricUVSphereSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.NotchedSectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SignedAxis
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SphereMaterialStage
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Bounds3Spec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Frame
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.math.BigInteger
+
+internal val transverseSpace = CoordinateSpaceId("local")
+
+/**
+ * Bind the original span and its half-laps to the typed geometry owners.
+ * The native storage frame preserves the source wood grain orientation while
+ * the UVs are evaluated in the original logical coordinates.
+ */
+internal class TransverseBeamControls(
+    private val values: Measurements,
+    private val schema: TransverseBeamMeasurements,
+) {
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val storage = BeamStorageSpec.SignedPermutation(SignedAxis.NegativeZ, SignedAxis.NegativeX, SignedAxis.PositiveY)
+    private val frame = ArtistValues.literal(Frame(Point3.meters(transverseSpace, 0.0, 0.0, 0.0),
+        Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)), Types.frame, registry, context)
+    private val uvName = ArtistValues.literal("UVMap")
+    private val segments = nativeCount(values[schema.bevelSegments].value)
+    private val cornerRadius = values[schema.fillet].value
+
+    /** Bind the ordered source cuts. The SDK preserves both the original cuts and clipped distinct partition boundaries. */
+    fun halfLaps(): HalfLapLayoutSpec = values.settings(schema.halfLap)
+
+    /** The painted lip recess and bead embed reduce the stock width before native section construction. */
+    fun section(layout: HalfLapLayout, index: Long, row: ConfigurationRecord): NotchedSectionSpec {
+        val fields = schema.profileFields
+        val heights = row.get(fields.height)
+        val adjustment = when (index) {
+            2L -> 2.0 * row.get(fields.recess).inMeters()
+            3L -> 2.0 * (values[schema.beadDiameter].value.inMeters() - values[schema.beadEmbedding].value.inMeters())
+            else -> 0.0
+        }
+        val width = length(row.get(fields.width).inMeters() - adjustment)
+        return NotchedSectionSpec(layout, width, LengthEndpointPairSpec(length(heights[0L]), length(heights[1L])),
+            storage, uv(index), uvName)
+    }
+
+    private fun uv(index: Long): BeamUVSpec = when (index) {
+        1L -> {
+            val p = values[schema.pigment].value
+            val point = UVPoint2(UVCoordinate(OriginalNumericValue.Floating(p[0L].value)),
+                UVCoordinate(OriginalNumericValue.Floating(p[1L].value)))
+            BeamUVSpec.Constant(ArtistValues.literal(point, Types.uvPoint2, registry, context))
+        }
+        2L -> BeamUVSpec.Fascia(values[schema.fasciaOrigin], values[schema.fasciaPeriod], values[schema.fasciaCentre],
+            values[schema.fasciaHeight])
+        4L -> BeamUVSpec.BoxUnderside(values[schema.fasciaOrigin], values[schema.fasciaPeriod], values[schema.undersideWidth])
+        else -> BeamUVSpec.Zero
+    }
+
+    /** Keep the logical box vertex order and the three signed storage axes of the source. */
+    fun box(x0: Double, x1: Double, y0: Double, y1: Double, z0: Double, z1: Double) = AxisStoredBoxSpec(
+        Bounds3Spec(length(x0), length(x1), length(y0), length(y1), length(z0), length(z1), frame),
+        storage, BeamUVSpec.Zero, uvName,
+    )
+
+    fun bevel(radius: Length = cornerRadius, connected: Boolean = false) =
+        NativeSegmentsBevelSpec(length(radius), segments, limit = EdgeLimit.AngleDefault,
+            name = ArtistValues.literal(if (connected) "Measured outer profile fillet only" else "Measured edge fillet"),
+            hardenNormals = ArtistValues.literal(true))
+
+    fun normals(connected: Boolean = false) =
+        WeightedNormalSpec(ArtistValues.literal(if (connected) "Preserve uninterrupted profile normals"
+            else "Preserve measured profile normals"), ArtistValues.literal(true))
+
+    /** Build the source sphere once and bake the X-aligned oval dimensions into the shared mesh. */
+    fun bead(): MetricUVSphereSpec {
+        val axes = values[schema.beadAxes].value
+        return MetricUVSphereSpec(values[schema.beadDiameter], ArtistValues.size3(length(axes[0L]), length(axes[1L]), length(axes[2L])),
+            nativeCount(values[schema.beadSegments].value), nativeCount(values[schema.beadRings].value),
+            ArtistValues.literal(true), ArtistValues.literal(SphereMaterialStage.BeforeAxisScale))
+    }
+
+    fun point(x: Double, y: Double, z: Double) =
+        ArtistValues.point3(transverseSpace, length(x), length(y), length(z))
+
+    fun measureLength(metres: Double) = length(metres)
+
+    private fun length(value: Double) = length(Length.meters(value))
+    private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    private fun nativeCount(value: Long) = ArtistValues.literal(
+        NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(value))), Types.nativeIntegerAssignment, registry, context)
+}

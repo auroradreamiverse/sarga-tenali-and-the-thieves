@@ -1,215 +1,354 @@
 package artwork.thenali.models.roof_transverse_beam
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.identity.model.InstanceId
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.HalfLapValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.AxisStoredBoxSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HalfLapLayout
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.NotchedSectionPartKey
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.operation.PreparedJoinery
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.blender.assembly.library.model.MeshPrototypeSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.model.CentredPitchSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.model.NotchSpanMode
+import aurora.dreamiverse.sarga.libraries.blender.assembly.model.NotchSpanSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.model.PitchStation
+import aurora.dreamiverse.sarga.libraries.blender.assembly.operation.PreparedPlacementLayouts
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamilyNativeNamePolicy
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
+import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.operation.RenderingSourceContracts
 
-// [TEN074-01] Complete published notched-section, span and native prototype recipes; no project backend engine.
-class RoofTransverseBeam : ArtistBlenderComponent<RoofTransverseBeamSchema>(RoofTransverseBeamSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-roof-transverse-beam", "1.0.0")
-    val in_timber = input(
-        "timber",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-timber-material", "1.0.0", "timber_material"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_gilt = input(
-        "gilt",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_paint_fascia = input(
-        "paint_fascia",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-painted-timber-material", "1.0.0", "paint_fascia"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_transverse_beam = output(
-        "transverse_beam",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.roof.model.transverse_beam")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val collectionOutputs = mapOf("transverse_beam" to out_transverse_beam)
-    val componentInputs = mapOf("timber" to in_timber, "gilt" to in_gilt, "paint_fascia" to in_paint_fascia)
-    val in_source_0 = input(
-        "approved-source-0",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/08dabc29c4ccbeda-approved_transverse.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_1 = input(
-        "approved-source-1",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/tenali-court-roof-red-painting-texture/approved_ceiling.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_2 = input(
-        "approved-source-2",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/tenali-court-roof-timber-grain-texture/approved_longitudinal.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    private val parameterSnapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
-    // [OWN-TEN074-01] Exact original object-only identity, role and region properties; no added version or data tags.
-    private fun objectProperties(name: String, region: String) = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId) + constant("." + name)),
-        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-roof-transverse-beam")),
-        property("aurora_component_type", NativeMetadataType.Text, constant("model")),
-        property("aurora_role", NativeMetadataType.Text, constant(name)),
-        property("aurora_material_region", NativeMetadataType.Text, constant(region)))
-    private fun objectRole(name: String, region: String) = role(from(schema.entityId) + constant("." + name),
-        nativeName = constant(name), dataName = constant(name), properties = objectProperties(name, region))
+internal const val transverseBeamId = "tenali-court-roof-transverse-beam"
+internal const val transverseBeamExtension = "artwork.thenali.court-roof-transverse-beam"
+internal const val transverseBeamVersion = "1.0.0"
 
+private const val nativeCollection = "transverse_beam"
+private const val beamEntity = "tenali.roof.model.transverse_beam"
+private const val approvedTransverse =
+    "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_transverse.png"
+private const val beadMeshName = "Measured transverse moulding bead"
+private const val beadObjectName = "Measured moulding bead"
+private val beamSides = listOf(-1, 1)
+private val sectionRegions = listOf("timber", "paint_fascia", "paint_fascia", "timber", "timber")
+
+private data class BeamPartRole(val name: String, val material: String)
+
+/**
+ * The stock keeps its source section and candidate span ordinals. Roles for
+ * removed intervals may be declared, but only the surviving parts are created.
+ */
+private fun transverseParts(values: Measurements, schema: TransverseBeamMeasurements): List<BeamPartRole> {
+    val cuts = minOf(values[schema.centres].value.count, values[schema.widths].value.count)
+    val spans = Math.addExact(Math.multiplyExact(2L, cuts), 1L)
+
+    return buildList {
+        for ((section, material) in sectionRegions.withIndex()) {
+            add(BeamPartRole("profile_${section}_continuous", material))
+            add(BeamPartRole("profile_${section}_connected_notched", material))
+            for (span in 0L until spans) add(BeamPartRole("profile_${section}_free_span_$span", material))
+        }
+        for (prefix in listOf("fascia_edge", "bead_edge_rail")) {
+            for (side in beamSides) for (edge in 0..1) for (span in 0L until spans) {
+                add(BeamPartRole("${prefix}_${side}_${edge}_$span", "gilt"))
+            }
+        }
+    }
+}
+
+private fun beamProperties(name: String, material: String) = roleProperties(
+    property("aurora_entity_id", NativeMetadataType.Text, constant("$beamEntity.$name")),
+    property("aurora_component_id", NativeMetadataType.Text, constant(transverseBeamId)),
+    property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+    property("aurora_role", NativeMetadataType.Text, constant(name)),
+    property("aurora_material_region", NativeMetadataType.Text, constant(material)),
+)
+
+private fun transverseStockFamily(schema: TransverseBeamMeasurements) = RoleFamily("transverse-stock", { values ->
+    val parts = transverseParts(values, schema)
+    val seed = indexBindings { roleRow(constant("transverse-seed"), constant("transverse-seed")) }
+
+    DescriptorRowAccess.indexed(constant(parts.size.toLong()), seed)(values).mapIndexedValues { index, _ ->
+        val part = parts[index.toInt()]
+        roleRow(constant("$beamEntity.${part.name}"), constant(part.name),
+            beamProperties(part.name, part.material), dataName = constant(part.name))
+    }
+}, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
+
+private data class BeamBead(val side: Int, val station: PitchStation) {
+    val role get() = "bead_${side}_${station.index}"
+}
+
+/** Keep side-major insertion order and omit beads whose centres fall inside a receiving cut. */
+private fun transverseBeads(lap: HalfLapLayout, stations: SpecList<PitchStation>, height: Length): List<BeamBead> = buildList {
+    for (side in beamSides) for (station in stations) {
+        if (!lap.isRemoved(station.position, height)) add(BeamBead(side, station))
+    }
+}
+
+private fun beadPitch(values: Measurements, schema: TransverseBeamMeasurements) =
+    CentredPitchSpec(values[schema.length], values[schema.beadPitch])
+
+/** The first occurrence names the shared source mesh. Later copies allocate Blender object names from its label. */
+private fun transverseBeadFamily(schema: TransverseBeamMeasurements, first: Boolean): RoleFamily {
+    val key = if (first) "transverse-bead-first" else "transverse-bead-copies"
+    val policy = if (first) RoleFamilyNativeNamePolicy.Authored else RoleFamilyNativeNamePolicy.NativeCopyAutomatic
+
+    return RoleFamily(key, { values ->
+        val context = DescriptorRowAccess.context(values)
+        val active = { DescriptorRowAccess.check(values) }
+        val controls = TransverseBeamControls(values, schema)
+        val beads = PreparedJoinery(context, active).halfLaps(controls.halfLaps()).use { lap ->
+            val stations = PreparedPlacementLayouts(context, active).centredPitch(beadPitch(values, schema))
+            transverseBeads(lap, stations, values[schema.beadHeight].value)
+        }
+        val selected = if (first) beads.take(1) else beads.drop(1)
+        val seed = indexBindings { roleRow(constant("transverse-bead-seed"), constant("transverse-bead-seed")) }
+
+        DescriptorRowAccess.indexed(constant(selected.size.toLong()), seed)(values).mapIndexedValues { index, _ ->
+            val part = selected[index.toInt()].role
+            val entity = constant("$beamEntity.$part")
+            val properties = beamProperties(part, "gilt")
+            if (first) roleRow(entity, constant(beadObjectName), properties, dataName = constant(beadMeshName))
+            else roleRow(entity, properties)
+        }
+    }, nativeNamePolicy = policy, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
+}
+
+/**
+ * Publish one transverse beam. Its five measured timber and paint sections
+ * retain the receiving gaps, with the gilded boundary trim and beads authored
+ * as native objects sharing one bead mesh.
+ */
+class RoofTransverseBeam : ArtistBlenderComponent<TransverseBeamMeasurements>(TransverseBeamMeasurements::class) {
+    val in_timber = materialInput("timber")
+    val in_gilt = materialInput("gilt")
+    val in_paint_fascia = materialInput("paint_fascia")
+
+    private val source = RenderingSourceContracts.images
+    val in_source_0 = artworkInputKey(
+        ports.input("approved-source-0", source, 1L, CardinalityMax.Finite(1L), setOf(BindingForm.EXISTING_RESOURCE)),
+        null, null,
+    ) { ArtworkProjection.resource(source) }
+
+    private val root = role(beamEntity, nativeCollection)
+    val out_transverse_beam = collectionOutput(nativeCollection, root)
+    val collectionOutputs = mapOf(nativeCollection to out_transverse_beam)
+    private val stock = declareRoleFamily(transverseStockFamily(schema), out_transverse_beam.key, NativeKind.OBJECT)
+    private val firstBead = declareRoleFamily(transverseBeadFamily(schema, first = true), out_transverse_beam.key, NativeKind.OBJECT)
+    private val beadCopies = declareRoleFamily(transverseBeadFamily(schema, first = false), out_transverse_beam.key, NativeKind.OBJECT)
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+
+    /** Admit the source image and exact saved materials before creating the collection. */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
-        // [TEN074-02] Original typed controls; [TEN074-03] source SHA then every exact named-material import.
-        val source = when (measurements.value(schema.sourcePath)) {
-            "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_transverse.png" -> input(in_source_0)
-            "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_ceiling.png" -> input(in_source_1)
-            "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_longitudinal.png" -> input(in_source_2)
-            else -> error("Image source is not an admitted component input: " + measurements.value(schema.sourcePath))
+        require(measurements[schema.entity].value == beamEntity)
+        require(measurements[schema.sourcePath].value == approvedTransverse &&
+            input(in_source_0).single().contentPin.value == measurements[schema.sourceDigest].value) {
+            "The original transverse beam reference does not match the admitted image."
         }
-        requireSource(source, SourceExpectations(SpecList.of(SourceCheck.MetadataEquals(ArtifactSourceKey.ContentSha256, measurements.value(schema.sourceSha256)))))
-        val materials = measurements.rows(schema.materialBindings).associate { row ->
-            val producer = row.binding(schema.materialBindingsItemSource)
-            val load = NamedMaterialLoadSpec.bind(inputId = row.binding(schema.materialBindingsItemId),
-                nativeName = row.binding(schema.materialBindingsItemSourceOutput),
-                producerComponent = memberBinding(producer, schema.materialBindingsItemSourceComponent),
-                producerVersion = memberBinding(producer, schema.materialBindingsItemSourceVersion),
-                entity = constant("tenali.roof.material.") + row.binding(schema.materialBindingsItemSourceOutput),
-                entityProperty = NativePropertyKey("aurora_entity_id"), method = NamedAppendProducerVersionEntityV1)
-            row.values[schema.materialBindingsItemId] to assets.namedMaterial(measurements.settings(load))
+
+        val key = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val fields = schema.materialFields
+        val producers = fields.sourceFields
+        val materials = measurements[schema.materials].value.associate { binding ->
+            val port = binding.get(fields.input)
+            val name = binding.get(fields.output)
+            val producer = binding.get(fields.producer)
+            port to assets.namedMaterial(NamedMaterialLoadSpec(
+                ArtistValues.literal(port), ArtistValues.literal(name), ArtistValues.literal(producer.get(producers.component)),
+                ArtistValues.literal(producer.get(producers.version)), ArtistValues.literal("tenali.roof.material.$name"), key,
+            )).value
         }
-        val root = assemblies.collection(role(from(schema.entityId), nativeName = constant("transverse_beam"), properties = roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-roof-transverse-beam")),
-            property("aurora_component_type", NativeMetadataType.Text, constant("model")), parameterSnapshot)))
-        // [TEN074-04] Signed scalar (-z,-x,y) precedes native storage; original integer-basis Euler precedes link.
-        // [TEN074-05] Original shorter zip, ordered cuts, clamped unique breaks and strict-X/half-open-Z predicate.
-        val lap = joinery.halfLaps(measurements.settings(schema.halfLap))
-        val profiles = measurements.rows(schema.geometryProfile)
-        val fillet = from(schema.geometryFilletRadiusM)
-        // [MESH-TEN074-01] Exact native topology/storage/UV stages use the published section/box recipes.
-        // [TEN074-06] [TEN074-07] Three section branches and exact connected topology are SDK-owned; choices stay visible.
-        for ((ordinal, profile) in profiles.withIndex()) {
-            val index = ordinal.toLong()
-            val originalWidth = profile.binding(schema.geometryProfileItemSectionWidthM)
-            val width = when (index) {
-                2L -> originalWidth - constant(2.0) * profile.binding(schema.geometryProfileItemRecessM)
-                3L -> originalWidth - constant(2.0) * (from(schema.geometryFloralFasciaBeadDiameterM) - from(schema.beadEmbedM))
-                else -> originalWidth
-            }
-            val region = when (index) { 0L, 3L, 4L -> "timber"; 1L, 2L -> "paint_fascia"; else -> "gilt" }
-            val uv = when (index) { 1L -> schema.redUV; 2L -> schema.fasciaUV; 4L -> schema.undersideUV; else -> BeamUVSpec.Zero.bind() }
-            val section = forms.notchedSection(measurements.settings(schema.section(lap, profile, width, uv)))
-            for (part in section.parts) {
-                val connected = part.key == NotchedSectionPartKey.ConnectedNotch
-                val name = when (val key = part.key) {
-                    NotchedSectionPartKey.Continuous -> "profile_${index}_continuous"
-                    NotchedSectionPartKey.ConnectedNotch -> "profile_${index}_connected_notched"
-                    is NotchedSectionPartKey.FreeSpan -> "profile_${index}_free_span_${key.index}"
-                }
-                val geometry = if (index == 4L && !connected)
-                    part.geometry.withMaterials(materials.getValue(region), materials.getValue(measurements.value(schema.undersideBindingMaterialInput)))
-                else part.geometry.withMaterial(materials.getValue(region))
-                val objectPart = create(geometry, objectRole(name, region), parent = root)
-                if (connected || measurements.value(fillet) != Length.metres(0.0)) {
-                    details.bevel(objectPart, measurements.settings(schema.edgeFinish(fillet, connected)))
-                    details.weightedNormals(objectPart, measurements.settings(schema.profileNormals(connected)))
-                }
-            }
+
+        val collection = assemblies.collection(root)
+        assemblies.applyProperties(collection, roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, constant(beamEntity)),
+            property("aurora_component_id", NativeMetadataType.Text, constant(transverseBeamId)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            snapshot,
+        ))
+        val controls = TransverseBeamControls(measurements, schema)
+        val members = transverseParts(measurements, schema).mapIndexed { index, part -> part.name to index.toLong() }.toMap()
+
+        joinery.halfLaps(controls.halfLaps()).use { lap ->
+            buildStock(lap, controls, members, collection, materials)
+            buildTrim(lap, controls, members, collection, materials.getValue("gilt"))
+            buildBeads(lap, controls, collection, materials.getValue("gilt"))
+            assemblies.applyProperties(collection, roleProperties(
+                property("aurora_contact_notches_json", NativeMetadataType.recipeJson(HalfLapValues.cuts, ConfigurationFormat.JSON),
+                    constant(lap.cuts)),
+                property("aurora_bounds_convention", NativeMetadataType.Text, constant(
+                    "60m local-X span, measured section in Y; half-lap receiving cuts remove lower half only. " +
+                        "Joint leaf blocks belong to intersecting saved longitudinal children.")),
+            ))
         }
-        // [TEN074-08] Original side/height/span order and original span indices; real rail boxes, not strokes.
-        val edgeHeights = measurements.value(schema.fasciaEdgeZM)
-        val edgeRadius = from(schema.fasciaEdgeRadiusM)
-        for (side in listOf(-1, 1)) for (heightIndex in 0L until edgeHeights.count) {
-            val z = from(element(schema.fasciaEdgeZM, heightIndex))
-            val spans = layout.notchSpans(measurements.settings(NotchSpanSpec.bind(joinery = lap, z = z, mode = NotchSpanMode.ContinuousAtOrAboveCutTop)))
-            val y = constant(side.toDouble()) * (from(schema.geometryBodyWidthM) / constant(2.0) - from(schema.fasciaEdgeEmbedM))
-            for (span in spans) {
-                val name = "fascia_edge_${side}_${heightIndex}_${span.index}"
-                val box = solids.axisStoredBox(measurements.settings(schema.box(constant(span.start), constant(span.end),
-                    y-edgeRadius, y+edgeRadius, z-edgeRadius, z+edgeRadius)))
-                val rail = create(box.withMaterial(materials.getValue("gilt")), objectRole(name, "gilt"), parent = root)
-                val radius = edgeRadius / constant(2.0)
-                if (measurements.value(radius) != Length.metres(0.0)) {
-                    details.bevel(rail, measurements.settings(schema.edgeFinish(radius, false)))
-                    details.weightedNormals(rail, measurements.settings(schema.profileNormals(false)))
-                }
-            }
-        }
-        val railHeight = from(schema.geometryFloralFasciaGoldMouldingRailHeightM)
-        val railDepth = from(schema.geometryFloralFasciaGoldMouldingRailNormalDepthM)
-        val beadProfile = profiles.elementAt(3)
-        val rawBeadWidth = beadProfile.binding(schema.geometryProfileItemSectionWidthM)
-        val beadLow = beadProfile.binding(element(schema.geometryProfileItemZRangeM, 0L))
-        val beadHigh = beadProfile.binding(element(schema.geometryProfileItemZRangeM, 1L))
-        val thirdDepth = railDepth / constant(3.0)
-        // Original min keeps its first operand on equal or unordered values.
-        val railRadius = if (measurements.value(thirdDepth) < measurements.value(fillet)) thirdDepth else fillet
-        for (side in listOf(-1, 1)) for ((railIndex, z) in listOf(beadHigh-railHeight/constant(2.0), beadLow+railHeight/constant(2.0)).withIndex()) {
-            val spans = layout.notchSpans(measurements.settings(NotchSpanSpec.bind(joinery = lap, z = z, mode = NotchSpanMode.Partitioned)))
-            val y = constant(side.toDouble()) * (rawBeadWidth/constant(2.0)-railDepth/constant(2.0))
-            for (span in spans) {
-                val name = "bead_edge_rail_${side}_${railIndex}_${span.index}"
-                val box = solids.axisStoredBox(measurements.settings(schema.box(constant(span.start), constant(span.end),
-                    y-railDepth/constant(2.0), y+railDepth/constant(2.0), z-railHeight/constant(2.0), z+railHeight/constant(2.0))))
-                val rail = create(box.withMaterial(materials.getValue("gilt")), objectRole(name, "gilt"), parent = root)
-                if (measurements.value(railRadius) != Length.metres(0.0)) {
-                    details.bevel(rail, measurements.settings(schema.edgeFinish(railRadius, false)))
-                    details.weightedNormals(rail, measurements.settings(schema.profileNormals(false)))
-                }
-            }
-        }
-        // [TEN074-09] Actual native mesh, material then compound stored-axis scale/smooth; remove ONLY temporary object.
-        val beadGeometry = solids.metricUVSphere(measurements.settings(schema.bead)).withMaterial(materials.getValue("gilt"))
-        val bead = assets.meshPrototype(beadGeometry, measurements.settings(schema.beadPrototype))
-        // Prototype exists and its object is already removed BEFORE original pitch division, including zero occurrences.
-        val stations = layout.centredPitch(measurements.settings(schema.beadPitch))
-        val beadRadius = from(schema.geometryFloralFasciaBeadDiameterM) / constant(2.0)
-        for (side in listOf(-1, 1)) for (station in stations) {
-            val z = measurements.value(schema.beadRowZM)
-            if (lap.isRemoved(station.position, z)) continue
-            val name = "bead_${side}_${station.index}"
-            // Y uses ORIGINAL UNADJUSTED profile[3] width. Beads retain default orientation, independent of beam storage.
-            val pose = measurements.settings(PlacementSpec.TranslationOnly.bind(translation = point3Binding(constant(station.position),
-                constant(side.toDouble()) * (rawBeadWidth/constant(2.0)-beadRadius), from(schema.beadRowZM))))
-            val occurrence = placement.place(bead, pose, InstanceId(name))
-            val beadRole = role(from(schema.entityId) + constant("." + name), nativeName = constant("Measured moulding bead"), properties = objectProperties(name, "gilt"))
-            create(occurrence, beadRole, parent = root)
-        }
-        // [TEN074-10] Explicit available PURE cut value, late DEFAULT JSON, original literal bounds convention.
-        assemblies.applyProperties(root, roleProperties(
-            property("aurora_contact_notches_json", NativeMetadataType.recipeJson(HalfLapValues.cuts, ConfigurationFormat.JSON), constant(lap.cuts)),
-            property("aurora_bounds_convention", NativeMetadataType.Text, constant("60m local-X span, measured section in Y; half-lap receiving cuts remove lower half only. Joint leaf blocks belong to intersecting saved longitudinal children."))))
-        output(out_transverse_beam, assemblies.finishCollection(root))
+
+        output(out_transverse_beam, assemblies.finishCollection(collection))
     }
-    // [TEN074-99] Original first owner/truthy Collection parameter snapshot into the SAME selected source file.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            parameterSnapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    /** Preserve each connected outline, free span and continuous profile along with its distinct normal finish. */
+    private suspend fun BlenderArtwork.buildStock(
+        lap: HalfLapLayout,
+        controls: TransverseBeamControls,
+        members: Map<String, Long>,
+        collection: OwnedCollectionRef,
+        materials: Map<String, ArtworkMaterial>,
+    ) {
+        val profiles = measurements[schema.profiles].value
+        val radius = measurements[schema.fillet].value
+        val underside = materials.getValue(measurements[schema.undersideInput].value)
+        for (index in 0L until profiles.count) {
+            val region = sectionRegions[index.toInt()]
+            val base = materials.getValue(region)
+            forms.notchedSection(controls.section(lap, index, profiles[index])).use { recipe ->
+                for (part in recipe.parts) {
+                    val connected = part.key == NotchedSectionPartKey.ConnectedNotch
+                    val suffix = when (val key = part.key) {
+                        NotchedSectionPartKey.Continuous -> "continuous"
+                        NotchedSectionPartKey.ConnectedNotch -> "connected_notched"
+                        is NotchedSectionPartKey.FreeSpan -> "free_span_${key.index}"
+                    }
+                    val name = "profile_${index}_$suffix"
+                    val geometry = if (index == 4L && !connected) part.geometry.withMaterials(base, underside)
+                        else part.geometry.withMaterial(base)
+                    val body = create(geometry, stock.at(measurements, members.getValue(name)), collection)
+                    if (connected || radius.inMeters() != 0.0) {
+                        details.bevel(body, controls.bevel(radius, connected))
+                        details.weightedNormals(body, controls.normals(connected))
+                    }
+                }
+            }
+        }
     }
+
+    /** Form the actual gilt rails on both sides, observing the same lap cut as the receiving timber. */
+    private suspend fun BlenderArtwork.buildTrim(
+        lap: HalfLapLayout,
+        controls: TransverseBeamControls,
+        members: Map<String, Long>,
+        collection: OwnedCollectionRef,
+        gilt: ArtworkMaterial,
+    ) {
+        suspend fun trim(name: String, spec: AxisStoredBoxSpec, radius: Double) {
+            val body = solids.axisStoredBox(spec).use {
+                create(it.withMaterial(gilt), stock.at(measurements, members.getValue(name)), collection)
+            }
+            if (radius != 0.0) {
+                details.bevel(body, controls.bevel(Length.meters(radius)))
+                details.weightedNormals(body, controls.normals())
+            }
+        }
+
+        val edgeHeights = measurements[schema.edgeHeights].value
+        val edgeRadius = measurements[schema.edgeRadius].value.inMeters()
+        val lateralEdge = measurements[schema.bodyWidth].value.inMeters() / 2.0 - measurements[schema.edgeEmbed].value.inMeters()
+        for (side in beamSides) for (edge in 0L..1L) {
+            val z = edgeHeights[edge].inMeters()
+            val spans = layout.notchSpans(NotchSpanSpec(lap, controls.measureLength(z), NotchSpanMode.ContinuousAtOrAboveCutTop))
+            for (span in spans) {
+                val y = side * lateralEdge
+                trim("fascia_edge_${side}_${edge}_${span.index}", controls.box(span.start.inMeters(), span.end.inMeters(),
+                    y - edgeRadius, y + edgeRadius, z - edgeRadius, z + edgeRadius), edgeRadius / 2.0)
+            }
+        }
+
+        val beadProfile = measurements[schema.profiles].value[3L]
+        val heights = beadProfile.get(schema.profileFields.height)
+        val depth = measurements[schema.beadRailDepth].value.inMeters()
+        val halfHeight = measurements[schema.beadRailHeight].value.inMeters() / 2.0
+        val lateralRail = beadProfile.get(schema.profileFields.width).inMeters() / 2.0 - depth / 2.0
+        val radius = minOf(measurements[schema.fillet].value.inMeters(), depth / 3.0)
+        val rails = listOf(heights[1L].inMeters() - halfHeight, heights[0L].inMeters() + halfHeight)
+        for (side in beamSides) for ((edge, z) in rails.withIndex()) {
+            val spans = layout.notchSpans(NotchSpanSpec(lap, controls.measureLength(z), NotchSpanMode.Partitioned))
+            for (span in spans) {
+                val y = side * lateralRail
+                trim("bead_edge_rail_${side}_${edge}_${span.index}", controls.box(span.start.inMeters(), span.end.inMeters(),
+                    y - depth / 2.0, y + depth / 2.0, z - halfHeight, z + halfHeight), radius)
+            }
+        }
+    }
+
+    /** Keep one physical ovoid mesh and reproduce the authored side and station placement order. */
+    private suspend fun BlenderArtwork.buildBeads(
+        lap: HalfLapLayout,
+        controls: TransverseBeamControls,
+        collection: OwnedCollectionRef,
+        gilt: ArtworkMaterial,
+    ) {
+        val prototype = solids.metricUVSphere(controls.bead()).use {
+            assets.meshPrototype(it.withMaterial(gilt), MeshPrototypeSpec(ArtistValues.literal(beadMeshName)))
+        }
+        val stations = layouts.centredPitch(beadPitch(measurements, schema))
+        val height = measurements[schema.beadHeight].value
+        val beads = transverseBeads(lap, stations, height)
+        if (beads.isEmpty()) return
+        val profile = measurements[schema.profiles].value[3L]
+        val lateral = profile.get(schema.profileFields.width).inMeters() / 2.0 -
+            measurements[schema.beadDiameter].value.inMeters() / 2.0
+
+        val first = beads.first()
+        val site = controls.point(first.station.position.inMeters(), first.side * lateral, height.inMeters())
+        val instance = placements.place(prototype, PlacementSpec.TranslationOnly(site), InstanceId(first.role))
+        val original = create(instance, firstBead.at(measurements, 0L), collection)
+
+        val context = DescriptorRowAccess.context(measurements)
+        val registry = requireNotNull(context.registry)
+        for (index in 1 until beads.size) {
+            val bead = beads[index]
+            val affine = Affine3.rowMajor(transverseSpace, transverseSpace, listOf(
+                1.0, 0.0, 0.0, bead.station.position.inMeters(),
+                0.0, 1.0, 0.0, bead.side * lateral,
+                0.0, 0.0, 1.0, height.inMeters(),
+                0.0, 0.0, 0.0, 1.0,
+            ))
+            val pose = PlacementSpec.DeclaredMatrix(ArtistValues.literal(affine, Types.affine3, registry, context))
+            placements.sharedMeshCopy(original, pose, beadCopies.at(measurements, index.toLong() - 1L), collection)
+        }
+    }
+
+    /** Restore the original measurement record from the single owned collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }
