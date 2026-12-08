@@ -88,6 +88,7 @@ abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
     private val variants: List<String>,
     private val sourceIds: List<String>,
     private val occurrenceIds: List<String>,
+    private val activeVariant: String = variants.first(),
 ) : ArtistBlenderComponent<S>(schemaClass) {
     private val inputsById = sourceIds.associateWith(::collectionInput)
     private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
@@ -174,7 +175,11 @@ abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
             NativeDeterminantComparison.RejectOnlyGreaterV1,
         ))
         val fields = schema.occurrenceKeys
-        val plans = variants.map { name ->
+        // The native static scene operation opens the first authored scene.
+        // Leave the component's formal ports in their original order.
+        val sceneOrder = listOf(activeVariant) + variants.filterNot { it == activeVariant }
+        require(sceneOrder.size == variants.size) { "The active court scene must be one of its declared variants." }
+        val plans = sceneOrder.map { name ->
             val placements = original.rows(schema.occurrences.getValue(name))
             require(placements.map { it.values[fields.id] } == occurrenceIds) { "Unexpected assembly order for $name." }
 
@@ -217,7 +222,7 @@ abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
                 StaticAssemblySceneSpec(
                     ArtistValues.literal(true), ArtistValues.literal("$name.static"),
                     SceneUnitSpec(ArtistValues.scalar(1.0)), ArtistValues.literal(true),
-                    ordering = StaticAssemblySceneOrdering.FormalOutputOrder,
+                    ordering = StaticAssemblySceneOrdering.AuthoredVariantRows,
                 ),
                 CollectionHolderSpec(roots.getValue(name), LargeSequence.inline(authored)),
                 expectedGeometry = expected,
@@ -258,10 +263,9 @@ abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
             ),
         ), LargeSequence.inline(plans))
 
-        for ((index, name) in variants.withIndex()) {
-            val root = assembled.roots[index.toLong()]
-            require(root.sceneName == "$name.static") { "Unexpected completed court scene for $name." }
-            output(collectionOutputs.getValue(name), root.collection)
+        val completed = assembled.roots.associateBy { it.sceneName }
+        for (name in variants) {
+            output(collectionOutputs.getValue(name), completed.getValue("$name.static").collection)
         }
     }
 
