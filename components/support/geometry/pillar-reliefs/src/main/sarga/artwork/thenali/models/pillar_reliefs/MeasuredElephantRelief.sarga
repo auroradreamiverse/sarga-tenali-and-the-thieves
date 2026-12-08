@@ -1,0 +1,136 @@
+package artwork.thenali.models.pillar_reliefs
+
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ShadingMode
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ShadingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupStep
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+
+private const val goldPart = "cast_flora_and_fitted_forehead_plates"
+
+/** Only the two original physical relief solids are members of the published collection. */
+private fun elephantReliefRoles(component: String, entity: String, stonePart: String, roleFamily: String) =
+    RoleFamily(roleFamily, { values ->
+        val seed = indexBindings { roleRow(constant("elephant-relief-seed"), constant("elephant-relief-seed")) }
+        DescriptorRowAccess.indexed(constant(2L), seed)(values).mapIndexedValues { index, _ ->
+            val part = if (index == 0L) stonePart else goldPart
+            val region = if (index == 0L) "stone" else "gold"
+            val id = constant("$entity.$part")
+            roleRow(id, constant(part), roleProperties(
+                property("aurora_component_id", NativeMetadataType.Text, constant(component)),
+                property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+                property("aurora_entity_id", NativeMetadataType.Text, id),
+                property("aurora_role", NativeMetadataType.Text, constant(part)),
+                property("aurora_material_region", NativeMetadataType.Text, constant(region)),
+            ), dataName = constant(part))
+        }
+    }, validateSchema = { DescriptorRowAccess.singletonCount(constant(2L), it) })
+
+/**
+ * Realize the individual relief from its original measured grids. The upper
+ * source reflects the front coordinate and recalculates both meshes' normals.
+ */
+abstract class MeasuredElephantRelief(
+    private val component: String,
+    private val entity: String,
+    private val name: String,
+    outputId: String,
+    stonePart: String,
+    roleFamily: String,
+    private val recalculateNormals: Boolean,
+) : ArtistBlenderComponent<ElephantReliefMeasured>(ElephantReliefMeasured::class) {
+    val in_stone = materialInput("stone")
+    val in_gold = materialInput("gold")
+    private val root = role(entity, name)
+    protected val reliefOutput = collectionOutput(outputId, root)
+    private val parts = declareRoleFamily(elephantReliefRoles(component, entity, stonePart, roleFamily), reliefOutput.key, NativeKind.OBJECT)
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+
+    /** Build the backed stone face before applying the independently closed gold casting. */
+    final override fun buildChoice() = artistBuild {
+        require(measurements[schema.entity].value == entity && measurements[schema.name].value == name)
+        val fields = schema.materialFields
+        val key = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val materials = measurements[schema.materials].value.associate { row ->
+            val region = row.get(fields.region)
+            val actualName = when (region) {
+                "stone" -> "Tenali pillar cream-white stone"
+                "gold" -> "Tenali pillar gold"
+                else -> error("The elephant relief has no material region '$region'.")
+            }
+            region to assets.namedMaterial(NamedMaterialLoadSpec(
+                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(actualName),
+                ArtistValues.literal(row.get(fields.componentId)), ArtistValues.literal(row.get(fields.version)),
+                ArtistValues.literal(row.get(fields.entity)), key,
+            )).value
+        }
+        val parent = assemblies.collection(root)
+        assemblies.applyProperties(parent, roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant(component)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, constant(entity)),
+            snapshot,
+        ))
+
+        val measured = ElephantReliefControls(measurements, schema)
+        val stone = forms.heightFieldBody(measured.stone()).use {
+            create(it.withMaterial(materials.getValue("stone")), parts.at(measurements, 0L), parent, roleProperties(
+                property("sculpt_sampling_pitch_m", NativeMetadataType.Scalar,
+                    constant(FiniteScalar(measurements[schema.xPitch].value.inMeters()))),
+                snapshot,
+            ))
+        }
+
+        val gold = forms.maskedCellCast(measured.gold()).use {
+            create(it.withMaterial(materials.getValue("gold")), parts.at(measurements, 1L), parent, roleProperties(
+                property("surface_construction", NativeMetadataType.Text,
+                    constant("Closed raised sculpt contours; saved Material inputs only.")), snapshot,
+            ))
+        }
+        shading.apply(gold, ShadingSpec(ShadingMode.Smooth))
+        if (recalculateNormals) {
+            val exterior = TopologyCleanupSpec(LargeSequence.of(TopologyCleanupStep.RecalculateExterior()))
+            topology.cleanup(stone, exterior)
+            topology.cleanup(gold, exterior)
+        }
+
+        output(reliefOutput, assemblies.finishCollection(parent))
+    }
+
+    /** Capture the accepted source document from the published panel collection. */
+    final override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+}

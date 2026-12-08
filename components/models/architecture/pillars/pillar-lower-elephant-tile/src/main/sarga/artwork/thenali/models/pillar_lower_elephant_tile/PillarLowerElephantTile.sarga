@@ -1,120 +1,15 @@
 package artwork.thenali.models.pillar_lower_elephant_tile
 
-import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
-import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
-import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
-import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ShadingMode
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ShadingSpec
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
-import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
-import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
-import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
-import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
-import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
-import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
-import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
-import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
-import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
-import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
-import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import artwork.thenali.models.pillar_reliefs.MeasuredElephantRelief
 
 internal const val elephantTileComponent = "tenali-court-pillar-lower-elephant-tile"
 internal const val elephantTileVersion = "1.0.0"
-private const val elephantTileEntity = "tenali.pillar.middle_relief"
-private const val elephantTileName = "Tenali pillar lower paired elephant relief"
-private const val stonePart = "paired_elephants_and_carved_frame"
-private const val goldPart = "cast_flora_and_fitted_forehead_plates"
 
-/** Only the two original physical relief solids are members of the published collection. */
-private fun elephantReliefRoles() = RoleFamily("lower-elephant-relief-members", { values ->
-    val seed = indexBindings { roleRow(constant("elephant-relief-seed"), constant("elephant-relief-seed")) }
-    DescriptorRowAccess.indexed(constant(2L), seed)(values).mapIndexedValues { index, _ ->
-        val part = if (index == 0L) stonePart else goldPart
-        val region = if (index == 0L) "stone" else "gold"
-        val id = constant("$elephantTileEntity.$part")
-        roleRow(id, constant(part), roleProperties(
-            property("aurora_component_id", NativeMetadataType.Text, constant(elephantTileComponent)),
-            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
-            property("aurora_entity_id", NativeMetadataType.Text, id),
-            property("aurora_role", NativeMetadataType.Text, constant(part)),
-            property("aurora_material_region", NativeMetadataType.Text, constant(region)),
-        ), dataName = constant(part))
-    }
-}, validateSchema = { DescriptorRowAccess.singletonCount(constant(2L), it) })
-
-/** The sampled stone panel and separately closed gold relief share the original face coordinates. */
-class PillarLowerElephantTile : ArtistBlenderComponent<LowerElephantReliefMeasured>(LowerElephantReliefMeasured::class) {
-    val in_stone = materialInput("stone")
-    val in_gold = materialInput("gold")
-    private val root = role(elephantTileEntity, elephantTileName)
-    val out_middle_relief = collectionOutput("middle_relief", root)
-    private val parts = declareRoleFamily(elephantReliefRoles(), out_middle_relief.key, NativeKind.OBJECT)
-    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
-        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
-    ))
-
-    /** Build the backed stone face before applying the independently closed gold casting. */
-    override fun buildChoice() = artistBuild {
-        require(measurements[schema.entity].value == elephantTileEntity && measurements[schema.name].value == elephantTileName)
-        val fields = schema.materialFields
-        val key = NativePropertyKeys.create(MaterialTypes.descriptor)
-            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val materials = measurements[schema.materials].value.associate { row ->
-            val region = row.get(fields.region)
-            val actualName = when (region) {
-                "stone" -> "Tenali pillar cream-white stone"
-                "gold" -> "Tenali pillar gold"
-                else -> error("The elephant relief has no material region '$region'.")
-            }
-            region to assets.namedMaterial(NamedMaterialLoadSpec(
-                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(actualName),
-                ArtistValues.literal(row.get(fields.componentId)), ArtistValues.literal(row.get(fields.version)),
-                ArtistValues.literal(row.get(fields.entity)), key,
-            )).value
-        }
-        val parent = assemblies.collection(root)
-        assemblies.applyProperties(parent, roleProperties(
-            property("aurora_component_id", NativeMetadataType.Text, constant(elephantTileComponent)),
-            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
-            property("aurora_entity_id", NativeMetadataType.Text, constant(elephantTileEntity)),
-            snapshot,
-        ))
-
-        val measured = LowerElephantReliefControls(measurements, schema)
-        forms.heightFieldBody(measured.stone()).use {
-            create(it.withMaterial(materials.getValue("stone")), parts.at(measurements, 0L), parent, roleProperties(
-                property("sculpt_sampling_pitch_m", NativeMetadataType.Scalar,
-                    constant(FiniteScalar(measurements[schema.xPitch].value.inMeters()))),
-                snapshot,
-            ))
-        }
-
-        val gold = forms.maskedCellCast(measured.gold()).use {
-            create(it.withMaterial(materials.getValue("gold")), parts.at(measurements, 1L), parent, roleProperties(
-                property("surface_construction", NativeMetadataType.Text,
-                    constant("Closed raised sculpt contours; saved Material inputs only.")), snapshot,
-            ))
-        }
-        shading.apply(gold, ShadingSpec(ShadingMode.Smooth))
-        output(out_middle_relief, assemblies.finishCollection(parent))
-    }
-
-    /** Capture the accepted source document from the published panel collection. */
-    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
-        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
-        snapshot, OwnedEntitySelection.FirstInNativeOrder,
-    ))
+/** Publish the original lower relief through its own collection, stone and gold ports. */
+class PillarLowerElephantTile : MeasuredElephantRelief(
+    elephantTileComponent, "tenali.pillar.middle_relief", "Tenali pillar lower paired elephant relief",
+    "middle_relief", "paired_elephants_and_carved_frame", "lower-elephant-relief-members",
+    recalculateNormals = false,
+) {
+    val out_middle_relief get() = reliefOutput
 }

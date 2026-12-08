@@ -1,10 +1,11 @@
-package artwork.thenali.models.pillar_lower_elephant_tile
+package artwork.thenali.models.pillar_reliefs
 
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CellMaskBitOrder
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CellMaskOutsideBits
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CellMaskSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridAxisScale
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridAxisSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridByteOrder
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridCompression
@@ -12,6 +13,7 @@ import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridCoord
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridElement
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridEncoding
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridPayloadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridPostScaleSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HeightFieldBodySpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HeightFieldShade
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HeightFieldShadingSpec
@@ -36,7 +38,7 @@ private val reliefCount = IntegerType()
 private val reliefText = StringType(1L)
 
 /** One original stone or gold material occurrence. */
-class LowerElephantReliefMaterial : ConfigurationSchema() {
+class ElephantReliefMaterial : ConfigurationSchema() {
     val inputId = required("input_id", reliefText)
     val componentId = required("component_id", reliefText)
     val version = required("version", reliefText)
@@ -48,7 +50,7 @@ class LowerElephantReliefMaterial : ConfigurationSchema() {
  * The preserved measurement document carries all sampled height and mask
  * channels. The image calibration remains part of the original snapshot.
  */
-class LowerElephantReliefMeasured : ConfigurationSchema() {
+class ElephantReliefMeasured : ConfigurationSchema() {
     private val values = scope("values")
     val name = values.required("name", reliefText)
     val entity = values.required("entity_id", reliefText)
@@ -59,6 +61,7 @@ class LowerElephantReliefMeasured : ConfigurationSchema() {
     private val grid = values.scope("sculpt_grid")
     val columns = grid.required("columns", reliefCount)
     val rows = grid.required("rows", reliefCount)
+    val frontSign = grid.defaulted("front_image_coordinate_sign", IntegerType(-1L, 1L), 1L)
     val xOrigin = grid.required("x_origin_m", reliefMetres)
     val zOrigin = grid.required("z_origin_m", reliefMetres)
     val xPitch = grid.required("x_pitch_m", reliefMetres)
@@ -71,7 +74,7 @@ class LowerElephantReliefMeasured : ConfigurationSchema() {
     val goldBottom = grid.required("gold_bottom_height", reliefText)
     val mask = grid.required("gold_cell_mask", reliefText)
 
-    private val material = RecordType(LowerElephantReliefMaterial::class)
+    private val material = RecordType(ElephantReliefMaterial::class)
     internal val materialFields get() = material.schema
     val materials = values.required("material_bindings", ListType(material, minimum = 2L, maximum = 2L))
 
@@ -89,6 +92,9 @@ class LowerElephantReliefMeasured : ConfigurationSchema() {
             "gold_cross_section_depth_to_half_width", "gold_profile_radius_filter_cells", "gold_flowers",
             "gold_edge_rounding_scale_m", "gold_engraving_depth_m", "elephant_shapes", "forehead_plate_and_eye_details",
             "elephant_profile_radius_fairing_sigma_cells", "stone_surface_fairing_sigma_cells", "anatomical_volume_profiles",
+            "anatomy_groove_depth_m", "gold_vines", "elephant_outline_xz_m", "forehead_plate_outline_xz_m",
+            "forehead_plate_engraving_depth_m", "anatomical_lobes", "gold_leaves", "eye_outline_xz_m",
+            "forehead_plate_engraving_paths_xz_m", "anatomy_groove_paths_xz_m", "gold_stalk_projection_limit_m",
         )
         constructionValues("values")
     }
@@ -98,9 +104,14 @@ class LowerElephantReliefMeasured : ConfigurationSchema() {
  * The stone and gold use the same X/Z sampling lattice. The Y axis is the
  * admitted relief height and the gold has physically separate top and bottom.
  */
-internal class LowerElephantReliefControls(private val values: Measurements, private val schema: LowerElephantReliefMeasured) {
+internal class ElephantReliefControls(private val values: Measurements, private val schema: ElephantReliefMeasured) {
     private val context = DescriptorRowAccess.context(values)
     private val registry = requireNotNull(context.registry)
+    private val postScale = when (values[schema.frontSign].value) {
+        1L -> GridPostScaleSpec.PreserveAll
+        -1L -> GridPostScaleSpec(x = GridAxisScale.Multiply(ArtistValues.scalar(-1.0)))
+        else -> error("The relief front coordinate sign must be 1 or -1.")
+    }
 
     init {
         require(values[schema.heightEncoding].value == "zlib-base64-little-endian-int16-row-major")
@@ -125,7 +136,7 @@ internal class LowerElephantReliefControls(private val values: Measurements, pri
         payload(text, GridElement.SignedInt16), values[schema.columns], values[schema.rows],
         quantum = values[schema.quantum], bias = length(0.0), coordinates = GridCoordinateMap.AxisSeparated(
             GridAxisSpec.Column(values[schema.xOrigin], values[schema.xPitch]), GridAxisSpec.Height,
-            GridAxisSpec.Row(values[schema.zOrigin], values[schema.zPitch]),
+            GridAxisSpec.Row(values[schema.zOrigin], values[schema.zPitch]), postScale,
         ),
     )
     private fun payload(text: TextInput, element: GridElement) = GridPayloadSpec.Inline(

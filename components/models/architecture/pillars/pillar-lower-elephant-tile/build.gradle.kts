@@ -10,6 +10,7 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-pillar-lower-elephant-tile", "1.0.0"))
         providerClass.set("artwork.thenali.models.pillar_lower_elephant_tile.LowerElephantReliefProvider")
+        apiLibraries.add(GradleLibraries.project(":components:support:geometry:pillar-reliefs", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:stone-and-minerals:stone-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:metals:gold-material", "components"))
         extensions.add(GradleExtensions.project(
