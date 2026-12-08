@@ -13,6 +13,8 @@ sarga {
         extensions.add(GradleExtensions.project("artwork.thenali.models.king_stage.KingStageLibrary", "artwork.thenali.king-stage", "1.0.0"))
         val stageArtwork = GradleLibraries.project(":components:support:geometry:ceremonial-stages", "stage-components")
         apiLibraries.add(stageArtwork)
+        apiLibraries.add(GradleLibraries.project(":components:materials:paint-and-finishes:stage-surfaces-material", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:materials:metals:roof-gilt-material", "components"))
         extensions.add(GradleExtensions.library(stageArtwork, "artwork.thenali.stages.CeremonialStageArtworkLibrary", "artwork.thenali.ceremonial-stage-artwork", "1.0.0"))
     }
 }
