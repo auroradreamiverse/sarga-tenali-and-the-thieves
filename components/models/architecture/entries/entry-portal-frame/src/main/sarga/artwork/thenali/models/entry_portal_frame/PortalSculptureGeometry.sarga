@@ -1,0 +1,186 @@
+package artwork.thenali.models.entry_portal_frame
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** A source centre, guide point or measured ornament ordinate in metres. */
+internal data class PortalXZ(val x: Double, val z: Double)
+
+/** Fixed measured subdivisions and shape controls used by the carved midribs. */
+internal data class PortalLeafShape(
+    val samples: Int, val sides: Int, val tip: Double, val exponent: Double, val fluteDepth: Double, val fluteCount: Int,
+)
+
+private const val tau = 2.0 * PI
+
+/** Keep the source cap-first ring order for both a tube and a carved leaf. */
+private fun cappedRings(ringCount: Int, sideCount: Int): List<List<Int>> = buildList {
+    val end = Math.multiplyExact(ringCount, sideCount)
+    add((0 until sideCount).reversed().toList())
+    add((end - sideCount until end).toList())
+    for (ring in 0 until ringCount - 1) {
+        for (side in 0 until sideCount) {
+            val next = (side + 1) % sideCount
+            add(listOf(ring * sideCount + side, ring * sideCount + next,
+                (ring + 1) * sideCount + next, (ring + 1) * sideCount + side))
+        }
+    }
+}
+
+/** Keep the source pole fan, inter-ring faces and reversed back face. */
+private fun cappedDome(rings: Int, sides: Int): List<List<Int>> = buildList {
+    for (side in 0 until sides) add(listOf(0, 1 + side, 1 + (side + 1) % sides))
+    for (ring in 0 until rings - 1) {
+        for (side in 0 until sides) {
+            val next = (side + 1) % sides
+            add(listOf(1 + ring * sides + side, 1 + (ring + 1) * sides + side,
+                1 + (ring + 1) * sides + next, 1 + ring * sides + next))
+        }
+    }
+    add((1 + (rings - 1) * sides until 1 + rings * sides).reversed().toList())
+}
+
+/** Construct the real planar tangent sweep with the original closed cap topology. */
+internal fun portalTube(path: List<Vec3>, radius: Double, sides: Int): PortalMesh {
+    val points = buildList {
+        for ((ring, point) in path.withIndex()) {
+            val a = path[maxOf(0, ring - 1)]
+            val b = path[minOf(path.lastIndex, ring + 1)]
+            val dx = b.x - a.x
+            val dz = b.z - a.z
+            val length = hypot(dx, dz)
+            require(length > 1e-10)
+            val nx = -dz / length
+            val nz = dx / length
+            for (side in 0 until sides) {
+                val angle = tau * side / sides
+                val reach = radius * cos(angle)
+                add(Vec3(point.x + reach * nx, point.y + radius * sin(angle), point.z + reach * nz))
+            }
+        }
+    }
+    return PortalMesh(points, cappedRings(path.size, sides))
+}
+
+/** Construct the source oval, with its flattened back retained as a single face. */
+internal fun portalOval(
+    centre: PortalXZ, rx: Double, rz: Double, front: Double, depth: Double, sides: Int, rings: Int,
+): PortalMesh {
+    val points = buildList {
+        add(Vec3(centre.x, front, centre.z))
+        for (ring in 1..rings) {
+            val latitude = PI * ring / (2 * rings)
+            val radius = sin(latitude)
+            val y = front + depth * (1.0 - cos(latitude))
+            for (side in 0 until sides) {
+                val angle = tau * side / sides
+                add(Vec3(centre.x + rx * radius * cos(angle), y, centre.z + rz * radius * sin(angle)))
+            }
+        }
+    }
+    return PortalMesh(points, cappedDome(rings, sides))
+}
+
+/** Sample each original Catmull–Rom span with clamped endpoint controls, then append the exact final point. */
+private fun portalLeafSpine(path: List<PortalXZ>, samples: Int): List<PortalXZ> = buildList {
+    fun coordinate(p0: Double, a: Double, b: Double, p3: Double, t: Double): Double =
+        0.5 * ((2 * a) + (-p0 + b) * t + (2 * p0 - 5 * a + 4 * b - p3) * t * t +
+            (-p0 + 3 * a - 3 * b + p3) * t * t * t)
+
+    for (index in 0 until path.lastIndex) {
+        val p0 = path[maxOf(0, index - 1)]
+        val a = path[index]
+        val b = path[index + 1]
+        val p3 = path[minOf(path.lastIndex, index + 2)]
+        for (sample in 0 until samples) {
+            val t = sample.toDouble() / samples
+            add(PortalXZ(coordinate(p0.x, a.x, b.x, p3.x, t), coordinate(p0.z, a.z, b.z, p3.z, t)))
+        }
+    }
+    add(path.last())
+}
+
+/** The measured leaf tapers and flutes a convex profile around a real curved midrib. */
+internal fun portalLeaf(
+    path: List<PortalXZ>, width: Double, front: Double, depth: Double, shape: PortalLeafShape,
+): PortalMesh {
+    val spine = portalLeafSpine(path, shape.samples)
+    val points = buildList {
+        for ((ring, point) in spine.withIndex()) {
+            val t = ring.toDouble() / spine.lastIndex
+            val a = spine[maxOf(0, ring - 1)]
+            val b = spine[minOf(spine.lastIndex, ring + 1)]
+            val dx = b.x - a.x
+            val dz = b.z - a.z
+            val distance = hypot(dx, dz)
+            require(distance > 0.0)
+            val nx = -dz / distance
+            val nz = dx / distance
+            val taper = maxOf(shape.tip, sin(PI * t).pow(shape.exponent))
+            for (side in 0 until shape.sides) {
+                val angle = tau * side / shape.sides
+                val u = cos(angle)
+                val raised = maxOf(0.0, sin(angle))
+                val flute = 1.0 + shape.fluteDepth * cos(shape.fluteCount * PI * u)
+                add(Vec3(point.x + nx * width * taper * u / 2.0, front - depth * taper * raised * flute,
+                    point.z + nz * width * taper * u / 2.0))
+            }
+        }
+    }
+    return PortalMesh(points, cappedRings(spine.size, shape.sides))
+}
+
+/** Recess the annular gold backing using the exact four source vertex rings. */
+internal fun portalGoldBacking(
+    centre: PortalXZ, inner: Double, outer: Double, front: Double, relief: Double, sides: Int,
+): PortalMesh {
+    val points = buildList {
+        for (y in listOf(front + relief * 0.12, front + relief * 0.25)) {
+            for (radius in listOf(inner, outer)) for (index in 0 until sides) {
+                val angle = tau * index / sides
+                add(Vec3(centre.x + radius * cos(angle), y, centre.z + radius * sin(angle)))
+            }
+        }
+    }
+    val faces = buildList {
+        for (j in 0 until sides) {
+            val k = (j + 1) % sides
+            add(listOf(j, k, sides + k, sides + j))
+            add(listOf(2 * sides + j, 3 * sides + j, 3 * sides + k, 2 * sides + k))
+            add(listOf(j, 2 * sides + j, 2 * sides + k, k))
+            add(listOf(sides + j, sides + k, 3 * sides + k, 3 * sides + j))
+        }
+    }
+    return PortalMesh(points, faces)
+}
+
+/** Construct one medallion petal in its actual radial and tangent plane. */
+internal fun portalCrownPetal(
+    centre: PortalXZ, index: Int, count: Int, inner: Double, outer: Double, fill: Double,
+    front: Double, relief: Double, sides: Int, rings: Int,
+): PortalMesh {
+    val angle = tau * (index + 0.5) / count
+    val radial = (outer - inner) / 2.0
+    val distance = (inner + outer) / 2.0
+    val tangent = PI * distance / count * fill
+    val x = cos(angle)
+    val z = sin(angle)
+    val points = buildList {
+        add(Vec3(centre.x + distance * x, front - relief, centre.z + distance * z))
+        for (ring in 1..rings) {
+            val latitude = PI * ring / (2 * rings)
+            for (side in 0 until sides) {
+                val azimuth = tau * side / sides
+                val dr = radial * sin(latitude) * cos(azimuth)
+                val dt = tangent * sin(latitude) * sin(azimuth)
+                add(Vec3(centre.x + (distance + dr) * x - dt * z, front - relief * cos(latitude),
+                    centre.z + (distance + dr) * z + dt * x))
+            }
+        }
+    }
+    return PortalMesh(points, cappedDome(rings, sides))
+}

@@ -1,0 +1,145 @@
+package artwork.thenali.models.entry_portal_frame
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.RadialContourFitSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupStep
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.NativeSegmentsBevelSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+private val portalSpace = CoordinateSpaceId("local")
+private val portalMetricUv = NativeName("Physical metres XZ")
+private val normals = TopologyCleanupSpec(LargeSequence.of(TopologyCleanupStep.RecalculateExterior()))
+
+/**
+ * Transfer each ordered part using the existing indexed mesh, native normal
+ * and modifier operations. All vertices are in local metres before creation.
+ */
+internal class PortalFrameArtwork(
+    private val art: BlenderArtwork,
+    private val schema: PortalFrameMeasurements,
+    private val target: OwnedCollectionRef,
+    private val materials: Map<String, ArtworkMaterial>,
+    private val roles: RoleFamily,
+) {
+    private val values = art.measurements
+    private val storage = DescriptorRowAccess.storage(values)
+    private val stoneMetric = NativeName(values[schema.stoneMetric].value)
+    private val artworkMetric = NativeName(values[schema.artworkMetric].value)
+    private val stoneGate = NativeName(values[schema.stoneGate].value)
+    private val artworkGate = NativeName(values[schema.artworkGate].value)
+    private val finishAttribute = NativeName(values[schema.finishAttribute].value)
+
+    /** Build the source mesh and keep the original arris editable. */
+    suspend fun create(part: PortalPart, ordinal: Long): ArtworkObject {
+        val geometry = part.mesh()
+        val properties = part.measuredSpacing?.let { pitch ->
+            roleProperties(
+                property("measured_sculptural_feature", NativeMetadataType.Text, constant(part.name.removePrefix("sculpture."))),
+                property("metric_control_spacing_m", NativeMetadataType.physicalLength(LengthUnit.METRE),
+                    constant(Length.meters(pitch))),
+            )
+        } ?: RoleProperties.Empty
+        val created = art.createMesh(capture(geometry, part), portalSpace, roles.at(values, ordinal), target,
+            listOf(materials.getValue(part.material)), properties)
+        val oriented = art.topology.cleanup(created, normals).objects.single()
+        if (part.arris != 0.0) {
+            val bevel = values.settings(NativeSegmentsBevelSpec.bind(
+                constant(Length.meters(part.arris)), nativeIntegerBindingFromLong(from(schema.arrisSegments)),
+                name = constant("Measured rounded arris"),
+            ))
+            art.details.bevel(oriented, bevel)
+        }
+        return oriented
+    }
+
+    /**
+     * Fit the group against the measured radial outline after the native petals
+     * have been subdivided. The surrounding details supply their edges to the
+     * same outline, but only the petals receive the radial warp.
+     */
+    suspend fun fitFlower(contour: PortalFlowerContour, members: List<ArtworkObject>) {
+        val selected = contour.parts.indices.filter { ".petal_" in contour.parts[it] }
+        val fit = RadialContourFitSpec(
+            Length.meters(contour.centre.x), Length.meters(contour.centre.z),
+            Length.meters(contour.radii.x), Length.meters(contour.radii.z),
+            contour.outline.map(Length::meters), contour.cuts, contour.blendInner,
+            listOf(stoneMetric, artworkMetric), portalMetricUv,
+        )
+        art.details.editOwnedGeometry(SpecList.inline(members), OwnedNativeGeometryPlan { builder, origin, targets, coordinates ->
+            builder.fitRadialContour(origin, targets, selected, fit, coordinates)
+        })
+    }
+
+    private fun capture(geometry: PortalMesh, part: PortalPart) = meshData(storage, portalSpace) {
+        fun position(index: Long): Vec3 {
+            val p = geometry.points[Math.toIntExact(index)]
+            // Match the native from_pydata rounding before writing coordinates and metric attributes.
+            return Vec3(p.x.toFloat().toDouble(), p.y.toFloat().toDouble(), p.z.toFloat().toDouble())
+        }
+
+        val starts = LongArray(Math.incrementExact(geometry.faces.size))
+        for ((index, face) in geometry.faces.withIndex()) starts[index + 1] = Math.addExact(starts[index], face.size.toLong())
+        val corners = LargeSequence.borrowed(starts.last(), storage::checkActive) { index ->
+            val found = starts.binarySearch(index)
+            val face = if (found >= 0) found else -found - 2
+            val point = position(geometry.faces[face][Math.toIntExact(index - starts[face])].toLong())
+            UV2(point.x, point.z)
+        }
+        val points = LargeSequence.borrowed(geometry.points.size.toLong(), storage::checkActive, ::position)
+        val gate = LargeSequence.borrowed(geometry.points.size.toLong(), storage::checkActive) { 1.0 }
+        val channels = buildList {
+            if (part.material == bluePart || part.material == tealPart) {
+                val finish = values[if (part.material == bluePart) schema.blueFinish else schema.tealFinish].value.value
+                val selected = LargeSequence.borrowed(geometry.faces.size.toLong(), storage::checkActive) { finish }
+                add(TypedAttribute(finishAttribute, AttributeDomain.FACE, AttributeValues.Scalars(selected), finishAttribute))
+            }
+
+            // Both the stone and artwork fields use the original full 3D metre point.
+            add(TypedAttribute(stoneMetric, AttributeDomain.POINT, AttributeValues.Vector3s(points), stoneMetric))
+            add(TypedAttribute(stoneGate, AttributeDomain.POINT, AttributeValues.Scalars(gate), stoneGate))
+            add(TypedAttribute(artworkMetric, AttributeDomain.POINT, AttributeValues.Vector3s(points), artworkMetric))
+            add(TypedAttribute(artworkGate, AttributeDomain.POINT, AttributeValues.Scalars(gate), artworkGate))
+        }
+        vertices(geometry.points.size.toLong()) { index ->
+            val p = position(index)
+            Point3(portalSpace, Length.meters(p.x), Length.meters(p.y), Length.meters(p.z))
+        }
+        edges(0L) { error("The SDK derives the edges from the supplied polygon loops.") }
+        faces(geometry.faces.size.toLong()) { index ->
+            Face(geometry.faces[Math.toIntExact(index)], 0, if (part.smooth) FaceShade.Smooth else FaceShade.Flat)
+        }
+        uvMaps(1L) { UVMap(NativeId("portal-xz"), corners, portalMetricUv) }
+        attributes(channels.size.toLong()) { index -> channels[Math.toIntExact(index)] }
+    }
+}

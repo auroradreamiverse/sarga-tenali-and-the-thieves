@@ -1,0 +1,131 @@
+package artwork.thenali.models.entry_portal_frame
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/** A rectangular outline in the authored X/Z plane. */
+internal data class PortalRect(val left: Double, val low: Double, val right: Double, val high: Double) {
+    val width get() = right - left
+    val midX get() = (left + right) / 2.0
+
+    fun mirrored() = PortalRect(-right, low, -left, high)
+}
+
+/** The mesh writer owns native conversion, attributes and the Blender normal pass. */
+internal data class PortalMesh(val points: List<Vec3>, val faces: List<List<Int>>)
+
+/** Keep the two original layers and six rectangle faces in their authored order. */
+internal fun portalRectangle(rect: PortalRect, front: Double, back: Double): PortalMesh {
+    val points = listOf(front, back).flatMap { y ->
+        listOf(Vec3(rect.left, y, rect.low), Vec3(rect.right, y, rect.low),
+            Vec3(rect.right, y, rect.high), Vec3(rect.left, y, rect.high))
+    }
+    return PortalMesh(points, listOf(
+        listOf(0, 3, 2, 1), listOf(4, 5, 6, 7), listOf(0, 1, 5, 4),
+        listOf(1, 2, 6, 5), listOf(2, 3, 7, 6), listOf(3, 0, 4, 7),
+    ))
+}
+
+/** Reproduce the strict source cut partition, keeping the leftmost station in each tolerance group. */
+internal fun portalCore(
+    rect: PortalRect, cuts: List<PortalRect>, front: Double, back: Double, tolerance: Double, active: () -> Unit,
+): PortalMesh {
+    fun stations(low: Double, high: Double, edges: List<Double>): List<Double> {
+        val retained = ArrayList<Double>()
+        val ordered = (edges.filter { it > low && it < high } + low + high).toSortedSet()
+        for (station in ordered) {
+            if (retained.isEmpty() || station - retained.last() > tolerance) retained.add(station)
+        }
+        return retained
+    }
+
+    val xs = stations(rect.left, rect.right, cuts.flatMap { listOf(it.left, it.right) })
+    val zs = stations(rect.low, rect.high, cuts.flatMap { listOf(it.low, it.high) })
+    return portalCells(xs.lastIndex, zs.lastIndex, columnsFirst = true, active = active, filled = { column, row ->
+        val x = (xs[column] + xs[column + 1]) / 2.0
+        val z = (zs[row] + zs[row + 1]) / 2.0
+        cuts.none { x > it.left && x < it.right && z > it.low && z < it.high }
+    }, vertex = { column, row, side ->
+        Vec3(xs[column], if (side == 0) front else back, zs[row])
+    })
+}
+
+/** Capture the exposed relief from the exact authored occupancy and four-neighbour depth expression. */
+internal fun portalMeasuredRelief(
+    grid: Array<DoubleArray>, x: Double, z: Double, pitch: Double, front: Double, back: Double, active: () -> Unit,
+): PortalMesh {
+    val rows = grid.size
+    val columns = grid.first().size
+    require(grid.all { it.size == columns })
+
+    fun present(column: Int, row: Int) = row in 0 until rows && column in 0 until columns && grid[row][column] >= 0.0
+    return portalCells(columns, rows, columnsFirst = false, active = active, filled = ::present, vertex = { column, row, side ->
+        val y = if (side == 0) {
+            var offsets = 0.0
+            // The source sums the four possible neighbours in this order and always divides by four.
+            if (present(column - 1, row - 1)) offsets += grid[row - 1][column - 1]
+            if (present(column, row - 1)) offsets += grid[row - 1][column]
+            if (present(column, row)) offsets += grid[row][column]
+            if (present(column - 1, row)) offsets += grid[row][column - 1]
+            front - offsets / 4.0
+        } else back
+        Vec3(x + column * pitch, y, z + row * pitch)
+    })
+}
+
+/** Emit front, back and any exposed side in source order while sharing the exact grid vertices. */
+private fun portalCells(
+    columns: Int, rows: Int, columnsFirst: Boolean, active: () -> Unit,
+    filled: (Int, Int) -> Boolean, vertex: (Int, Int, Int) -> Vec3,
+): PortalMesh {
+    if (columns == 0 || rows == 0) return PortalMesh(emptyList(), emptyList())
+
+    val filledCells = Array(columns) { column ->
+        active()
+        BooleanArray(rows) { row -> filled(column, row) }
+    }
+    val stations = Math.incrementExact(rows)
+    val storageSize = Math.multiplyExact(Math.multiplyExact(Math.incrementExact(columns), stations), 2)
+    val indices = IntArray(storageSize) { -1 }
+    val points = ArrayList<Vec3>()
+    val faces = ArrayList<List<Int>>()
+    fun present(column: Int, row: Int) = column in 0 until columns && row in 0 until rows && filledCells[column][row]
+
+    fun index(column: Int, row: Int, side: Int): Int {
+        val key = 2 * (column * stations + row) + side
+        val previous = indices[key]
+        if (previous >= 0) return previous
+        return points.size.also {
+            indices[key] = it
+            points.add(vertex(column, row, side))
+        }
+    }
+
+    fun cell(column: Int, row: Int) {
+        if (!present(column, row)) return
+        val a = index(column, row, 0)
+        val b = index(column + 1, row, 0)
+        val c = index(column + 1, row + 1, 0)
+        val d = index(column, row + 1, 0)
+        val e = index(column, row, 1)
+        val h = index(column, row + 1, 1)
+        val g = index(column + 1, row + 1, 1)
+        val f = index(column + 1, row, 1)
+        faces.add(listOf(a, b, c, d))
+        faces.add(listOf(e, h, g, f))
+        if (!present(column - 1, row)) faces.add(listOf(a, d, h, e))
+        if (!present(column + 1, row)) faces.add(listOf(b, f, g, c))
+        if (!present(column, row - 1)) faces.add(listOf(a, e, f, b))
+        if (!present(column, row + 1)) faces.add(listOf(d, c, g, h))
+    }
+
+    // Structural partitions are scanned by column. The measured reliefs use row-major source order.
+    val outer = if (columnsFirst) columns else rows
+    val inner = if (columnsFirst) rows else columns
+    for (first in 0 until outer) {
+        active()
+        for (second in 0 until inner) {
+            if (columnsFirst) cell(first, second) else cell(second, first)
+        }
+    }
+    return PortalMesh(points, faces)
+}

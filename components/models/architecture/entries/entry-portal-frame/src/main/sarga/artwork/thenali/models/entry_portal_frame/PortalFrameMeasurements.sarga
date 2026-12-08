@@ -1,0 +1,208 @@
+package artwork.thenali.models.entry_portal_frame
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding))
+private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+internal val portalLengthPair = ListType(metres, minimum = 2L, maximum = 2L)
+private val band = ListType(metres, minimum = 3L, maximum = 3L)
+private val rect = ListType(metres, minimum = 4L, maximum = 4L)
+private val path = ListType(portalLengthPair, minimum = 2L)
+private val text = StringType(1L)
+
+/** Exact published material selected for one of the four frame inputs. */
+class PortalMaterialBinding : ConfigurationSchema() {
+    val input = required("input_id", text)
+    val component = required("component_id", text)
+    val version = required("version", text)
+    val output = required("output_name", text)
+    val entity = required("entity_id", text)
+}
+
+/** A measured paint opening and the source flower contour on one side of a block. */
+class PortalBlockPaint : ConfigurationSchema() {
+    val opening = required("blue_rect_m", rect)
+    val centre = required("flower_centre_xz_m", portalLengthPair)
+    val radii = required("flower_radius_xz_m", portalLengthPair)
+    val silhouette = required("flower_outer_radii_m", ListType(metres, minimum = 3L))
+
+    init {
+        metadata("source_outer_rect_xyxy_px", "source_blue_bbox_xyxy_px", "source_flower_bbox_xyxy_px")
+    }
+}
+
+/** Plain masonry blocks supply an empty paint record. Inlaid blocks supply both sides. */
+class PortalBlockSides : ConfigurationSchema() {
+    private val paint = RecordType(PortalBlockPaint::class)
+    internal val paintFields get() = paint.schema
+    val left = optional("left", paint)
+    val right = optional("right", paint)
+}
+
+/** One source corner, foot or inset block, including its material selector. */
+class PortalBlock : ConfigurationSchema() {
+    private val sides = RecordType(PortalBlockSides::class)
+    internal val sideFields get() = sides.schema
+    val outline = required("rect_m", rect)
+    val inset = required("blue_inset", BooleanType())
+    val border = required("border_m", metres)
+    val floor = required("floor_contact", BooleanType())
+    val paint = required("paint_profiles", sides)
+
+    init {
+        metadata("flower_radius_m")
+    }
+}
+
+/** A carved midrib captured in the original X/Z plane. */
+class PortalBasalLeaf : ConfigurationSchema() {
+    val spine = required("path_xz_m", path)
+    val width = required("width_m", metres)
+}
+
+/** A crown leaf with its own depth and optional raised rib. */
+class PortalCrownScroll : ConfigurationSchema() {
+    val spine = required("path_xz_m", path)
+    val width = required("width_m", metres)
+    val relief = required("relief_m", metres)
+    val rib = required("rib_radius_m", metres)
+}
+
+/** A measured relief grid. A negative source sample is absent, not a shallow occupied cell. */
+class PortalRelief : ConfigurationSchema() {
+    val name = required("name", text)
+    val origin = required("origin_xz_m", portalLengthPair)
+    val pitch = required("grid_pitch_m", metres)
+    val columns = required("column_count", IntegerType(1L))
+    val rows = required("row_count", IntegerType(1L))
+    val frontOffsets = required("front_offsets_m", ListType(ListType(metres, minimum = 1L), minimum = 1L))
+    val front = required("front_y_m", metres)
+    val back = required("back_y_m", metres)
+    val material = required("material_input", text)
+}
+
+/** The independent physical and measured decorative controls of the main or rear entrance. */
+class PortalFrameVariant : ConfigurationSchema() {
+    private val leaves = RecordType(PortalBasalLeaf::class)
+    private val blocks = RecordType(PortalBlock::class)
+    private val scrolls = RecordType(PortalCrownScroll::class)
+    private val reliefs = RecordType(PortalRelief::class)
+    internal val leafFields get() = leaves.schema
+    internal val blockFields get() = blocks.schema
+    internal val scrollFields get() = scrolls.schema
+    internal val reliefFields get() = reliefs.schema
+
+    val clear = required("clear_width_height_m", portalLengthPair)
+    val rough = required("rough_width_height_m", portalLengthPair)
+    val sideWidth = required("frame_side_width_m", metres)
+    val front = required("frame_front_y_m", metres)
+    val footFront = required("frame_foot_front_y_m", metres)
+    val back = required("reveal_back_y_m", metres)
+    val medallionDiameter = required("crown_medallion_diameter_m", metres)
+    val relief = required("gilt_relief_m", metres)
+    val headerHeight = required("header_height_m", metres)
+    val headerBands = required("header_bands", ListType(band))
+    val jambBands = required("jamb_bands", ListType(band))
+    val carvingField = required("carving_field_rect_m", rect)
+    val headerBeads = required("header_bead_z_m", ListType(metres))
+    val headerFlowerZ = required("header_flower_z_m", metres)
+    val headerVinePitch = required("header_vine_pitch_m", metres)
+    val headerFlowerCount = required("header_flower_count", IntegerType(0L))
+    val headerFlowerRadius = required("header_flower_radius_m", metres)
+    val centreFlowerRadius = required("header_centre_flower_radius_m", metres)
+    val lotusBase = required("lotus_bloom_base_z_m", ListType(metres))
+    val lotusSize = required("lotus_width_height_m", portalLengthPair)
+    val basalLeaves = required("basal_acanthus_leaves", ListType(leaves))
+    val basalFlowerZ = required("basal_flower_z_m", metres)
+    val basalFlowerRadius = required("basal_flower_radius_m", metres)
+    val chainCentres = required("chain_centres_z_m", ListType(metres))
+    val chainSize = required("chain_width_height_m", portalLengthPair)
+    val corners = required("corner_and_foot_blocks", ListType(blocks))
+    val crownScrolls = required("crown_scrolls", ListType(scrolls))
+    val crownCentre = required("crown_centre_xz_m", portalLengthPair)
+    val crownPetalCount = required("crown_petal_count", IntegerType(0L))
+    val finialBase = required("crown_finial_base_z_m", metres)
+    val finialSize = required("crown_finial_width_height_m", portalLengthPair)
+    val measuredReliefs = required("measured_reliefs", ListType(reliefs))
+    val jambBase = required("jamb_band_bottom_z_m", metres)
+    val footZone = required("foot_zone_height_m", metres)
+    val crownRelief = required("crown_petal_relief_m", metres)
+    val carvingMaterial = required("carving_ground_material_input", text)
+    val carvingFront = required("carving_ground_front_y_m", metres)
+    val headerWidth = required("header_span_width_m", metres)
+
+    init {
+        metadata("outer_width_height_m", "crown_height_m", "crown_teal_inset_diameter_m", "leaf_width_height_depth_m",
+            "hinge_y_m", "opening_angle_deg", "swing", "image_outline_width_height_m")
+    }
+}
+
+/** Preserve the source frames, nested relief data, material contracts and machining controls. */
+class PortalFrameMeasurements : ConfigurationSchema() {
+    private val values = scope("values")
+    private val variants = values.scope("variants")
+    private val variantType = RecordType(PortalFrameVariant::class)
+    private val bindingType = RecordType(PortalMaterialBinding::class)
+    internal val variantFields get() = variantType.schema
+    internal val bindingFields get() = bindingType.schema
+
+    val main = variants.required("main", variantType)
+    val rear = variants.required("rear", variantType)
+    val bindings = values.required("input_bindings", ListType(bindingType, minimum = 4L, maximum = 4L))
+    val stoneMetric = values.required("stone_metric_attribute", text)
+    val stoneGate = values.required("stone_metric_enabled_attribute", text)
+    val artworkMetric = values.required("artwork_metric_attribute", text)
+    val artworkGate = values.required("artwork_metric_enabled_attribute", text)
+    val tubeSegments = values.required("tube_segments", IntegerType(3L))
+    val roundSegments = values.required("round_segments", IntegerType(3L))
+    val domeRings = values.required("dome_rings", IntegerType(1L))
+    val leafSamples = values.required("leaf_path_subdivisions", IntegerType(1L))
+    val leafSegments = values.required("leaf_cross_segments", IntegerType(3L))
+    val leafTip = values.required("leaf_tip_fraction", scalar)
+    val leafExponent = values.required("leaf_width_exponent", scalar)
+    val leafFluteDepth = values.required("leaf_flute_depth", scalar)
+    val leafFluteCount = values.required("leaf_flute_count", IntegerType(1L))
+    val arrisSegments = values.required("arris_segments", IntegerType(1L))
+    val stoneArris = values.required("stone_arris_m", metres)
+    val metalArris = values.required("metal_arris_m", metres)
+    val overlap = values.required("return_overlap_m", metres)
+    val blueInset = values.required("blue_inset_offset_m", metres)
+    val blockRimDepth = values.required("block_rim_depth_m", metres)
+    val beadRadius = values.required("gilt_bead_radius_m", metres)
+    val beadPitch = values.required("gilt_bead_pitch_m", metres)
+    val creeperRadius = values.required("creeper_radius_m", metres)
+    val rosetteInner = values.required("rosette_inner_fraction", scalar)
+    val rosettePetalWidth = values.required("rosette_petal_width_fraction", scalar)
+    val rosetteBead = values.required("rosette_bead_fraction", scalar)
+    val crownBoss = values.required("crown_boss_fraction", scalar)
+    val lotusAngles = values.required("lotus_petal_angles_deg", ListType(scalar, minimum = 1L))
+    val lotusWidth = values.required("lotus_petal_width_fraction", scalar)
+    val stemRadius = values.required("lotus_stem_radius_fraction", scalar)
+    val petals = values.required("lotus_petals", IntegerType(1L))
+    val finishAttribute = values.required("paint_finish_selector_attribute", text)
+    val blueFinish = values.required("paint_finish_selector_value", scalar)
+    val tealFinish = values.required("teal_finish_selector_value", scalar)
+    val crownFill = values.required("crown_petal_fill_fraction", scalar)
+    val paintRim = values.required("paint_rim_width_m", metres)
+    val contourSplits = values.required("flower_contour_subdivisions", IntegerType(1L))
+    val contourInner = values.required("flower_contour_inner_fraction", scalar)
+    val cutWeld = values.required("geometry_weld_tolerance_m", metres)
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("source_png_sha256", "source_authority", "carving_ground_offset_m", "crown_radial_segments",
+            "crown_angular_segments_per_petal")
+        constructionValues("values")
+    }
+}
