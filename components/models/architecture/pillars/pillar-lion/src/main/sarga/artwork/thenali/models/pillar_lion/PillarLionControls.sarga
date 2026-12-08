@@ -1,0 +1,114 @@
+package artwork.thenali.models.pillar_lion
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.CarvedGlobeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FrozenSurfaceRaySpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.SurfaceFittedFeaturesSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.SurfaceFittedRecessSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.FrontalLandmarkWarpSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GaussianLandmarkAlignmentSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LengthEndpointPairSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.NativeSculptureFairingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.PackedTriangleMeshSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculptureSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.ShellRasterCarvingSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point2
+import java.math.BigInteger
+
+internal val pillarLionSpace = CoordinateSpaceId("local")
+
+/**
+ * The packed channels are borrowed from the admitted measurements. The SDK
+ * carries out the original ordered shell operations and the fitted carving.
+ */
+internal class PillarLionControls(private val values: Measurements, private val schema: PillarLionMeasured) {
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+
+    /**
+     * Keep the original LE vertex and index channels, scale to the measured
+     * dimensions, then bind alignment, fairing, the landmark warp and the
+     * sampled mane displacement in their source order.
+     */
+    fun sculpture(): SculptureSpec {
+        require(values[schema.vertexEncoding].value == "zlib-base64-little-endian-float32-XYZ-normalized-envelope")
+        require(values[schema.triangleEncoding].value == "zlib-base64-little-endian-uint32-triples")
+        require(values[schema.maneEncoding].value == "zlib-base64-little-endian-float32-row-major")
+        val dimensions = ArtistValues.size3(values[schema.lengthM], values[schema.widthM], values[schema.heightM])
+        val mesh = PackedTriangleMeshSpec(values[schema.normalizedVertices], values[schema.triangleIndices], dimensions)
+
+        val alignment = GaussianLandmarkAlignmentSpec(
+            values[schema.alignStartX], values[schema.alignFullX], values[schema.alignPairY], values[schema.alignRegionZ],
+            values[schema.alignSigmaY], values[schema.alignSigmaZ], values[schema.alignDown],
+            values[schema.alignFadeStart], values[schema.alignFadeEnd],
+        )
+        val axes = values[schema.fairingAxes].value
+        val fairing = NativeSculptureFairingSpec(
+            ArtistValues.literal("Measured sculpt surface fairing"), values[schema.fairingFactor],
+            nativeInteger(values[schema.fairingIterations].value),
+            ArtistValues.literal(axes[0]), ArtistValues.literal(axes[1]), ArtistValues.literal(axes[2]),
+            values[schema.fairingPreserveBounds],
+        )
+
+        val stationRows = values[schema.warpStations].value
+        val slopes = values[schema.warpSlopes].value
+        require(stationRows.count == slopes.count) { "The landmark warp requires one tangent slope for every station." }
+        val landmarks = FrontalLandmarkWarpSpec(
+            stationRows.mapValues { LengthEndpointPairSpec(length(it[0]), length(it[1])) },
+            slopes.mapValues { ArtistValues.scalar(it.value) },
+            values[schema.warpWidthFull], values[schema.warpWidthFade],
+            values[schema.warpForwardStart], values[schema.warpForwardFull],
+        )
+
+        val halfLength = values[schema.lengthM].value.inMeters() / 2.0
+        val carving = ShellRasterCarvingSpec(
+            values[schema.maneFront], values[schema.maneDisplacement], values[schema.maneHeight], values[schema.maneWidth],
+            values[schema.maneAxisX], values[schema.manePawY], values[schema.maneScale], values[schema.maneThickness],
+            LengthEndpointPairSpec(length(-halfLength), length(halfLength)),
+        )
+        return SculptureSpec(mesh, alignment, fairing, landmarks, carving)
+    }
+
+    /**
+     * Use the one original uncut surface for the globe, recess and nostril
+     * controls. The measured feature recipe retains its native tessellation.
+     */
+    fun facialFeatures(): SurfaceFittedFeaturesSpec {
+        val fields = schema.eyeFields
+        val eyes = values[schema.eyes].value.mapValues { row ->
+            CarvedGlobeSpec(
+                point(row.get(fields.centre)), radii(row.get(fields.radii)),
+                length(row.get(fields.surfaceInset)), length(row.get(fields.pupilFrontInset)),
+                length(row.get(fields.pupilDepth)), length(row.get(fields.pupilRadius)),
+                length(row.get(fields.irisRadius)), length(row.get(fields.irisChannel)), length(row.get(fields.irisFrontOffset)),
+            )
+        }
+        val ray = FrozenSurfaceRaySpec(length(3.0), length(6.0))
+        return SurfaceFittedFeaturesSpec(
+            values[schema.sockets].value.mapValues(::recess), eyes, values[schema.nostrils].value.mapValues(::recess),
+            ray, nativeInteger(96L), nativeInteger(64L), nativeInteger(96L), nativeInteger(12L),
+        )
+    }
+
+    private fun recess(row: ConfigurationRecord): SurfaceFittedRecessSpec {
+        val fields = schema.recessFields
+        return SurfaceFittedRecessSpec(point(row.get(fields.centre)), length(row.get(fields.offset)), radii(row.get(fields.radii)))
+    }
+
+    private fun point(yz: LargeSequence<Length>) =
+        ArtistValues.literal(Point2(pillarLionSpace, yz[0], yz[1]), Types.point2, registry, context)
+    private fun radii(xyz: LargeSequence<Length>) = ArtistValues.size3(length(xyz[0]), length(xyz[1]), length(xyz[2]))
+    private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    private fun length(value: Double) = length(Length.meters(value))
+    private fun nativeInteger(n: Long) = ArtistValues.literal(NativeIntegerAssignment(
+        OriginalNumericValue.Integer(BigInteger.valueOf(n))), Types.nativeIntegerAssignment, registry, context)
+}
