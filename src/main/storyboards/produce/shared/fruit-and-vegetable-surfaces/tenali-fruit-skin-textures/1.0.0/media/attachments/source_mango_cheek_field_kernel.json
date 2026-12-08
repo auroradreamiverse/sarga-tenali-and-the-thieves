@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "component_id": "tenali-fruit-skin-textures",
+  "component_version": "1.0.0",
+  "selected_constructors": [
+    "mango_green_blush_source_smooth",
+    "mango_ripe_source_smooth"
+  ],
+  "owning_component_kind": "texture",
+  "public_Component_entry": "FruitSkinTextureBuilder.build_component",
+  "private_family_helper": "build_complete_family",
+  "unchanged_public_Group_interfaces": {
+    "mango_green_blush_source_smooth": {
+      "inputs": [
+        {
+          "id": "metric_uv",
+          "socket_type": "vector",
+          "units": "m",
+          "meaning": "Actual primary/alternate/pole U,V values, unchanged fine metric chart."
+        },
+        {
+          "id": "actual_circumference_m",
+          "socket_type": "float",
+          "units": "m",
+          "minimum": 0,
+          "meaning": "Genuine Model skin_circumference_m FLOAT/CORNER; unchanged current Material attribute, all three group evaluations receive same actual C."
+        }
+      ],
+      "outputs": [
+        {
+          "id": "base_color",
+          "socket_type": "color",
+          "space": "sRGB recipe values converted once to linear node/packed-image values"
+        },
+        {
+          "id": "roughness",
+          "socket_type": "float",
+          "space": "linear scalar0..1"
+        },
+        {
+          "id": "normal",
+          "socket_type": "vector",
+          "space": "signed unit tangent vector; +Z is undeformed outward normal"
+        },
+        {
+          "id": "height",
+          "socket_type": "float",
+          "space": "signed local height in metres"
+        }
+      ]
+    },
+    "mango_ripe_source_smooth": {
+      "inputs": [
+        {
+          "id": "metric_uv",
+          "socket_type": "vector",
+          "units": "m",
+          "meaning": "Actual primary/alternate/pole U,V values, unchanged fine metric chart."
+        },
+        {
+          "id": "actual_circumference_m",
+          "socket_type": "float",
+          "units": "m",
+          "minimum": 0,
+          "meaning": "Genuine Model skin_circumference_m FLOAT/CORNER; unchanged current Material attribute, all three group evaluations receive same actual C."
+        }
+      ],
+      "outputs": [
+        {
+          "id": "base_color",
+          "socket_type": "color",
+          "space": "sRGB recipe values converted once to linear node/packed-image values"
+        },
+        {
+          "id": "roughness",
+          "socket_type": "float",
+          "space": "linear scalar0..1"
+        },
+        {
+          "id": "normal",
+          "socket_type": "vector",
+          "space": "signed unit tangent vector; +Z is undeformed outward normal"
+        },
+        {
+          "id": "height",
+          "socket_type": "float",
+          "space": "signed local height in metres"
+        }
+      ]
+    }
+  },
+  "literal_parameter_paths": [
+    "parameters.independent_field_constructors.mango_green_blush_source_smooth",
+    "parameters.independent_field_constructors.mango_ripe_source_smooth"
+  ],
+  "reference_arithmetic_Python": "import math\nimport numpy as np\n\ndef field(u,z,W):\n F=np.zeros_like(u,dtype=float);du=np.zeros_like(u,dtype=float);dv=np.zeros_like(u,dtype=float);den=sum(w[3]for w in W)\n for ku,kv,phase,amp in W:\n  a=2*math.pi*(ku*u/.32+kv*z/.32)+phase;F+=amp*np.cos(a);du-=amp*np.sin(a)*2*math.pi*ku/.32;dv-=amp*np.sin(a)*2*math.pi*kv/.32\n return F/den,du/den,dv/den\n\ndef channels(values,U_metres,V_metres,actual_circumference_m):\n    U,V,C=np.broadcast_arrays(np.asarray(U_metres,float),np.asarray(V_metres,float),np.asarray(actual_circumference_m,float))\n    if not(np.isfinite(U).all()and np.isfinite(V).all()and np.isfinite(C).all())or np.any(C<0):\n        raise ValueError('Finite metre U,V and actual nonnegative circumference are required.')\n    w=values['literal_wave_coefficients']\n    patch=[(x['ku'],x['kv'],x['phase_rad'],x['amplitude'])for x in w['patch']]\n    micro=[(x['ku'],x['kv'],x['phase_rad'],x['amplitude'])for x in w['micro']]\n    p,pu,pv=field(U,V,patch);f,fu,fv=field(U,V,micro)\n    q=values['source_smooth_colour_contract'];turn=np.zeros_like(U);np.divide(U,C,out=turn,where=C>0)\n    A=.82*np.cos(2*np.pi*turn+.35)+.18*np.cos(2*np.pi*V/.32-1.10)\n    mix=q['palette_mix_midpoint']+.24*A;t=np.clip((A+.10)/1.10,0,1)\n    mask=q['maximum_cheek_accent_opacity']*(6*t**5-15*t**4+10*t**3)\n    palette=values['palette_srgb'];base=np.array(palette['dark'])*(1-mix[...,None])+np.array(palette['light'])*mix[...,None]\n    colour=np.clip((base*(1-mask[...,None])+np.array(palette['accent'])*mask[...,None])*(1+.008*f[...,None]),0,1)\n    rough=np.clip(values['roughness_base']+values['roughness_variation']*f,.08,.90)\n    H=values['height_amplitude_m']*(.8*f+.2*p)\n    du=values['height_amplitude_m']*(.8*fu+.2*pu);dv=values['height_amplitude_m']*(.8*fv+.2*pv)\n    N=np.stack([-du,-dv,np.ones_like(du)],-1);N/=np.linalg.norm(N,axis=-1,keepdims=True)\n    return colour,rough,N,H\n",
+  "reference_function": "channels(values,U_metres,V_metres,actual_circumference_m)",
+  "reference_colour_space": "Return exact recipe sRGB for base_color, then convert once to linear Group output. R/N/H are linear numeric fields and must never receive display conversion.",
+  "required_literal_wave_tables": [
+    "patch",
+    "micro"
+  ],
+  "reference_domain": "Explicit finite real U,V metres and actual circumference C>=0; exact C0 branch U/C0\u21920. No missing attribute, guessed C, RNG or generated-field fallback. Existing owning Material evaluates primary/alternate/pole charts and blends using its unchanged actual weights.",
+  "normal_route": "Diagnostic tangent normal is retained. Material forwards raw Height into ONE owning Bump with unit physical height; no second normal connection.",
+  "owning_runtime_boundary": "Reference specifies future owning math nodes. Builder receives the entire literal typed parameter family and must not fetch Storyboard, attachment, Q or image files at build time. No NodeGroup artifact, native BSDF or Scene execution is claimed.",
+  "actual_parent_Texture29": {
+    "URI": "storyboard-attachment://tenali-fruit-skin-textures/1.0.0/complete_fruit_skin_source_fig_family_measurements.json",
+    "SHA256": "8dffd9426cef5ebf98ed46033b32f6e39ea32fb89cf7ad4177b4b2406e033b4d",
+    "measurement_id": "fruit_skin_fields_source_figs"
+  },
+  "original_physical_reference_source_SHA256": "d8defc649ad66fa5de2e64b13578ce66dbd14c24f7033b9ed063dcd4b5c20325"
+}

@@ -1,0 +1,29 @@
+{
+  "owner": "tenali-fruit-skin-textures@1.0.0",
+  "measurement_id": "ash_gourd_pale_mottled_bloom",
+  "complete_pure_source": "import numpy as np\nimport math\ndef field(u, z, W):\n    F = np.zeros_like(u, dtype=float)\n    du = np.zeros_like(u, dtype=float)\n    dv = np.zeros_like(u, dtype=float)\n    den = sum((w[3] for w in W))\n    for ku, kv, phase, amp in W:\n        a = 2 * math.pi * (ku * u / 0.32 + kv * z / 0.32) + phase\n        F += amp * np.cos(a)\n        du -= amp * np.sin(a) * 2 * math.pi * ku / 0.32\n        dv -= amp * np.sin(a) * 2 * math.pi * kv / 0.32\n    return (F / den, du / den, dv / den)\ndef W(v, k):\n    return [(x['ku'], x['kv'], x['phase_rad'], x['amplitude']) for x in v['literal_wave_coefficients'][k]]\n\ndef channels(v, u, z, C):\n    p, pu, pv = field(u, z, W(v, 'patch'))\n    f, fu, fv = field(u, z, W(v, 'micro'))\n    mix = np.clip(0.5 + 0.8 * p, 0, 1)\n    mask = np.zeros_like(u)\n    if v['accent_weight'] > 0:\n        mask = np.clip((p - (0.5 - v['accent_weight'])) / 0.25, 0, 1) * 0.65\n    if v['surface_mode'] == 'wax_bloom':\n        mask = np.clip(0.5 + f, 0, 1) * v['accent_weight']\n    if 'angular_pigment_contract' in v:\n        turn = np.zeros_like(u)\n        np.divide(u, C, out=turn, where=np.asarray(C) > 0)\n        theta = 2 * np.pi * turn\n        mask = np.zeros_like(u)\n        ac = v['angular_pigment_contract']\n        for i, width in enumerate(ac['sector_fraction_gold_widths']):\n            delta = np.arctan2(np.sin(theta - 2 * np.pi * i / 10), np.cos(theta - 2 * np.pi * i / 10))\n            fraction = width + 0.08 * np.sin(2 * np.pi * z / 0.18 + i * 0.73)\n            halfwidth = np.pi / 10 * fraction\n            t = np.clip((halfwidth - np.abs(delta)) / 0.035, 0, 1)\n            mask = np.maximum(mask, t * t * (3 - 2 * t))\n    base = np.array(v['palette_srgb']['dark']) * (1 - mix[..., None]) + np.array(v['palette_srgb']['light']) * mix[..., None]\n    colour = np.clip((base * (1 - mask[..., None]) + np.array(v['palette_srgb']['accent']) * mask[..., None]) * (1 + 0.045 * f[..., None]), 0, 1)\n    height = v['height_amplitude_m'] * (0.8 * f + 0.2 * p)\n    du = v['height_amplitude_m'] * (0.8 * fu + 0.2 * pu)\n    dv = v['height_amplitude_m'] * (0.8 * fv + 0.2 * pv)\n    normal = np.stack([-du, -dv, np.ones_like(du)], -1)\n    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)\n    rough = np.clip(v['roughness_base'] + v['roughness_variation'] * f, 0.08, 0.9)\n    return (colour, rough, normal, height)\noriginal_channels=channels\ndef pale_channels(v,u,z,C,Position_metres):\n    original_colour,rough,normal,height=original_channels(v,u,z,C)\n    P=np.asarray(Position_metres,dtype=float)\n    if P.shape!=np.asarray(u).shape+(3,):raise ValueError('Actual3D Position_metres required, no fallback')\n    period=v['pale_mottle_pigment']['period_m'];density=np.zeros_like(np.asarray(u,dtype=float))\n    for cell in v['pale_mottle_pigment']['literal_cells']:\n        delta=P-np.asarray(cell['centre_XYZ_m']);sigma=np.asarray(cell['centre_equivalent_sigma_XYZ_m'])\n        q=np.sum(2*(1-np.cos(2*np.pi*delta/period))*(period/(2*np.pi*sigma))**2,axis=-1)\n        density+=cell['optical_density']*np.exp(-.5*q)\n    mask=-np.expm1(-density)\n    base=np.asarray(v['palette_srgb']['light'])*(1-mask[...,None])+np.asarray(v['palette_srgb']['dark'])*mask[...,None]\n    micro=field(u,z,W(v,'micro'))[0];wax=np.clip(.5+micro,0,1)*v['accent_weight']\n    colour=np.clip((base*(1-wax[...,None])+np.asarray(v['palette_srgb']['accent'])*wax[...,None])*(1+.045*micro[...,None]),0,1)\n    return colour,rough,normal,height\n",
+  "source_sha256": "c69851f4b4eff6c468d614c1abc5576f51cf3d492400c6c98ce713d9f67759f7",
+  "pure_operator": "def pale_channels(v,u,z,C,Position_metres):\n    original_colour,rough,normal,height=original_channels(v,u,z,C)\n    P=np.asarray(Position_metres,dtype=float)\n    if P.shape!=np.asarray(u).shape+(3,):raise ValueError('Actual3D Position_metres required, no fallback')\n    period=v['pale_mottle_pigment']['period_m'];density=np.zeros_like(np.asarray(u,dtype=float))\n    for cell in v['pale_mottle_pigment']['literal_cells']:\n        delta=P-np.asarray(cell['centre_XYZ_m']);sigma=np.asarray(cell['centre_equivalent_sigma_XYZ_m'])\n        q=np.sum(2*(1-np.cos(2*np.pi*delta/period))*(period/(2*np.pi*sigma))**2,axis=-1)\n        density+=cell['optical_density']*np.exp(-.5*q)\n    mask=-np.expm1(-density)\n    base=np.asarray(v['palette_srgb']['light'])*(1-mask[...,None])+np.asarray(v['palette_srgb']['dark'])*mask[...,None]\n    micro=field(u,z,W(v,'micro'))[0];wax=np.clip(.5+micro,0,1)*v['accent_weight']\n    colour=np.clip((base*(1-wax[...,None])+np.asarray(v['palette_srgb']['accent'])*wax[...,None])*(1+.045*micro[...,None]),0,1)\n    return colour,rough,normal,height\n",
+  "required_inputs": [
+    {
+      "id": "UV_metres",
+      "socket_type": "vector",
+      "units": "m",
+      "domain": "Actual Model metre chart U,V,0"
+    },
+    {
+      "id": "C",
+      "socket_type": "float",
+      "units": "m",
+      "domain": "Actual complete ring perimeter; C>=0. Used for selected angular pigment only, never to rescale physical microfields."
+    },
+    {
+      "id": "Position_metres",
+      "socket_type": "vector",
+      "units": "m",
+      "domain": "Actual whole-local surfaceXYZ at unit scale; required explicit skin_position_m CORNER input. Same value in primary/alternate/pole evaluations. No Generated-coordinate fallback."
+    }
+  ],
+  "runtime_implemented": false,
+  "scope": "Complete pure field arithmetic with literal physical3D pigment; future Math-node Texture only, emits no geometry/BSDF."
+}
