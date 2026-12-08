@@ -1,125 +1,169 @@
 package artwork.thenali.models.wall_mural_panel
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocuments
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import kotlin.math.PI
 
-// [TEN091-01] Exact three output variants, independent material inputs and the original complete schema.
+internal const val muralId = "tenali-court-wall-mural-panel"
+internal const val muralVersion = "1.0.0"
+internal const val muralExtension = "artwork.thenali.court-wall-mural-panel"
+private val ownerKey = MetadataKey.text("aurora_component_id")
+
+/**
+ * Build the side, entry and rear mural carriers from one authored painting.
+ * Each collection retains its own physical fit and one editable stone bevel.
+ */
 class WallMuralPanel : ArtistBlenderComponent<WallMuralPanelSchema>(WallMuralPanelSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-wall-mural-panel", "1.0.0")
-    private val muralInput = materialInput("mural_material", source = ComponentOutputRef("tenali-court-wall-mural-material", "1.0.0", "mural_material"), cardinality = Cardinality.exactly(1L))
-    private val stoneInput = materialInput("wall_stone", source = ComponentOutputRef("tenali-court-wall-stone-material", "1.0.0", "wall_stone"), cardinality = Cardinality.exactly(1L))
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
-    // [TEN091-02] [OWN-TEN091-01] Original parameters stay on roots; type/version coverage is explicit.
-    private val roots = mapOf(
-        "mural_panel" to componentRoot("mural_panel", roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.model.mural_panel")),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-mural-panel")),
-            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")), snapshot,
-            property("mount_origin", NativeMetadataType.Text, constant("Panel bottom-left at the wall-facing back plane; X horizontal, Z up, interior negativeY")))),
-        "entry_mural_panel" to componentRoot("entry_mural_panel", roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.model.entry_mural_panel")),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-mural-panel")),
-            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")), snapshot,
-            property("mount_origin", NativeMetadataType.Text, constant("Panel bottom-left at the wall-facing back plane; X horizontal, Z up, interior negativeY")))),
-        "rear_mural_panel" to componentRoot("rear_mural_panel", roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.model.rear_mural_panel")),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-mural-panel")),
-            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")), snapshot,
-            property("mount_origin", NativeMetadataType.Text, constant("Panel bottom-left at the wall-facing back plane; X horizontal, Z up, interior negativeY"))))
-    )
-    private val bodies = mapOf(
-        "mural_panel" to role("mural_panel.panel_body", nativeName = constant("mural_panel.panel_body"), dataName = constant("mural_panel.body"), properties = roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.model.mural_panel.panel_body")),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-mural-panel")),
-            resultProperty("painted_front_face_index", PanelValues.paintedFrontFaceIndex, NativeMetadataType.Integer),
-            resultProperty("blue_margin_front_face_indices", PanelValues.marginFrontFaceIndices, NativeMetadataType.JsonText(ListType(IntegerType.int64()), ConfigurationFormat.JSON)),
-            resultProperty("painting_uniform_scale", PanelValues.uniformPaintingScale, NativeMetadataType.Scalar),
-            resultProperty("painting_geometry_displacement_m", PanelValues.geometryDisplacement, NativeMetadataType.Length(LengthUnit.METRE)),
-            property("source_model_png_sha256", NativeMetadataType.Text, from(schema.sourcePngDigestsModel)),
-            property("source_artwork_png_sha256", NativeMetadataType.Text, from(schema.sourcePngDigestsPainting)))),
-        "entry_mural_panel" to role("entry_mural_panel.panel_body", nativeName = constant("entry_mural_panel.panel_body"), dataName = constant("entry_mural_panel.body"), properties = roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.model.entry_mural_panel.panel_body")),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-mural-panel")),
-            resultProperty("painted_front_face_index", PanelValues.paintedFrontFaceIndex, NativeMetadataType.Integer),
-            resultProperty("blue_margin_front_face_indices", PanelValues.marginFrontFaceIndices, NativeMetadataType.JsonText(ListType(IntegerType.int64()), ConfigurationFormat.JSON)),
-            resultProperty("painting_uniform_scale", PanelValues.uniformPaintingScale, NativeMetadataType.Scalar),
-            resultProperty("painting_geometry_displacement_m", PanelValues.geometryDisplacement, NativeMetadataType.Length(LengthUnit.METRE)),
-            property("source_model_png_sha256", NativeMetadataType.Text, from(schema.sourcePngDigestsModel)),
-            property("source_artwork_png_sha256", NativeMetadataType.Text, from(schema.sourcePngDigestsPainting)))),
-        "rear_mural_panel" to role("rear_mural_panel.panel_body", nativeName = constant("rear_mural_panel.panel_body"), dataName = constant("rear_mural_panel.body"), properties = roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.model.rear_mural_panel.panel_body")),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-wall-mural-panel")),
-            resultProperty("painted_front_face_index", PanelValues.paintedFrontFaceIndex, NativeMetadataType.Integer),
-            resultProperty("blue_margin_front_face_indices", PanelValues.marginFrontFaceIndices, NativeMetadataType.JsonText(ListType(IntegerType.int64()), ConfigurationFormat.JSON)),
-            resultProperty("painting_uniform_scale", PanelValues.uniformPaintingScale, NativeMetadataType.Scalar),
-            resultProperty("painting_geometry_displacement_m", PanelValues.geometryDisplacement, NativeMetadataType.Length(LengthUnit.METRE)),
-            property("source_model_png_sha256", NativeMetadataType.Text, from(schema.sourcePngDigestsModel)),
-            property("source_artwork_png_sha256", NativeMetadataType.Text, from(schema.sourcePngDigestsPainting))))
-    )
-    private val outputs = mapOf(
-        "mural_panel" to output("mural_panel", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.walls.model.mural_panel")), cardinality = Cardinality.exactly(1L)),
-        "entry_mural_panel" to output("entry_mural_panel", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.walls.model.entry_mural_panel")), cardinality = Cardinality.exactly(1L)),
-        "rear_mural_panel" to output("rear_mural_panel", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.walls.model.rear_mural_panel")), cardinality = Cardinality.exactly(1L)))
-    private val entryVariant = outputVariant(outputs.getValue("entry_mural_panel"), "entry_full_width")
-    private val rearVariant = outputVariant(outputs.getValue("rear_mural_panel"), "rear_head_large_painting")
+    val in_mural_material = materialInput("mural_material")
+    val in_wall_stone = materialInput("wall_stone")
+    val componentInputs = mapOf("mural_material" to in_mural_material, "wall_stone" to in_wall_stone)
 
+    private val roots = listOf("mural_panel", "entry_mural_panel", "rear_mural_panel")
+        .associateWith { role("tenali.walls.model.$it", it) }
+    val out_mural_panel = collectionOutput("mural_panel", roots.getValue("mural_panel"))
+    val out_entry_mural_panel = collectionOutput("entry_mural_panel", roots.getValue("entry_mural_panel"))
+    val out_rear_mural_panel = collectionOutput("rear_mural_panel", roots.getValue("rear_mural_panel"))
+    val collectionOutputs = mapOf(
+        "mural_panel" to out_mural_panel,
+        "entry_mural_panel" to out_entry_mural_panel,
+        "rear_mural_panel" to out_rear_mural_panel,
+    )
+    private val members = collectionOutputs.mapValues { (name, port) ->
+        val entity = constant("tenali.walls.model.$name.panel_body")
+        declareRoleFamily(roleFamily("$name-body", constant(1L), indexBindings {
+            roleRow(entity, constant("$name.panel_body"), roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, entity),
+                property("aurora_component_id", NativeMetadataType.Text, constant(muralId)),
+            ), dataName = constant("$name.body"))
+        }), port.key, NativeKind.OBJECT)
+    }
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+
+    /** Realize one closed, named mesh and its native arris for each declared wall fit. */
     override fun buildChoice() = artistBuild {
-        // [TEN091-03] Check EVERY binding before keyed selection; independent material artwork checks use BASE values once.
-        requireSources(measurements.settings(schema.materialRequirements))
-        val materialByInput = measurements.rows(schema.savedBindings).associate { row ->
-            row.values[schema.savedBindingsItemInputId] to input(sourcePort(row.values[schema.savedBindingsItemInputId], ArtworkMaterial.contract))
-        }
-        requireSource(materialByInput.getValue("mural_material"), SourceExpectations(SpecList.of(
-            SourceCheck.MetadataEquals(MetadataKey.configurationField<LargeSequence<Length>>("aurora_parameters_json", "source_domain_length_height_m"), measurements.value(schema.artworkDomainLengthHeightM)),
-            SourceCheck.MetadataEquals(MetadataKey.configurationField<String>("aurora_parameters_json", "metric_artwork_attribute"), measurements.value(schema.metricArtworkAttribute)),
-            SourceCheck.MetadataEquals(MetadataKey.configurationField<String>("aurora_parameters_json", "metric_artwork_enabled_attribute"), measurements.value(schema.metricArtworkEnabledAttribute)))))
-        for ((name, port) in outputs) {
-            // [TEN091-04] Whole top-level replacement, original key order/kinds; snapshot still selects ORIGINAL values.
-            val values = when (name) {
-                "entry_mural_panel" -> measurements.overlay(SchemaSelection("values"), schema.entryVariant, ShallowTopLevelKeysV1)
-                "rear_mural_panel" -> measurements.overlay(SchemaSelection("values"), schema.rearVariant, ShallowTopLevelKeysV1)
-                else -> measurements
+        files.backupVersions(0L)
+        val materials = loadMuralMaterials(schema, componentInputs.keys)
+        val regions = measurements[schema.regions].value
+        val regionFields = schema.regionFields
+        val slots = listOf(materials.getValue(regions.get(regionFields.paint)), materials.getValue(regions.get(regionFields.stone)))
+        val digests = measurements[schema.digests].value
+        val variants = mapOf(
+            "entry_mural_panel" to measurements[schema.entry].value,
+            "rear_mural_panel" to measurements[schema.rear].value,
+        )
+        for ((name, port) in collectionOutputs) {
+            val root = assemblies.collection(roots.getValue(name))
+            assemblies.applyProperties(root, roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.walls.model.$name")),
+                property("aurora_component_id", NativeMetadataType.Text, constant(muralId)),
+                property("aurora_component_version", NativeMetadataType.Text, constant(muralVersion)),
+                property("mount_origin", NativeMetadataType.Text,
+                    constant("Panel bottom-left at the wall-facing back plane; X horizontal, Z up, interior negativeY")),
+                parameters,
+            ))
+
+            val geometry = MuralPanelGeometry(measurements, schema, variants[name])
+            val family = members.getValue(name)
+            val body = createMesh(geometry.mesh(), muralSpace, family.at(measurements, 0), root, slots, roleProperties(
+                property("painted_front_face_index", NativeMetadataType.Integer, constant(geometry.painted.toLong())),
+                property("blue_margin_front_face_indices", NativeMetadataType.Text, constant(geometry.blueMargins)),
+                property("painting_uniform_scale", NativeMetadataType.Scalar, constant(FiniteScalar(geometry.scale))),
+                property("source_model_png_sha256", NativeMetadataType.Text, constant(digests.get(schema.digestFields.model))),
+                property("source_artwork_png_sha256", NativeMetadataType.Text, constant(digests.get(schema.digestFields.painting))),
+                property("painting_geometry_displacement_m", NativeMetadataType.Scalar, constant(FiniteScalar(0.0))),
+            ))
+
+            val arris = measurements[schema.arris]
+            if (arris.value.inMeters() != 0.0) {
+                val context = DescriptorRowAccess.context(measurements)
+                val angle = ArtistValues.literal(Angle.radians(PI / 4.0), Types.angle, requireNotNull(context.registry), context)
+                details.bevel(body, BevelSpec(arris, measurements[schema.segments],
+                    limit = EdgeLimit.Angle(angle),
+                    disposition = ModifierDisposition.KeepUnapplied,
+                    name = ArtistValues.literal("Owned stone edge arris"),
+                    materialSlot = ArtistValues.literal(1L),
+                ))
             }
-            val width = values.value(schema.widthM); val height = values.value(schema.heightM)
-            val depth = values.value(schema.thicknessM); val arris = values.value(schema.edgeArrisM)
-            val artX = values.value(schema.paintingX); val artZ = values.value(schema.paintingZ)
-            val domain = values.value(schema.paintingDomain); val sample = values.value(schema.marginSample)
-            require(width > Length.metres(0.0) && height > Length.metres(0.0) && depth > arris * scalar(2.0))
-            require(abs(values.value(schema.frontSurfaceYM) + depth) < Length.metres(1e-9))
-            require(values.value(schema.localBounds) == Bounds3(Length.metres(0.0), width, -depth, Length.metres(0.0), Length.metres(0.0), height))
-            require(abs(artX.low) < Length.metres(1e-9) && abs(artX.high - width) < Length.metres(1e-9))
-            require(artZ.low >= Length.metres(0.0) && artZ.low < artZ.high && artZ.high <= height)
-            require(abs((artX.high - artX.low) / domain.width - (artZ.high - artZ.low) / domain.height) < scalar(1e-9))
-            require(sample.u > scalar(0.0) && sample.u < scalar(1.0) && sample.v > scalar(0.0) && sample.v < scalar(1.0))
-            // [TEN091-05] [MESH-TEN091-01] Single ordered closed carrier; all front rows, including margins, use material slot0.
-            // [TEN091-06] Metric CORNER vector/FLOAT enable and UV read actual stored native F32 positions.
-            val carrier = forms.partitionedPanel(values.settings(schema.carrier))
-                .withMaterials(front = materialByInput.getValue(values.value(schema.materialRegionsPaintedFace)),
-                    backAndEdges = materialByInput.getValue(values.value(schema.materialRegionsBackAndEdges)))
-                .withArtworkMap(values.settings(schema.artworkMap))
-            // Fixed role metadata retains original bindings; carrier, artwork map and arris use the effective view.
-            val panel = create(carrier, bodies.getValue(name))
-            // [TEN091-07] Conditional live bevel only; the source has no weighted normal or harden-normals write.
-            if (arris != Length.metres(0.0)) details.bevel(panel, values.settings(schema.stoneArris))
-            output(port, assemblies.group(roots.getValue(name), panel))
+            output(port, assemblies.finishCollection(root))
         }
     }
-    // [TEN091-99] Native first owned Collection's current truthy parameter JSON; no live geometry inverse.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)), snapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    /** Return the original measurements stored on the native mural collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, ownerKey),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+}
+
+/** Admit the exact materials and compare the saved painting's metric domain to the panel measurements. */
+private suspend fun BlenderArtwork.loadMuralMaterials(
+    schema: WallMuralPanelSchema,
+    declaredInputs: Set<String>,
+): Map<String, ArtworkMaterial> {
+    val fields = schema.bindingFields
+    val rows = measurements.rows(schema.bindings)
+    val ids = rows.map { it.values[fields.input] }
+    require(ids.size == declaredInputs.size && ids.toSet() == declaredInputs)
+    val entity = NativePropertyKeys.create(MaterialTypes.descriptor)
+        .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+    val materials = LinkedHashMap<String, ArtworkMaterial>()
+    for (row in rows) {
+        val input = DescriptorRowAccess.value(measurements, row.binding(fields.input))
+        materials[input.value] = assets.namedMaterial(NamedMaterialLoadSpec(
+            input,
+            DescriptorRowAccess.value(measurements, row.binding(fields.output)),
+            DescriptorRowAccess.value(measurements, row.binding(fields.component)),
+            DescriptorRowAccess.value(measurements, row.binding(fields.version)),
+            DescriptorRowAccess.value(measurements, row.binding(fields.entity)),
+            entity,
+        )).value
     }
+
+    val painting = materials.getValue("mural_material")
+    val snapshot = painting.descriptor.properties.properties.single { it.name == "aurora_parameters_json" }.value
+    val saved = JsonDocuments.decodeObject((snapshot as NativeMetadataValue.Text).value, 4_194_304, 64)
+    val domain = (saved["source_domain_length_height_m"] as List<*>).map { (it as Number).toDouble() }
+    require(domain == measurements[schema.artDomain].value.map { it.inMeters() } &&
+        saved["metric_artwork_attribute"] == measurements[schema.metric].value &&
+        saved["metric_artwork_enabled_attribute"] == measurements[schema.enabled].value) {
+        "The saved painting's physical domain or named attributes differ from the mural measurements."
+    }
+
+    return materials
 }
