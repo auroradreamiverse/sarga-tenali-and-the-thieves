@@ -1,58 +1,56 @@
 package artwork.thenali.models.floor_inlay_network
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.authoring.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocuments
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.inlaySurface
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.InlaySurfaceValues
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AreaUnit
 
-// Published typed floor recipes; static source draft, no compilation or native equivalence claim.
-// [TEN022-01] Preserve exact original identity, port declarations and admitted source-file resources.
+internal const val inlayNetworkId = "tenali-court-floor-inlay-network"
+internal const val inlayNetworkVersion = "1.0.0"
+internal const val inlayNetworkExtension = "artwork.thenali.court-floor-inlay-network"
+internal const val inlayEntity = "tenali.floor.model.inlay_network"
+private const val inlayName = "inlay_network"
+
+/**
+ * Publish one closed inlay carrier. The original source fixes the corridor,
+ * junction orientations and artwork scale. Sarga cuts and charts the actual
+ * Blender surface using the admitted inlay material.
+ */
 class FloorInlayNetwork : ArtistBlenderComponent<FloorInlayNetworkSchema>(FloorInlayNetworkSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-floor-inlay-network", "1.0.0")
-    val in_inlay_material = input(
-        "inlay_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-floor-inlay-material", "1.0.0", "inlay_material"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_inlay_network = output(
-        "inlay_network",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.floor.model.inlay_network")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val collectionOutputs = mapOf("inlay_network" to out_inlay_network)
-    val in_source_0 = input(
-        "approved-source-0",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef(
-                "component-inputs/tenali-court-seating-textile-texture/imperial_court_reference_gap_aligned.png"
-            )
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
+    val in_inlay_material = materialInput("inlay_material")
+    val componentInputs = mapOf("inlay_material" to in_inlay_material)
 
-    private val parameterSnapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
-    private val root = componentRoot("inlay_network", roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.floor.model.inlay_network")),
-        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-floor-inlay-network")),
-        property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")), parameterSnapshot,
+    private val parameterSnapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val root = role(inlayEntity, roleRow(constant(inlayEntity), constant(inlayName), roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant(inlayEntity)),
+        property("aurora_component_id", NativeMetadataType.Text, constant(inlayNetworkId)),
+        property("aurora_component_version", NativeMetadataType.Text, constant(inlayNetworkVersion)),
+        parameterSnapshot,
         resultProperty("carrier_graph_edges_json", InlaySurfaceValues.graphEdges,
             NativeMetadataType.recipeJson(InlaySurfaceValues.graphEdges, ConfigurationFormat.JSONSortedKeys)),
         resultProperty("junction_regions_json", InlaySurfaceValues.junctionNodes,
@@ -63,32 +61,40 @@ class FloorInlayNetwork : ArtistBlenderComponent<FloorInlayNetworkSchema>(FloorI
             NativeMetadataType.recipeJson(InlaySurfaceValues.regionFaceCounts, ConfigurationFormat.JSONSortedKeys)),
         resultProperty("actual_junction_variant_counts_json", InlaySurfaceValues.actualVariantCounts,
             NativeMetadataType.recipeJson(InlaySurfaceValues.actualVariantCounts, ConfigurationFormat.JSON)),
-        resultProperty("top_area_after_arris_m2", InlaySurfaceValues.topAreaAfterArris, NativeMetadataType.Area(AreaUnit.SQUARE_METRE)),
+        resultProperty("top_area_after_arris_m2", InlaySurfaceValues.topAreaAfterArris, NativeMetadataType.physicalArea(AreaUnit.SQUARE_METRE)),
         resultProperty("one_connected_union_surface", InlaySurfaceValues.oneConnectedSurface, NativeMetadataType.Boolean),
         resultProperty("physical_artwork_scale_xy_json", InlaySurfaceValues.physicalArtworkScaleXY,
             NativeMetadataType.recipeJson(InlaySurfaceValues.physicalArtworkScaleXY, ConfigurationFormat.JSON)),
-        resultProperty("shared_internal_carrier_faces_removed", InlaySurfaceValues.internalCarrierFacesRemoved, NativeMetadataType.Boolean)))
+        resultProperty("shared_internal_carrier_faces_removed", InlaySurfaceValues.internalCarrierFacesRemoved, NativeMetadataType.Boolean),
+    )))
+    val out_inlay_network = collectionOutput(inlayName, root)
+    val collectionOutputs = mapOf(inlayName to out_inlay_network)
 
+    /** Resolve the saved material contract before constructing the carrier and its native charts. */
     override fun buildChoice() = artistBuild {
-        // [TEN022-02] Exact source identity/artifact and both stored attribute names BEFORE geometric work; no stronger fingerprint.
-        requireSources(SpecList.of(measurements.settings(schema.materialRequirement)))
-        val material = input(in_inlay_material)
-        requireSource(material, SourceExpectations(SpecList.of(
-            SourceCheck.MetadataEquals(MetadataKey.configurationField<String>("aurora_parameters_json", "metric_artwork_attribute"), measurements.value(schema.metricArtworkAttribute)),
-            SourceCheck.MetadataEquals(MetadataKey.configurationField<String>("aurora_parameters_json", "region_override_attribute"), measurements.value(schema.regionOverrideAttribute)))))
-        // Declare the deferred corridor graph; count checks and native frames run inside create.
-        val graph = layout.carrierJunctions(measurements.settings(schema.layout))
-        // [TEN022-03] create builds the union, then [TEN022-04] evaluates the graph before [TEN022-05] cuts and arris.
-        // [TEN022-06] Stable first nearest native face frames; [TEN022-07] separate primary/secondary charts and exact smoothstep.
-        // [TEN022-08] Actual region faces, original report formats and identity, with non-top native channel defaults retained.
-        val surface = forms.inlaySurface(measurements.settings(schema.surface), graph)
-        val inlay = create(surface.withMaterial(material), root)
-        output(out_inlay_network, inlay)
+        files.backupVersions(0L)
+        val values = measurements
+        val entity = NativePropertyKeys.create(MaterialTypes.descriptor).property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val material = assets.namedMaterial(NamedMaterialLoadSpec(
+            values[schema.materialInput], values[schema.materialOutput], values[schema.materialComponent],
+            values[schema.materialVersion], values[schema.materialEntity], entity,
+        )).value
+        val snapshot = material.descriptor.properties.properties.single { it.name == "aurora_parameters_json" }.value
+        val materialValues = JsonDocuments.decodeObject((snapshot as NativeMetadataValue.Text).value, 4_194_304, 64)
+        require(materialValues["metric_artwork_attribute"] == values[schema.metric].value &&
+            materialValues["region_override_attribute"] == values[schema.regionOverride].value) {
+            "The saved inlay material does not supply the exact metric and region attributes."
+        }
+
+        // The source requires one connected shell and two distinct corner charts on the real cut surface.
+        val graph = layout.carrierJunctions(values.settings(schema.graph))
+        val recipe = forms.inlaySurface(values.settings(schema.surface), graph)
+        output(out_inlay_network, create(recipe.withMaterial(material), root))
     }
-    // [TEN022-99] Original owner/first-truthy Collection snapshot into the SAME selected source file.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            parameterSnapshot, OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Restore the original measurement snapshot from the owned inlay collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        parameterSnapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }
