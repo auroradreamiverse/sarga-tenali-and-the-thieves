@@ -1,10 +1,16 @@
 package artwork.thenali.models.pillar_shaft_core
 
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionPolicy
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
+/** The measured port, producer version, entity and region identify one saved material. */
 class PillarShaftWoodBinding : ConfigurationSchema() {
     private val text = StringType(1L)
     val input = required("input_id", text)
@@ -14,43 +20,37 @@ class PillarShaftWoodBinding : ConfigurationSchema() {
     val region = required("region", text)
 }
 
+/** The solid core has two measured quarter-round ends and a single cylindrical wall. */
 class PillarShaftCoreSchema : ConfigurationSchema() {
     private val text = StringType(1L)
     private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+    private val values = scope("values")
+    val name = values.required("name", text)
+    val entity = values.required("entity_id", text)
 
-    val sourceVersion = required("schema_version", IntegerType(1L, 1L), captureWritable = false)
-    val measurementId = required("measurement_id", text, captureWritable = false)
-    val componentId = required("component.id", text, captureWritable = false)
-    val componentVersion = required("component.version", text, captureWritable = false)
-    val name = required("values.name", text)
-    val entity = required("values.entity_id", text)
-    val shape = required("values.geometry.shape", text)
-    val height = required("values.geometry.height_m", metres)
-    val diameter = required("values.geometry.diameter_m", metres)
-    val radius = required("values.geometry.radius_m", metres)
-    val width = required("values.geometry.width_m", metres)
-    val depth = required("values.geometry.depth_m", metres)
-    val taper = required("values.geometry.taper_m", metres)
-    val edgeRadius = required("values.geometry.edge_radius_m", metres)
-    val origin = required("values.geometry.local_frame.origin_xyz_m", ListType(metres, 3, 3))
-    val originDescription = required("values.geometry.local_frame.origin", text)
-    val axisX = required("values.geometry.local_frame.axes.x", text)
-    val axisY = required("values.geometry.local_frame.axes.y", text)
-    val axisZ = required("values.geometry.local_frame.axes.z", text)
-    val handedness = required("values.geometry.local_frame.handedness", text)
-    val contactZ = required("values.geometry.contact_z_m", ListType(metres, 2, 2))
-    val contactDiameter = required("values.geometry.flat_end_contact_diameter_m", metres)
-    val sleeveRadius = required("values.geometry.sleeve_contact_radius_m", metres)
-    val materialRegions = required("values.geometry.material_regions", ListType(text, 1, 1))
-    val ownership = required("values.geometry.geometry_ownership", text)
-    val radialSegments = required("values.generation.radial_segments", IntegerType(3L))
-    val arcSegments = required("values.generation.edge_arc_segments", IntegerType(1L))
-    val woodType = RecordType(PillarShaftWoodBinding::class)
-    val woodBindings = required("values.material_bindings", ListType(woodType, 1, 1))
-    val referenceImage = required("values.reference_calibration.image", text)
-    val contactBasis = required("values.reference_calibration.contact_basis", text)
+    private val geometry = values.scope("geometry")
+    val height = geometry.required("height_m", metres)
+    val radius = geometry.required("radius_m", metres)
+    val edgeRadius = geometry.required("edge_radius_m", metres)
+
+    private val frame = geometry.scope("local_frame")
+    val origin = frame.required("origin_xyz_m", ListType(metres, minimum = 3L, maximum = 3L))
+
+    private val generation = values.scope("generation")
+    val radialSegments = generation.required("radial_segments", IntegerType(3L))
+    val arcSegments = generation.required("edge_arc_segments", IntegerType(1L))
+
+    internal val woodType = RecordType(PillarShaftWoodBinding::class)
+    val woodBindings = values.required("material_bindings", ListType(woodType, minimum = 1L, maximum = 1L))
 
     init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("reference_calibration")
+        frame.metadata("origin", "axes", "handedness")
+        geometry.metadata(
+            "shape", "diameter_m", "width_m", "depth_m", "taper_m", "contact_z_m", "flat_end_contact_diameter_m",
+            "sleeve_contact_radius_m", "material_regions", "geometry_ownership",
+        )
         constructionValues("values")
     }
 }

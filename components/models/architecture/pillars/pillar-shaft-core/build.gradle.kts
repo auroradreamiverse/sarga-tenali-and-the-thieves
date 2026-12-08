@@ -1,4 +1,5 @@
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
 
@@ -12,6 +13,7 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "pillar-shaft-core", "1.0.0"))
         providerClass.set("artwork.thenali.models.pillar_shaft_core.PillarShaftCoreProvider")
+        apiLibraries.add(GradleLibraries.project(":components:materials:timber:wood-material", "components"))
         extensions.add(GradleExtensions.project(
             "artwork.thenali.models.pillar_shaft_core.PillarShaftCoreLibrary", "artwork.thenali.pillar-shaft-core", "1.0.0",
         ))

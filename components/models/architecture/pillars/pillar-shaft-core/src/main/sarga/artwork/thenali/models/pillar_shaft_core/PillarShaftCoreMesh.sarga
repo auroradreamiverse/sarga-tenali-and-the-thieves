@@ -1,52 +1,64 @@
 package artwork.thenali.models.pillar_shaft_core
 
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.Face
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.FaceShade
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.MeshData
-import aurora.dreamiverse.sarga.creative.components.configuration.operation.Measurements
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.IndexBuffer
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.LargeSequence
-import aurora.dreamiverse.sarga.creative.foundation.spatial.model.CoordinateSpaceId
-import aurora.dreamiverse.sarga.creative.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.model.IndexBuffer
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
+internal val shaftCoreSpace = CoordinateSpaceId("local")
+
+/**
+ * Sample the two exact end arcs in the source order. The wall is one strip of
+ * smooth quads. Each flat end uses one polygon containing every rim vertex.
+ */
 internal fun pillarShaftCoreMesh(measurements: Measurements, schema: PillarShaftCoreSchema): MeshData {
-    val radial = measurements.value(schema.radialSegments).value
-    val arc = measurements.value(schema.arcSegments).value
-    val radius = measurements.value(schema.radius).value.inMeters()
-    val edge = measurements.value(schema.edgeRadius).value.inMeters()
-    val height = measurements.value(schema.height).value.inMeters()
-    val space = CoordinateSpaceId("local")
-    val ringsPerArc = Math.addExact(arc, 1L)
-    val rings = Math.multiplyExact(2L, ringsPerArc)
-    val vertexCount = Math.multiplyExact(rings, radial)
-    val wallCount = Math.multiplyExact(rings - 1, radial)
-    val origin = measurements.value(schema.origin)
+    val radial = measurements[schema.radialSegments].value
+    val arc = measurements[schema.arcSegments].value
+    val radius = measurements[schema.radius].value.inMeters()
+    val edge = measurements[schema.edgeRadius].value.inMeters()
+    val height = measurements[schema.height].value.inMeters()
+    val origin = measurements[schema.origin]
     require(origin.value.all { it.inMeters() == 0.0 })
 
-    val vertices = LargeSequence.borrowed(vertexCount, origin::checkActive) { index ->
-        val ring = index / radial
-        val sample = ring % ringsPerArc
-        val arcAngle = (Math.PI / 2.0) * sample / arc
-        val a = edge * StrictMath.sin(arcAngle)
-        val b = edge * StrictMath.cos(arcAngle)
-        val radialAngle = (2.0 * Math.PI) * (index % radial) / radial
-        val lower = ring < ringsPerArc
-        val r = (radius - edge) + if (lower) a else b
-        val z = if (lower) edge - b else (height - edge) + a
-        Point3.meters(space, r * StrictMath.cos(radialAngle), r * StrictMath.sin(radialAngle), z)
-    }
-    val faces = LargeSequence.borrowed(Math.addExact(wallCount, 2L), origin::checkActive) { index ->
-        val corners = when {
-            index < wallCount -> {
-                val k = index % radial
-                val ringStart = index - k
-                val next = ringStart + (k + 1) % radial
-                LargeSequence.of(index, next, next + radial, index + radial)
-            }
-            index == wallCount -> LargeSequence.borrowed(radial, origin::checkActive) { radial - 1 - it }
-            else -> LargeSequence.borrowed(radial, origin::checkActive) { wallCount + it }
+    val perArc = Math.addExact(arc, 1L)
+    val rings = Math.multiplyExact(2L, perArc)
+    val vertexCount = Math.multiplyExact(rings, radial)
+    val wallCount = vertexCount - radial
+    val store = requireNotNull(DescriptorRowAccess.context(measurements).storage)
+
+    return meshData(store, shaftCoreSpace) {
+        vertices(vertexCount) { index ->
+            val ring = index / radial
+            val angle = PI / 2.0 * (ring % perArc) / arc
+            val azimuth = 2.0 * PI * (index % radial) / radial
+            val lower = ring < perArc
+            val r = radius - edge + edge * (if (lower) sin(angle) else cos(angle))
+            val z = if (lower) edge - edge * cos(angle) else height - edge + edge * sin(angle)
+            Point3.meters(shaftCoreSpace, r * cos(azimuth), r * sin(azimuth), z)
         }
-        Face(IndexBuffer.U32(corners), -1L, if (index < wallCount) FaceShade.Smooth else FaceShade.Flat)
+        edges(0L) { error("The shaft profile supplies polygons only.") }
+        faces(Math.addExact(wallCount, 2L)) { index ->
+            if (index < wallCount) {
+                val sample = index % radial
+                val next = index - sample + (sample + 1L) % radial
+                Face(IndexBuffer.U32(LargeSequence.of(index, next, next + radial, index + radial)), 0L, FaceShade.Smooth)
+            } else {
+                val top = index != wallCount
+                val corners = LargeSequence.borrowed(radial, origin::checkActive) {
+                    if (top) wallCount + it else radial - 1L - it
+                }
+                Face(IndexBuffer.U32(corners), 0L, FaceShade.Flat)
+            }
+        }
     }
-    return MeshData(vertices, LargeSequence.empty(), faces, LargeSequence.empty(), LargeSequence.empty())
 }
