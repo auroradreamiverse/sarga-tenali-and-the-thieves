@@ -1,0 +1,136 @@
+package artwork.thenali.models.roof_red_panel
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.SourceMaterialGroupCheck
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.SourceMaterialGroupRequirementSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.NativeSegmentsBevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LengthEndpointPairSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MitredRailSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MitredRailStorageSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.PanelUVSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RailInsetScaling
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RectangleSide
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.MeasuredRow
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Size2Input
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import java.math.BigInteger
+
+internal val redPanelSpace = CoordinateSpaceId("local")
+private val backingFaces = listOf(
+    listOf(0, 2, 3, 1), listOf(4, 5, 7, 6), listOf(0, 1, 5, 4),
+    listOf(2, 6, 7, 3), listOf(0, 4, 6, 2), listOf(1, 3, 7, 5),
+)
+
+/** One variant's measured panel dimensions and independently calibrated painted field. */
+internal data class RedFrame(
+    val width: LengthInput,
+    val depth: LengthInput,
+    val painting: Size2Input,
+)
+
+/**
+ * Bind panel measurements to typed Blender geometry. The backing planes and
+ * the individual mitred rails use the same measured coordinate frame.
+ */
+internal class RoofRedPanelControls(private val values: Measurements, private val schema: RoofRedPanelSchema) {
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val uvName = ArtistValues.literal("UVMap")
+    private val groupProperties = NativePropertyKeys.create(SurfaceGroupTypes.descriptor)
+    private val nativeSegments = ArtistValues.literal(
+        NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(values[schema.bevelSegments].value))),
+        Types.nativeIntegerAssignment, registry, context,
+    )
+
+    /** Retain the width and depth of this exact row when assigning its paint and trim. */
+    fun variant(row: MeasuredRow<ConfigurationRecord>): RedFrame {
+        val fields = schema.variantFields
+        val paint = row.values[fields.paintingSize]
+        return RedFrame(length(row.values[fields.width]), length(row.values[fields.depth]),
+            ArtistValues.size2(length(paint[0L]), length(paint[1L])))
+    }
+
+    /** Each wide or narrow paint group must carry the exact physical field for that depth variant. */
+    fun paintingRequirement(frame: RedFrame) = SourceMaterialGroupRequirementSpec(
+        ArtistValues.literal("Saved approved painting"),
+        LargeSequence.of(
+            SourceMaterialGroupCheck.JsonLengthList(groupProperties.property(NativeId("physical_field_m"),
+                ParameterContracts.string), frame.painting, LengthUnit.METRE, length(Length.meters(1e-6))),
+        ),
+    )
+
+    /** Own the exact six quads, two slots, and ordered loop UVs of the continuous backing. */
+    fun backing(frame: RedFrame): MeshData {
+        val x = frame.width.value.inMeters() / 2.0
+        val y = frame.depth.value.inMeters() / 2.0
+        val fieldWidth = frame.painting.value.width.inMeters()
+        val fieldDepth = frame.painting.value.height.inMeters()
+        val points = buildList {
+            for (z in listOf(0.0, values[schema.thickness].value.inMeters()))
+                for (b in listOf(-y, y))
+                    for (a in listOf(-x, x)) add(Point3.meters(redPanelSpace, a, b, z))
+        }
+        val polygons = backingFaces.mapIndexed { index, corners -> Face(corners, if (index == 0) 1 else 0, FaceShade.Flat) }
+        val uv = backingFaces.flatten().map { index ->
+            val point = points[index]
+            UV2(point.x.inMeters() / fieldWidth + 0.5, -point.y.inMeters() / fieldDepth + 0.5)
+        }
+
+        return MeshData(points, emptyList(), polygons, listOf(UVMap(NativeId("panel-uv"), LargeSequence.inline(uv),
+            NativeName("UVMap"))), emptyList())
+    }
+
+    /** The red rails sample one constant pigment UV. The two longitudinal timber sides retain their native Euler placement. */
+    fun rail(frame: RedFrame, layer: ConfigurationRecord): MitredRailSpec {
+        val fields = schema.trimFields
+        val insets = layer.get(fields.insets)
+        val height = layer.get(fields.heights)
+        val region = layer.get(fields.region)
+        val uv = if (region == "paint") {
+            val pigment = values[schema.pigmentUv].value
+            val point = UVPoint2(UVCoordinate(OriginalNumericValue.Floating(pigment[0L].value)),
+                UVCoordinate(OriginalNumericValue.Floating(pigment[1L].value)))
+            PanelUVSpec.Constant(ArtistValues.literal(point, Types.uvPoint2, registry, context))
+        } else PanelUVSpec.Zero
+        val storage = if (region == "timber") MitredRailStorageSpec.NativeAxisRotation(
+            ArtistValues.literal(Angle.radians(-1.5707963267948966), Types.angle, registry, context), Axis.Z,
+            LargeSequence.of(RectangleSide.Bottom, RectangleSide.Top),
+        ) else MitredRailStorageSpec.Direct
+        return MitredRailSpec(frame.width, frame.depth, LengthEndpointPairSpec(length(insets[0L]), length(insets[1L])),
+            LengthEndpointPairSpec(length(height[0L]), length(height[1L])), RailInsetScaling.Unscaled,
+            uv, uvName, storage)
+    }
+
+    /** Install the measured editable bevel even for the zero-radius lip return. */
+    fun bevel(layer: ConfigurationRecord) = NativeSegmentsBevelSpec(length(layer.get(schema.trimFields.fillet)),
+        nativeSegments, limit = EdgeLimit.AngleDefault, name = ArtistValues.literal("Measured trim fillet"),
+        hardenNormals = ArtistValues.literal(true))
+
+    private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+}
