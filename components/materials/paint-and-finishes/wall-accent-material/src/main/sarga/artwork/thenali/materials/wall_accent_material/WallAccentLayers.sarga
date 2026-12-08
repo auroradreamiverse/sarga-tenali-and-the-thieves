@@ -1,0 +1,178 @@
+package artwork.thenali.materials.wall_accent_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.DiffuseSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDescriptor
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.RegisteredNativeMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SpecPatchBase
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.groupBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldDomain
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupBindings
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.compare
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.luminance
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.maximum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.minimum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.minimumColourChannels
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.scaleColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.scaleVector
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SurfaceRecipe
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.TextInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+
+private val scalar = ArtistValues::scalar
+private val zero = scalar(0.0)
+private val one = scalar(1.0)
+
+/** Carries the shader and published field outputs through the source-ordered finish choices. */
+internal data class WallAccentLayers(
+    val finish: SurfaceRecipe<MaterialDescriptor, MaterialDescriptor>,
+    val colour: AccentColour,
+    val gold: ShaderValue<FiniteScalar> = ShaderValue.Literal(zero),
+)
+
+internal fun accentFactor(fields: PreparedBlenderFields, name: TextInput): AccentScalar =
+    fields.attribute(AttributeFieldSpec(name, ShaderFieldOutput.Scalar, AttributeFieldDomain.Geometry, AttributeOutput.Factor))
+
+private fun unitWeight(fields: PreparedBlenderFields, field: AccentScalar) =
+    fields.minimum(fields.maximum(field, zero), one)
+
+/**
+ * The blue variant can switch to the authored floral strip. The strip alone
+ * receives the saved gilt, ink contrast and alternate shaft-region finish.
+ */
+internal fun accentFloralLayers(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: WallAccentMeasurements,
+    paint: AccentPaintFields,
+    base: WallAccentLayers,
+    surface: WallAccentPaint,
+    floral: TextureInput,
+    artwork: CoordinateSpec,
+    band: AccentScalar,
+    gilt: SurfaceRecipe<MaterialDescriptor, MaterialDescriptor>,
+): WallAccentLayers {
+    // Bind the exact saved artwork group once, with its typed shaft selector.
+    val shaftRegion = fields.named(accentFactor(fields, values[schema.shaftAttribute]),
+        ArtistValues.literal("Owned typed shaft texture region"))
+    val selector = fields.inputSocket(floral.input, values[schema.shaftSocket], ShaderFieldOutput.Scalar, SocketId("surface-region"))
+    val painting = fields.savedGroup(TextureGroupCallSpec(
+        floral.input, SourceGroupSelection(floral.group), artwork,
+        bindings = TextureGroupBindings(LargeSequence.of(groupBinding(selector, shaftRegion))),
+        outputs = LargeSequence.of(accentColourSocket, accentGoldSocket),
+        name = ArtistValues.literal("Exact saved lotus and vine painting"),
+    ))
+    val colour = painting.output(accentColourSocket)
+    val mask = painting.output(accentGoldSocket)
+
+    // Source gold coverage mixes the painted pigment and the independent gilt shader.
+    val blue = accentPrincipled(appearance, fields, "Floral blue pigment", colour, values[paint.roughness],
+        ShaderValue.Literal(zero), values[schema.ior], scalar(0.08), values[paint.coat], values[schema.coatRoughness], surface.normal)
+    val primary = appearance.mix(mask, blue, gilt)
+    val relativeLuma = fields.divide(fields.luminance(colour), accentLuma(values[schema.goldReference].value))
+    val darkness = unitWeight(fields, fields.subtract(one, relativeLuma))
+    val inkGain = scalar(values[schema.inkWeight].value.value * values[schema.inkContrast].value.value)
+    val inkSelector = fields.minimum(fields.multiply(fields.multiply(darkness, mask), inkGain), one)
+    val ink = appearance.diffuse(DiffuseSpec.patch(SpecPatchBase.NativeFresh(RegisteredNativeMethod.DiffuseV1),
+        colour = ShaderValue.Literal(values[schema.ink])))
+    val floralFinish = appearance.mix(inkSelector, primary, ink)
+    val flag = unitWeight(fields, band)
+    val bandFinish = appearance.mix(flag, base.finish, floralFinish)
+
+    // The alternate shaft pigment increases only the measured gold contribution and caps every channel.
+    val reflectanceGain = scalar(values[schema.shaftReflectance].value.value - 1.0)
+    val reflectance = fields.named(fields.scaleColour(colour, fields.add(one, fields.multiply(mask, reflectanceGain))),
+        ArtistValues.literal("Owned gold-pigment reflectance calibration"))
+    val bounded = fields.minimumColourChannels(reflectance, ObservedRgbVector(1.0, 1.0, 1.0).asLinearRGB())
+    val shaft = accentPrincipled(appearance, fields, "Owned page12 painted shaft finish", bounded,
+        values[schema.shaftRoughness], ShaderValue.Link(fields.multiply(mask, values[schema.shaftMetal])),
+        values[schema.ior], values[schema.shaftSpecular], values[schema.shaftCoat], null, surface.normal)
+    val chooseShaft = fields.compare(shaftRegion, values[schema.shaftSelector], scalar(0.01))
+    val finish = appearance.mix(fields.multiply(flag, chooseShaft), bandFinish, shaft)
+    return WallAccentLayers(finish, fields.mixColour(flag, base.colour, colour), ShaderValue.Link(fields.multiply(mask, flag)))
+}
+
+/**
+ * Apply the frieze paint after the floral choice. Only blue admits the
+ * separately selected mottled substrate and pale trim mount.
+ */
+internal fun accentFriezeLayers(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: WallAccentMeasurements,
+    name: String,
+    paint: AccentPaintFields,
+    base: WallAccentLayers,
+    surface: WallAccentPaint,
+    stone: TextureInput,
+    rest: CoordinateSpec,
+    sourceHeight: Double,
+    oneMetre: LengthInput,
+): WallAccentLayers {
+    val context = accentFactor(fields, values[schema.friezeFinish])
+    val weight = unitWeight(fields, context)
+    val variation = fields.add(one, fields.multiply(fields.subtract(surface.variation, one), values[paint.friezeVariation]))
+    val colour = fields.scaleColour(values[paint.friezeColour], variation)
+    val paintFinish = accentPrincipled(appearance, fields, "Owned smooth frieze $name", colour,
+        values[paint.friezeRoughness], ShaderValue.Literal(zero), values[schema.ior], values[paint.friezeSpecular],
+        values[paint.friezeCoat], values[paint.coatRoughness], surface.normal)
+    val blended = base.copy(finish = appearance.mix(weight, base.finish, paintFinish),
+        colour = fields.mixColour(weight, base.colour, colour))
+    if (name != "accent_blue") return blended
+
+    // Ground colour and mottle are separate calls of the same saved mineral field.
+    val mode = accentFactor(fields, values[schema.friezeFinish])
+    val xz = CoordinateSpec.Projected(rest, accentXZ, ArtistValues.literal(true))
+    val mineralPoint = CoordinateSpec.Input(fields.scaleVector(fields.coordinates(xz), values[schema.groundScale]))
+    val mineral = accentStone(fields, stone, mineralPoint, accentColourSocket, "Saved stone mineral field for gilt ground")
+        .output(accentColourSocket)
+    val groundVariation = accentVariation(fields, fields.luminance(mineral),
+        accentStoneLuma(values[schema.stoneReference].value), values[schema.groundVariation])
+    val mottlePoint = CoordinateSpec.Input(fields.scaleVector(fields.coordinates(rest), values[schema.mottleScale]))
+    val mottle = accentStone(fields, stone, mottlePoint, accentHeightSocket, "Saved metric stone field for ground mottling")
+        .output(accentHeightSocket)
+    val mottling = fields.add(groundVariation, fields.multiply(fields.divide(mottle, scalar(sourceHeight)), values[schema.mottleWeight]))
+
+    // The mount changes only the pigment selected by the same measured substrate.
+    val groundChoice = fields.compare(mode, values[schema.groundSelector], scalar(0.1))
+    val mountChoice = fields.named(fields.compare(mode, values[schema.mountSelector], scalar(0.1)),
+        ArtistValues.literal("Owned trim mount selector"))
+    val groundColour = fields.scaleColour(values[schema.groundColour], mottling)
+    val mountColour = fields.named(fields.scaleColour(values[schema.mountColour], mottling),
+        ArtistValues.literal("Owned pale wall mount pigment"))
+    val selected = fields.mixColour(mountChoice, groundColour, mountColour)
+    val choose = fields.maximum(groundChoice, mountChoice)
+    val height = fields.multiply(surface.grain, scalar(values[schema.groundBump].value.value / sourceHeight))
+    val normal = appearance.bumpNormal(BumpSpec.patch(SpecPatchBase.NativeFresh(RegisteredNativeMethod.BumpV1),
+        height = ShaderValue.Link(height), distance = ShaderValue.Literal(oneMetre)))
+    val ground = fields.named(appearance.diffuse(DiffuseSpec(fields.input(selected), values[schema.groundRoughness], normal)),
+        ArtistValues.literal("Owned mottled wall gilt substrate"))
+    return blended.copy(finish = appearance.mix(choose, blended.finish, ground),
+        colour = fields.mixColour(choose, blended.colour, selected))
+}

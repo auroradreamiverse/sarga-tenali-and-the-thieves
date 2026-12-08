@@ -1,0 +1,134 @@
+package artwork.thenali.materials.wall_accent_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.authoring.srgbHexType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+
+private val text = StringType(1L)
+private val srgb = srgbHexType()
+private val number = ScalarType.binary64(PrecisionConversion.AllowRounding)
+
+/** The exact saved input selected by the native wall accent builder. */
+class WallAccentBinding : ConfigurationSchema() {
+    val input = required("input_id", text)
+    val producer = required("component_id", text)
+    val version = required("version", text)
+    val output = required("output_name", text)
+    val entity = required("entity_id", text)
+}
+
+/** A window profile changes only the blue pigment selected by its sculpted-face mode. */
+class WallAccentWindow : ConfigurationSchema() {
+    val mode = required("mode", number)
+    val region = required("region", text)
+    val colour = required("base_colour_srgb", srgb)
+}
+
+/** Declares one variant's measured paint and contextual frieze controls. */
+internal class AccentPaintFields(values: SchemaScope, name: String) {
+    private val paint = values.scope("variants").scope(name)
+    private val frieze = values.scope("frieze_finish").scope(name)
+
+    val colour = paint.required("base_colour_srgb", srgb)
+    val roughness = paint.required("roughness", number)
+    val coat = paint.required("coat_weight", number)
+    val specular = values.scope("variant_specular_ior_level").required(name, number)
+    val coatRoughness = values.scope("variant_coat_roughness").required(name, number)
+    val scale = values.scope("pigment_mapping").scope("coordinate_scale").required(name, number)
+    val contrast = values.scope("variant_colour_contrast_gain").required(name, number)
+    val friezeColour = frieze.required("base_colour_srgb", srgb)
+    val friezeVariation = frieze.required("pigment_variation_weight", number)
+    val friezeRoughness = frieze.required("roughness", number)
+    val friezeCoat = frieze.required("coat_weight", number)
+    val friezeSpecular = frieze.required("specular_ior_level", number)
+}
+
+internal val accentNames = listOf("accent_blue", "accent_red", "accent_teal")
+
+/**
+ * Retains the complete original wall finish settings. The shader consumes
+ * the declared numeric controls, coordinate attributes and measured presets.
+ * Narrative and authoring provenance remain in the captured source record.
+ */
+class WallAccentMeasurements : ConfigurationSchema() {
+    private val values = scope("values")
+    private val bindingType = RecordType(WallAccentBinding::class)
+    private val windowType = RecordType(WallAccentWindow::class)
+    internal val bindingFields get() = bindingType.schema
+    internal val windowFields get() = windowType.schema
+    internal val paints = accentNames.associateWith { AccentPaintFields(values, it) }
+
+    val bindings = values.required("saved_bindings", ListType(bindingType, minimum = 3L, maximum = 3L))
+    val windows = values.required("sculpted_blue_profiles", ListType(windowType, minimum = 3L, maximum = 3L))
+    val stoneReference = values.required("source_stone_colour_reference_srgb", ListType(number, minimum = 3L, maximum = 3L))
+    val goldReference = values.required("source_gold_reference_srgb", srgb)
+    val metal = values.required("metallic_paint", number)
+    val ior = values.required("ior", number)
+    val coatRoughness = values.required("coat_roughness", number)
+    val fineBump = values.required("fine_bump_height_m", number)
+    val metricArtwork = values.required("metric_artwork_attribute", text)
+    val metricEnabled = values.required("metric_artwork_enabled_attribute", text)
+    val floralBand = values.required("floral_band_attribute", text)
+    val sculptedAccent = values.required("sculpted_accent_attribute", text)
+    val friezeFinish = values.required("frieze_finish_attribute", text)
+    val ink = values.required("ink_colour_srgb", srgb)
+    val inkWeight = values.required("ink_detail_weight", number)
+    val inkContrast = values.required("ink_detail_contrast_gain", number)
+
+    private val pigments = values.scope("pigment_mapping")
+    val minPigment = pigments.required("minimum_multiplier", number)
+    val maxPigment = pigments.required("maximum_multiplier", number)
+    private val sculpted = values.scope("sculpted_blue_finish")
+    val sculptedContrast = sculpted.required("colour_contrast_gain", number)
+
+    private val jade = values.scope("jade_finish")
+    val jadeDiameter = jade.required("physical_cell_diameter_m", number)
+    val jadePore = jade.required("saved_pore_diameter_m", number)
+    val jadeThreshold = jade.required("vein_threshold", number)
+    val jadeTransition = jade.required("vein_transition", number)
+    val jadeVeinColour = jade.required("vein_colour_srgb", srgb)
+    val jadeVeinWeight = jade.required("vein_weight", number)
+    val jadeBodyContrast = jade.required("body_contrast", number)
+
+    private val ground = values.scope("frieze_gold_ground")
+    val groundSelector = ground.required("selector_mode", number)
+    val groundColour = ground.required("base_colour_srgb", srgb)
+    val groundRoughness = ground.required("roughness", number)
+    val groundScale = ground.required("saved_stone_coordinate_scale", number)
+    val groundVariation = ground.required("mineral_variation_gain", number)
+    val mottleScale = ground.required("mottle_coordinate_scale", number)
+    val mottleWeight = ground.required("mottle_weight", number)
+    val groundBump = ground.required("micro_bump_m", number)
+
+    private val mount = values.scope("trim_mount_finish")
+    val mountSelector = mount.required("selector_mode", number)
+    val mountColour = mount.required("base_colour_srgb", srgb)
+
+    private val shaftRegion = values.scope("trim_shaft_region")
+    val shaftAttribute = shaftRegion.required("attribute", text)
+    val shaftSelector = shaftRegion.required("selector_value", number)
+    val shaftSocket = shaftRegion.required("texture_selector_input", text)
+
+    private val shaft = values.scope("trim_shaft_finish")
+    val shaftRoughness = shaft.required("roughness", number)
+    val shaftMetal = shaft.required("gold_metallic", number)
+    val shaftSpecular = shaft.required("specular_ior_level", number)
+    val shaftCoat = shaft.required("coat_weight", number)
+    val shaftImageDigest = shaft.required("source_png_sha256", text)
+    val shaftReflectance = shaft.required("gold_pigment_reflectance_gain", number)
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("border_gold_region", "mapping", "specular_ior_level")
+        sculpted.metadata("base_colour_srgb")
+        ground.metadata("source_rule")
+        mount.metadata("mineral_field_owner_region", "source_rule")
+        shaft.metadata("rule")
+        constructionValues("values")
+    }
+}

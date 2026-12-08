@@ -1,0 +1,178 @@
+package artwork.thenali.materials.wall_accent_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.CoatSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalTarget
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Normal
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.compare
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.luminance
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.maximum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.minimum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.scaleColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.scaleVector
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.LinearRgba
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.ScalarInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.operation.FoundationColorTransfers
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.AxisPair
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+
+internal typealias AccentScalar = ShaderFieldSpec<FiniteScalar>
+internal typealias AccentColour = ShaderFieldSpec<LinearRgba>
+
+internal val accentColourSocket = TypedSocketKey(SocketId("base_color"), SocketName("base_color"),
+    ShaderFieldOutput.Colour, SocketDirection.OUTPUT)
+internal val accentHeightSocket = TypedSocketKey(SocketId("height"), SocketName("height"),
+    ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+internal val accentGoldSocket = TypedSocketKey(SocketId("gold_mask"), SocketName("gold_mask"),
+    ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+
+internal val accentXZ = AxisPair(Axis.X, Axis.Z)
+private val scalar = ArtistValues::scalar
+
+/** The original paint layers share its fine relief and its normalized pigment variation. */
+internal data class WallAccentPaint(
+    val colour: AccentColour,
+    val variation: AccentScalar,
+    val grain: AccentScalar,
+    val relief: AccentScalar,
+    val normal: ShaderFieldSpec<Normal>,
+)
+
+/** Read an exact node group occurrence from the admitted stone port. */
+internal fun accentStone(
+    fields: PreparedBlenderFields,
+    source: TextureInput,
+    coordinates: CoordinateSpec,
+    socket: TypedSocketKey<*>,
+    name: String,
+) = fields.savedGroup(TextureGroupCallSpec(
+    source.input, SourceGroupSelection(source.group), coordinates,
+    outputs = LargeSequence.of(socket), name = ArtistValues.literal(name),
+))
+
+/** Normalize luminance against the original reference paint before scaling variant pigment. */
+internal fun accentVariation(
+    fields: PreparedBlenderFields,
+    luminance: AccentScalar,
+    reference: ScalarInput,
+    gain: ScalarInput,
+) = fields.add(scalar(1.0), fields.multiply(fields.subtract(fields.divide(luminance, reference), scalar(1.0)), gain))
+
+internal fun accentLuma(colour: LinearRgba): ScalarInput =
+    scalar(0.2126 * colour.r + 0.7152 * colour.g + 0.0722 * colour.b)
+
+internal fun accentStoneLuma(samples: LargeSequence<FiniteScalar>): ScalarInput {
+    fun linear(index: Long) = FoundationColorTransfers.srgbToLinear(samples[index].value)
+    return accentLuma(LinearRgba(linear(0L), linear(1L), linear(2L), 1.0))
+}
+
+/** Reproduce the two stone samples, the three blue window selections, and the jade field. */
+internal fun accentPaint(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: WallAccentMeasurements,
+    name: String,
+    paint: AccentPaintFields,
+    stone: TextureInput,
+    rest: CoordinateSpec,
+    sculpted: AccentScalar,
+    sourceHeight: Double,
+    oneMetre: LengthInput,
+): WallAccentPaint {
+    // Surface relief uses the full rest point. Colour uses a separately scaled X/Z chart.
+    val grain = accentStone(fields, stone, rest, accentHeightSocket, "Exact saved stone microstructure")
+        .output(accentHeightSocket)
+    val xz = CoordinateSpec.Projected(rest, accentXZ, ArtistValues.literal(true))
+    val pigmentPoint = CoordinateSpec.Input(fields.scaleVector(fields.coordinates(xz), values[paint.scale]))
+    val pigmentField = accentStone(fields, stone, pigmentPoint, accentColourSocket, "Exact saved stone pigment variation")
+        .output(accentColourSocket)
+    val luminance = fields.luminance(pigmentField)
+    val reference = accentStoneLuma(values[schema.stoneReference].value)
+    val variation = fields.minimum(fields.maximum(accentVariation(fields, luminance, reference, values[paint.contrast]),
+        values[schema.minPigment]), values[schema.maxPigment])
+    var pigment = fields.scaleColour(values[paint.colour], variation)
+
+    // The blue windows select the three authored pigments in source order.
+    if (name == "accent_blue") {
+        val windowVariation = accentVariation(fields, luminance, reference, values[schema.sculptedContrast])
+        val window = schema.windowFields
+        for (row in values.rows(schema.windows)) {
+            val profile = row.values
+            val paintColour = DescriptorRowAccess.value(values, profile.binding(window.colour))
+            val colour = fields.named(fields.scaleColour(paintColour, windowVariation), ArtistValues.literal("Owned ${profile[window.region]} pigment"))
+            val selector = fields.compare(sculpted, DescriptorRowAccess.value(values, profile.binding(window.mode)), scalar(0.1))
+            pigment = fields.mixColour(selector, pigment, colour)
+        }
+    }
+
+    // Teal uses the same saved height field at the measured jade-cell scale.
+    if (name == "accent_teal") {
+        val gain = scalar(values[schema.jadePore].value.value / values[schema.jadeDiameter].value.value)
+        val point = CoordinateSpec.Input(fields.scaleVector(fields.coordinates(rest), gain))
+        val mineral = accentStone(fields, stone, point, accentHeightSocket, "Saved stone field in translucent mineral finish")
+            .output(accentHeightSocket)
+        val normalized = fields.divide(mineral, scalar(sourceHeight))
+        val body = fields.add(scalar(1.0), fields.multiply(normalized, values[schema.jadeBodyContrast]))
+        val vein = fields.divide(fields.subtract(normalized, values[schema.jadeThreshold]), values[schema.jadeTransition])
+        val selected = fields.minimum(fields.maximum(vein, scalar(0.0)), scalar(1.0))
+        pigment = fields.mixColour(fields.multiply(selected, values[schema.jadeVeinWeight]),
+            fields.scaleColour(pigment, body), values[schema.jadeVeinColour])
+    }
+
+    val relief = fields.multiply(grain, scalar(values[schema.fineBump].value.value / sourceHeight))
+    val normal = appearance.bumpNormal(BumpSpec(relief, scalar(1.0), oneMetre))
+    return WallAccentPaint(pigment, variation, grain, relief, normal)
+}
+
+/** Construct a fresh Principled node with the authored sockets and the exact shared relief normal. */
+internal fun accentPrincipled(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    name: String,
+    colour: AccentColour,
+    roughness: ScalarInput,
+    metallic: ShaderValue<FiniteScalar>,
+    ior: ScalarInput,
+    specular: ScalarInput,
+    coat: ScalarInput,
+    coatRoughness: ScalarInput?,
+    normal: ShaderFieldSpec<Normal>,
+) = appearance.principled(PrincipledSpec.patch(
+    baseColour = ShaderValue.Link(colour),
+    roughness = ShaderValue.Literal(roughness),
+    metallic = metallic,
+    ior = ShaderValue.Literal(ior),
+    specularIorLevel = ShaderValue.Literal(specular),
+    coat = CoatSpec.patch(weight = ShaderValue.Literal(coat), roughness = coatRoughness?.let { ShaderValue.Literal(it) } ?: ShaderValue.Omitted),
+), PrincipledNormalBinding(PrincipledNormalTarget.Normal, ShaderValue.Link(normal))).let {
+    fields.named(it, ArtistValues.literal(name))
+}
