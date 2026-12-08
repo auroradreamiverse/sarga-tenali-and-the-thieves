@@ -1,172 +1,134 @@
 package artwork.thenali.models.lamps
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
+import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.operation.RenderingSourceContracts
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+private const val lampBoard = "Storyboards/tenali-court-lamps/1.0.0/images"
+private val lampReferences = listOf(
+    "Storyboards/tenali-court-royal-court-overview/1.0.0/images/imperial_court_reference_gap_aligned.png",
+    "$lampBoard/lamps_01_standing_variants.png",
+    "$lampBoard/lamps_02_central_hanging.png",
+    "$lampBoard/lamps_03_bowl_wick_brass.png",
+    "$lampBoard/lamps_04_variant_profiles_diagram.png",
+    "$lampBoard/lamps_05_bowls_contacts_diagram.png",
+    "$lampBoard/lamps_06_court_placement.png",
+)
 
+/**
+ * Authors the standing, ceremonial and suspended court lamps. Each output
+ * owns one measured collection of static unlit solids and the original
+ * five admitted material regions.
+ */
+class Lamps : ArtistBlenderComponent<CourtLampMeasurements>(CourtLampMeasurements::class) {
+    val in_polished_brass_material = materialInput("polished_brass_material")
+    val in_aged_bronze_material = materialInput("aged_bronze_material")
+    val in_oil_material = materialInput("oil_material")
+    val in_cotton_wick_material = materialInput("cotton_wick_material")
+    val in_charred_tip_material = materialInput("charred_tip_material")
 
+    private val source = RenderingSourceContracts.images
+    val referenceInputs = lampReferences.mapIndexed { index, _ ->
+        artworkInputKey(
+            ports.input("approved-source-$index", source, 1L, CardinalityMax.Finite(1L), setOf(BindingForm.EXISTING_RESOURCE)),
+            null, null,
+        ) { ArtworkProjection.resource(source) }
+    }
 
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+    private val roots = CourtLampOutput.entries.associateWith { role(it.identity, it.portId) }
+    val out_floor_lamp = collectionOutput("floor_lamp", roots.getValue(CourtLampOutput.Floor))
+    val out_ceremonial_lamp = collectionOutput("ceremonial_lamp", roots.getValue(CourtLampOutput.Ceremonial))
+    val out_hanging_lamp = collectionOutput("hanging_lamp", roots.getValue(CourtLampOutput.Hanging))
+    private val outputs = mapOf(
+        CourtLampOutput.Floor to out_floor_lamp,
+        CourtLampOutput.Ceremonial to out_ceremonial_lamp,
+        CourtLampOutput.Hanging to out_hanging_lamp,
+    )
+    private val members = outputs.mapValues { (variant, collection) ->
+        declareRoleFamily(courtLampRoles(schema, variant), collection.key, NativeKind.OBJECT)
+    }
 
-import artwork.thenali.architecture.*
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
+    private val parameters = snapshot("aurora_parameters_json", "/values")
+    private val placement = snapshot("placement_interface_json", "/values/placement_interface")
+    private val variants = CourtLampOutput.entries.associateWith { variant ->
+        snapshot("actual_variant_geometry_json", "/values/variants/${variant.ordinal}")
+    }
 
-// Tentative artist composition;original ports,resources and complete source schema retained.
-class Lamps : ArtistBlenderComponent<LampsSchema>(LampsSchema::class) {
-    // [TEN042-01] Component-owned identity/ports; the separate schema owns only configuration.
-    override val identity = ComponentIdentity("tenali-court-lamps", "1.0.0")
-    val in_polished_brass_material = input(
-        "polished_brass_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-furnishing-metal-material", "1.0.0", "lamp_brass"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_aged_bronze_material = input(
-        "aged_bronze_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-furnishing-metal-material", "1.0.0", "lamp_bronze"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_oil_material = input(
-        "oil_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-lamp-oil-wick-material", "1.0.0", "oil"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_cotton_wick_material = input(
-        "cotton_wick_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-lamp-oil-wick-material", "1.0.0", "cotton_wick"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_charred_tip_material = input(
-        "charred_tip_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-lamp-oil-wick-material", "1.0.0", "charred_tip"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_floor_lamp = output(
-        "floor_lamp",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.court.lamps.floor_lamp")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_ceremonial_lamp = output(
-        "ceremonial_lamp",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.court.lamps.ceremonial_lamp")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_hanging_lamp = output(
-        "hanging_lamp",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.court.lamps.hanging_lamp")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val collectionOutputs = mapOf(
-        "floor_lamp" to out_floor_lamp,
-        "ceremonial_lamp" to out_ceremonial_lamp,
-        "hanging_lamp" to out_hanging_lamp
-    )
-    val in_source_0 = input(
-        "approved-source-0",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef(
-                "component-inputs/tenali-court-seating-textile-texture/imperial_court_reference_gap_aligned.png"
-            )
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_1 = input(
-        "approved-source-1",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/5ed0d0ad23d3f499-lamps_01_standing_variants.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_2 = input(
-        "approved-source-2",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/67e7fbb4f01afd94-lamps_02_central_hanging.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_3 = input(
-        "approved-source-3",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/tenali-court-lamp-wick-texture/lamps_03_bowl_wick_brass.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_4 = input(
-        "approved-source-4",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/shared/c9926124a4586e1d-lamps_04_variant_profiles_diagram.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_5 = input(
-        "approved-source-5",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/shared/99b3d7c5e79b9945-lamps_05_bowls_contacts_diagram.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_6 = input(
-        "approved-source-6",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/274248d04b95ade4-lamps_06_court_placement.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-
-    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
-    override fun buildChoice()=artistBuild {
-        val source=measurements.boundView(schema.artistBindings)
+    /**
+     * Admit the exact source imagery and saved material occurrences before
+     * creating any output. The same snapshot remains readable from each root.
+     */
+    override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
-        require(observations.sceneObjects().isEmpty())
-        val sourceFiles=mapOf(
-            "Storyboards/tenali-court-royal-court-overview/1.0.0/images/imperial_court_reference_gap_aligned.png" to files.source(in_source_0,ResourceRef("component-inputs/tenali-court-seating-textile-texture/imperial_court_reference_gap_aligned.png")),
-            "Storyboards/tenali-court-lamps/1.0.0/images/lamps_01_standing_variants.png" to files.source(in_source_1,ResourceRef("component-inputs/shared/5ed0d0ad23d3f499-lamps_01_standing_variants.png")),
-            "Storyboards/tenali-court-lamps/1.0.0/images/lamps_02_central_hanging.png" to files.source(in_source_2,ResourceRef("component-inputs/shared/67e7fbb4f01afd94-lamps_02_central_hanging.png")),
-            "Storyboards/tenali-court-lamps/1.0.0/images/lamps_03_bowl_wick_brass.png" to files.source(in_source_3,ResourceRef("component-inputs/tenali-court-lamp-wick-texture/lamps_03_bowl_wick_brass.png")),
-            "Storyboards/tenali-court-lamps/1.0.0/images/lamps_04_variant_profiles_diagram.png" to files.source(in_source_4,ResourceRef("component-inputs/shared/c9926124a4586e1d-lamps_04_variant_profiles_diagram.png")),
-            "Storyboards/tenali-court-lamps/1.0.0/images/lamps_05_bowls_contacts_diagram.png" to files.source(in_source_5,ResourceRef("component-inputs/shared/99b3d7c5e79b9945-lamps_05_bowls_contacts_diagram.png")),
-            "Storyboards/tenali-court-lamps/1.0.0/images/lamps_06_court_placement.png" to files.source(in_source_6,ResourceRef("component-inputs/shared/274248d04b95ade4-lamps_06_court_placement.png"))
-        )
-        val admitted=assets.verifiedNamedMaterials(source.records("surface_bindings").map { b ->
-            VerifiedMaterialBindingSpec(region=b.text("region"),source=VerifiedEntityMaterialLoadSpec(
-                inputId=b.text("input_id"),producerComponent=b.text("component_id"),
-                producerVersion=b.text("version"),output=b.text("source_output"),entity=b.text("entity_id"),
-                parameterDigest=b.text("parameters_sha256"),entityProperty=MetadataKey.nativeProperty("aurora_entity_id",NativeMetadataType.Text),
-                parameterProperty=MetadataKey.nativeProperty("aurora_parameters_json",NativeMetadataType.Text),
-                method=ArtifactBytesEntityOwnerStoredParametersV1,appendPolicy=OncePerDistinctArtifactContainer)) })
-        for(s in source.records("sources"))files.requireDigest(sourceFiles.getValue(s.text("path")),s.text("sha256"))
-        val materialMap=source.records("surface_bindings").associate { it.text("region") to admitted.material(it.text("region")) }
-        LampsArtist(this,source,materialMap,admitted,identity.id,collectionOutputs).compose()
+        val references = measurements[schema.sources].value
+        val keys = schema.sourceFields
+        for ((index, port) in referenceInputs.withIndex()) {
+            val expected = references[index]
+            require(expected.get(keys.path) == lampReferences[index] &&
+                input(port).single().contentPin.value == expected.get(keys.sha256)) {
+                "Approved lamp reference $index differs from the original measurement."
+            }
+        }
+
+        val admitted = assets.verifiedNamedMaterials(schema.materialBindings(measurements))
+        val materials = admitted.entries().mapValues { (_, occurrence) -> occurrence.single() }
+        val sourceRecords = resultProperty("aurora_source_artifacts_json", admitted.records,
+            NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys))
+
+        for ((variant, port) in outputs) {
+            val layout = CourtLampLayout(measurements, schema, variant)
+            val root = assemblies.collection(roots.getValue(variant))
+            val origin = when (variant) {
+                CourtLampOutput.Floor, CourtLampOutput.Ceremonial -> "flat floor centreZ0"
+                CourtLampOutput.Hanging -> "ceiling centreZ0, all geometry below"
+            }
+
+            // The owned collection carries the exact variant, source occurrences and placement interface.
+            assemblies.applyProperties(root, roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, constant(variant.identity)),
+                property("aurora_component_id", NativeMetadataType.Text, constant(lampsComponentId)),
+                property("aurora_component_version", NativeMetadataType.Text, constant(lampsComponentVersion)),
+                property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+                property("aurora_variant_id", NativeMetadataType.Text, constant(variant.portId)),
+                property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
+                property("actual_unlit_static_lamp", NativeMetadataType.Boolean, constant(true)),
+                property("actual_floor_or_ceiling_origin", NativeMetadataType.Text, constant(origin)),
+                parameters, placement, variants.getValue(variant), sourceRecords,
+            ))
+
+            val geometry = CourtLampNativeParts(this, schema, root, layout, members.getValue(variant), materials)
+            val relief = CourtLampRelief(this, schema, variant, geometry)
+            CourtLampArtwork(measurements, schema, layout, geometry, relief::band, relief::freeCrownPetals).compose()
+            output(port, assemblies.finishCollection(root))
+        }
     }
-    override fun captureChoice()=artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Read the original construction values from an owned lamp collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    private fun snapshot(name: String, pointer: String) = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text(name), FieldPath.parse(pointer), ConfigurationFormat.JSONSortedKeys,
+    ))
 }

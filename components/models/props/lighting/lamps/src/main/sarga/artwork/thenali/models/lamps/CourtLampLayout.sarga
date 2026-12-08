@@ -1,0 +1,184 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+
+internal const val lampsComponentId = "tenali-court-lamps"
+internal const val lampsComponentVersion = "1.0.0"
+
+internal enum class CourtLampOutput(val portId: String) {
+    Floor("floor_lamp"),
+    Ceremonial("ceremonial_lamp"),
+    Hanging("hanging_lamp");
+
+    val identity get() = "tenali.court.lamps.$portId"
+}
+
+/**
+ * Blender retains a curve's source data name when the source builder converts
+ * it to a mesh. The role keeps the physical data label separate from the ID.
+ */
+internal data class CourtLampMember(
+    val name: String,
+    val materialRegion: String = "polished_brass",
+    val fromCurve: Boolean = false,
+)
+
+internal fun lampOrdinal(index: Int) = index.toString().padStart(2, '0')
+
+/**
+ * The collection publishes members in source build order. Role disclosure
+ * reads only the measurements needed for the name and material inventory.
+ */
+internal class CourtLampLayout(
+    private val values: Measurements,
+    private val schema: CourtLampMeasurements,
+    val output: CourtLampOutput,
+) {
+    val fields = schema.variantFields
+    val variant = values[schema.variants].value[output.ordinal]
+    private val craft = values[schema.lotusCraft].value
+    private val crestFields = schema.lotusCraftFields
+
+    init {
+        require(values[schema.variantCount].value == CourtLampOutput.entries.size.toLong())
+        require(variant.get(fields.id) == output.portId)
+        val namespace = when (output) {
+            CourtLampOutput.Floor -> schema.floorNamespace
+            CourtLampOutput.Ceremonial -> schema.ceremonialNamespace
+            CourtLampOutput.Hanging -> schema.hangingNamespace
+        }
+        require(values[namespace].value == output.identity)
+    }
+
+    /** Exact source profiles are shared by the declared names and their native realizations. */
+    fun members(): List<CourtLampMember> = buildList {
+        val scope = this
+        if (output == CourtLampOutput.Hanging) {
+            scope.hanging()
+        } else {
+            scope.standing()
+        }
+        require(scope.map(CourtLampMember::name).toSet().size == scope.size) {
+            "The measured lamp contains a duplicate member identity."
+        }
+    }
+
+    /** A standing lamp puts the turned foot and finial before its individual vessel branches. */
+    private fun MutableList<CourtLampMember>.standing() {
+        add(CourtLampMember("turned_base_and_lower_shaft"))
+        band("base.lotus", variant.get(fields.basePetalCount))
+
+        // Each bead is an independently authored solid with its own native role.
+        for (collar in variant.get(fields.beadCollars)) {
+            val collarFields = fields.collarFields
+            val collarId = collar.get(collarFields.id)
+            repeat(Math.toIntExact(collar.get(collarFields.count))) { index ->
+                add(CourtLampMember("turned_collar.$collarId.bead.${lampOrdinal(index)}"))
+            }
+        }
+
+        if (variant.find(fields.stemRadiusZSampledProfileM) is Presence.Present) add(CourtLampMember("turned_upper_stem"))
+        add(CourtLampMember("pointed_lotus_finial"))
+        band("finial.lotus", craft.get(crestFields.finialPetalCount))
+        for ((index, vessel) in variant.get(fields.bowls).withIndex()) bowl("bowl.$index", vessel, withHub = true)
+    }
+
+    /** The suspended lamp has its own rose, hook, lotus crown, pendant and three link arrays. */
+    private fun MutableList<CourtLampMember>.hanging() {
+        add(CourtLampMember("ceiling.complete_rose"))
+        band("ceiling.rose_lotus", variant.get(fields.rosePetalCount))
+        add(CourtLampMember("suspension.actual_hook", fromCurve = true))
+        add(CourtLampMember("ceiling.turned_hook_neck"))
+        repeat(variant.get(fields.roseRolledRings).size) { index ->
+            add(CourtLampMember("ceiling.rolled_rim.$index", fromCurve = true))
+        }
+        add(CourtLampMember("suspension.hook_eye", fromCurve = true))
+        add(CourtLampMember("suspension.crown_spindle"))
+        add(CourtLampMember("suspension.complete_lotus_crown"))
+        repeat(Math.toIntExact(variant.get(fields.crownFreePetal).get(fields.crownPetalFields.count))) { index ->
+            val leaf = "suspension.crown_petal.${lampOrdinal(index)}"
+            add(CourtLampMember("$leaf.recess", "aged_bronze"))
+            add(CourtLampMember("$leaf.raised"))
+        }
+
+        bowl("hanging_bowl", variant.get(fields.bowl), withHub = false)
+        add(CourtLampMember("bowl.complete_bottom_pendant"))
+        val links = Math.toIntExact(variant.get(fields.chainLinkCountEach))
+        val beadSpacing = Math.toIntExact(variant.get(fields.chainBeadEveryLinks))
+        repeat(variant.get(fields.chainAttachmentAnglesDeg).size) { chain ->
+            repeat(links) { index ->
+                val ordinal = lampOrdinal(index)
+                add(CourtLampMember("chain.$chain.link.$ordinal", fromCurve = true))
+                if (index % beadSpacing == 1) {
+                    add(CourtLampMember("chain.$chain.bead.$ordinal"))
+                    add(CourtLampMember("chain.$chain.bead_bridge.$ordinal", fromCurve = true))
+                }
+            }
+            add(CourtLampMember("chain.$chain.upper_mount_eye", fromCurve = true))
+            add(CourtLampMember("chain.$chain.lower_mount_eye", fromCurve = true))
+        }
+    }
+
+    /**
+     * Each vessel has its own shell, relief and oil. Each spoon socket owns
+     * independent braided cotton strands and one separate charred tip.
+     */
+    private fun MutableList<CourtLampMember>.bowl(prefix: String, vessel: ConfigurationRecord, withHub: Boolean) {
+        add(CourtLampMember("$prefix.closed_hollow_bowl"))
+        band("$prefix.lotus", vessel.get(fields.bowlFields.lotusPetalCount))
+        add(CourtLampMember("$prefix.rolled_rim", fromCurve = true))
+        add(CourtLampMember("$prefix.lower_recess", "aged_bronze", fromCurve = true))
+        add(CourtLampMember("$prefix.visible_oil", "oil"))
+        if (withHub) add(CourtLampMember("$prefix.integral_centre_boss"))
+
+        val strandCount = Math.toIntExact(variant.get(fields.wickGeometry).get(fields.wickFields.braidStrandCount))
+        repeat(Math.toIntExact(vessel.get(fields.bowlFields.wickCount))) { index ->
+            val socket = lampOrdinal(index)
+            add(CourtLampMember("$prefix.spout.$socket"))
+            repeat(strandCount) { strand ->
+                add(CourtLampMember("$prefix.wick.$socket.cotton.strand.$strand", "cotton_wick", fromCurve = true))
+            }
+            add(CourtLampMember("$prefix.wick.$socket.charred_tip", "charred_tip", fromCurve = true))
+        }
+    }
+
+    private fun MutableList<CourtLampMember>.band(prefix: String, count: Long) {
+        repeat(Math.toIntExact(count)) { index ->
+            val leaf = "$prefix.${lampOrdinal(index)}"
+            add(CourtLampMember("$leaf.recess", "aged_bronze"))
+            add(CourtLampMember("$leaf.raised"))
+            add(CourtLampMember("$leaf.outline", fromCurve = true))
+        }
+    }
+}
+
+/** Declare the exact native object and data names independently of their allocated Blender suffixes. */
+internal fun courtLampRoles(schema: CourtLampMeasurements, output: CourtLampOutput): RoleFamily =
+    RoleFamily("${output.portId}-members", { values ->
+        val members = CourtLampLayout(values, schema, output).members()
+        val seed = indexBindings { roleRow(constant("lamp-seed"), constant("lamp-seed")) }
+        DescriptorRowAccess.indexed(constant(members.size.toLong()), seed)(values).mapIndexedValues { index, _ ->
+            val part = members[Math.toIntExact(index)]
+            val id = constant("${output.identity}.${part.name}")
+            val dataSuffix = if (part.fromCurve) "curve" else "mesh"
+            roleRow(id, constant(part.name), roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, id),
+                property("aurora_component_id", NativeMetadataType.Text, constant(lampsComponentId)),
+                property("aurora_component_version", NativeMetadataType.Text, constant(lampsComponentVersion)),
+                property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+                property("aurora_material_region", NativeMetadataType.Text, constant(part.materialRegion)),
+                property("aurora_whole_asset_owner", NativeMetadataType.Text, constant(output.identity)),
+            ), dataName = constant("${part.name}.$dataSuffix"))
+        }
+    }, validateSchema = { DescriptorRowAccess.singletonCount(from(schema.variantCount), it) })

@@ -1,0 +1,296 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+private val lampTriple = NativeMetadataType.primitiveList(
+    ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
+)
+
+/**
+ * The real carrier is already closed and ready for native ray projection.
+ * Its outline is a separate wire part that follows the raised leaf's surface.
+ */
+internal data class CourtLampReliefBand(
+    val prefix: String,
+    val carrier: ArtworkObject,
+    val carrierRole: String,
+    val bottom: Double,
+    val top: Double,
+    val count: Long,
+    val guideRadius: Double,
+    val widthToPitch: Double,
+)
+
+/**
+ * Assembles the native structural, vessel and suspension parts in source
+ * order. Relief bands and the free crown use the original carrier data.
+ */
+internal class CourtLampArtwork(
+    private val measurements: Measurements,
+    private val schema: CourtLampMeasurements,
+    private val layout: CourtLampLayout,
+    private val native: CourtLampNativeParts,
+    private val addBand: suspend (CourtLampReliefBand) -> Unit,
+    private val addCrownPetals: suspend (ConfigurationRecord) -> Unit,
+) {
+    private val variant = layout.variant
+    private val fields = layout.fields
+    private val resolution = measurements[schema.resolution].value
+    private val sampling = schema.resolutionFields
+    private val craft = measurements[schema.lotusCraft].value
+    private val relief = schema.lotusCraftFields
+    private val geometryDetails = measurements[schema.geometryDetails].value
+    private val details = schema.geometryDetailsFields
+
+    /** Fill the exact selected collection, then chart the stored geometry. */
+    suspend fun compose() {
+        when (layout.output) {
+            CourtLampOutput.Floor, CourtLampOutput.Ceremonial -> standing()
+            CourtLampOutput.Hanging -> hanging()
+        }
+        native.finishCollectionGeometry()
+    }
+
+    /**
+     * Preserve the dense turned profile, discrete bead collars and pointed
+     * upper finial. The two standing lamps differ only through their records.
+     */
+    private suspend fun standing() {
+        val bodyProfile = profile(variant.get(fields.baseBodyRadiusZSampledProfileM))
+        val bodyName = "turned_base_and_lower_shaft"
+        val body = native.lathe(bodyName, bodyProfile, properties = roleProperties(
+            text("actual_source_radius_z_knots_json", profileJson(profile(variant.get(fields.baseBodyRadiusZProfileM)))),
+            text("actual_dense_radius_z_samples_json", profileJson(bodyProfile)),
+        ))
+        val baseHeight = variant.get(fields.baseLotusZRangeM)
+        sourceBand("base.lotus", body, bodyName, baseHeight, variant.get(fields.basePetalCount), bodyProfile,
+            craft.get(relief.baseLeafWidthPitchRatio).value)
+
+        // Each collar owns separate native spheres at its measured orbit and axial position.
+        val collarFields = fields.collarFields
+        for (collar in variant.get(fields.beadCollars)) {
+            val label = collar.get(collarFields.id)
+            val orbit = collar.get(collarFields.orbitRadiusM).inMeters()
+            val height = collar.get(collarFields.centreZM).inMeters()
+            val bead = collar.get(collarFields.beadRadiusM).inMeters()
+            val count = Math.toIntExact(collar.get(collarFields.count))
+            for (index in 0 until count) {
+                val theta = 2.0 * PI * index / count
+                val point = Vec3(orbit * cos(theta), orbit * sin(theta), height)
+                native.bead("turned_collar.$label.bead.${lampOrdinal(index)}", point, bead,
+                    resolution.get(sampling.baseBeadSegments), resolution.get(sampling.baseBeadRings), roleProperties(
+                        text("actual_bead_collar_id", label),
+                        integer("actual_bead_collar_repeat_index", index.toLong()),
+                    ))
+            }
+        }
+
+        val stem = when (val authored = variant.find(fields.stemRadiusZSampledProfileM)) {
+            Presence.Missing -> null
+            is Presence.Present -> profile(authored.value).also { native.lathe("turned_upper_stem", it) }
+        }
+        val finialProfile = profile(variant.get(fields.finialRadiusZSampledProfileM))
+        val finialName = "pointed_lotus_finial"
+        val finial = native.lathe(finialName, finialProfile)
+        sourceBand("finial.lotus", finial, finialName, variant.get(fields.finialLotusZRangeM),
+            craft.get(relief.finialPetalCount), finialProfile, craft.get(relief.finialLeafWidthPitchRatio).value)
+
+        // The upper vessel seats around the finial foot. Lower vessels seat around the sampled stem.
+        val vessels = variant.get(fields.bowls)
+        val finialFoot = variant.get(fields.finialRadiusZProfileM)[0][0].inMeters()
+        for ((index, vessel) in vessels.withIndex()) {
+            val hub = if (index == vessels.size - 1) finialFoot else {
+                lampRadiusAt(requireNotNull(stem), vessel.get(fields.bowlFields.rimZM).inMeters())
+            }
+            bowl("bowl.$index", vessel, hub)
+        }
+    }
+
+    /**
+     * The ceiling rose, hook and crown use negative-Z profiles. The finish
+     * adds the independently mounted chains after the pendant and bowl.
+     */
+    private suspend fun hanging() {
+        val roseName = "ceiling.complete_rose"
+        val rose = native.lathe(roseName, profile(variant.get(fields.roseRadiusDropSampledProfileM), invertHeight = true))
+        val roseHeight = variant.get(fields.roseLotusZRangeM)
+        addBand(CourtLampReliefBand("ceiling.rose_lotus", rose, roseName, roseHeight[0].inMeters(), roseHeight[1].inMeters(),
+            variant.get(fields.rosePetalCount), variant.get(fields.roseLotusGuideRadiusM).inMeters(),
+            craft.get(relief.baseLeafWidthPitchRatio).value))
+
+        val hanging = LampSuspension(measurements, schema, variant)
+        native.tube("suspension.actual_hook", hanging.hook(), hanging.hookWire, false, smooth = true)
+        native.lathe("ceiling.turned_hook_neck", profile(variant.get(fields.hookNeckRadiusDropProfileM), invertHeight = true))
+        val ringFields = fields.roseRingFields
+        for ((index, ring) in variant.get(fields.roseRolledRings).withIndex()) {
+            native.horizontalRing("ceiling.rolled_rim.$index", -ring.get(ringFields.dropM).inMeters(),
+                ring.get(ringFields.radiusM).inMeters(), ring.get(ringFields.wireM).inMeters())
+        }
+        val hookSize = variant.get(fields.hookEyeOuterLengthWidthM)
+        native.tube("suspension.hook_eye", hanging.hookEye(), hanging.hookEyeWire, true, ovalProperties(
+            hookSize[0].inMeters(), hookSize[1].inMeters(), hanging.hookEyeWire,
+        ))
+
+        native.lathe("suspension.crown_spindle", profile(variant.get(fields.crownSpindleRadiusZProfileM)))
+        native.lathe("suspension.complete_lotus_crown", profile(variant.get(fields.crownRadiusDropSampledProfileM), invertHeight = true))
+        addCrownPetals(variant.get(fields.crownFreePetal))
+        bowl("hanging_bowl", variant.get(fields.bowl), null)
+        native.lathe("bowl.complete_bottom_pendant", profile(variant.get(fields.pendantSampledProfileM), invertHeight = true))
+
+        val mountSize = variant.get(fields.mountEyeOuterLengthWidthM)
+        val mountProperties = ovalProperties(mountSize[0].inMeters(), mountSize[1].inMeters(), hanging.eyeWire)
+        for (chain in hanging.chains()) {
+            // Alternating links retain their individual evaluated direction and shared axial pitch.
+            val prefix = "chain.${chain.ordinal}"
+            for (link in chain.links) {
+                val label = lampOrdinal(link.ordinal)
+                native.tube("$prefix.link.$label", link.points, hanging.linkWire, true, roleProperties(
+                    integer("actual_chain_index", chain.ordinal.toLong()),
+                    integer("actual_chain_link_index", link.ordinal.toLong()),
+                    vector("actual_link_axis_world", link.axis),
+                    vector("actual_link_centre_world", link.centre),
+                    number("actual_link_pitch_m", hanging.linkPitch),
+                    scalarList("actual_link_outer_length_width_m", listOf(hanging.linkLength, hanging.linkWidth)),
+                    number("actual_wire_radius_m", hanging.linkWire),
+                ))
+
+                val bridge = link.bridge
+                if (bridge != null) {
+                    native.bead("$prefix.bead.$label", link.centre, hanging.beadRadius, resolution.get(sampling.chainBeadSegments),
+                        resolution.get(sampling.chainBeadRings), roleProperties(
+                            integer("actual_chain_index", chain.ordinal.toLong()),
+                            integer("actual_chain_bead_index", link.ordinal.toLong()),
+                        ))
+                    native.tube("$prefix.bead_bridge.$label", bridge, hanging.linkWire, false)
+                }
+            }
+
+            native.tube("$prefix.upper_mount_eye", chain.upperEye, hanging.eyeWire, true, mountProperties)
+            native.tube("$prefix.lower_mount_eye", chain.lowerEye, hanging.eyeWire, true, mountProperties)
+        }
+    }
+
+    /**
+     * Build the physically hollow bowl before using it as a carrier. Its oil
+     * touches the bowl and, where present, also meets the central hub.
+     */
+    private suspend fun bowl(prefix: String, vessel: ConfigurationRecord, hub: Double?) {
+        val geometry = LampVessel(measurements, schema, variant, vessel)
+        val sections = geometry.sections(hub)
+        val shellName = "$prefix.closed_hollow_bowl"
+        val shell = native.lathe(shellName, sections.outer + sections.inner.asReversed(), properties = roleProperties(
+            number("actual_bowl_wall_thickness_m", geometry.wallThickness),
+            text("actual_outer_profile_rz_json", profileJson(sections.outer)),
+            text("actual_inner_profile_rz_json", profileJson(sections.inner)),
+            integer("actual_wick_spout_count", geometry.wickCount.toLong()),
+            integer("actual_lotus_petal_count", geometry.petalCount.toLong()),
+        ))
+        val fraction = craft.get(relief.bowlZFractionRange)
+        addBand(CourtLampReliefBand("$prefix.lotus", shell, shellName,
+            geometry.rim + geometry.depth * fraction[0].value,
+            geometry.rim + geometry.depth * fraction[1].value,
+            geometry.petalCount.toLong(), geometry.radius * 0.78, craft.get(relief.bowlLeafWidthPitchRatio).value))
+
+        val rimRatio = geometryDetails.get(details.rolledRimRadiusRatio).value
+        native.horizontalRing("$prefix.rolled_rim", geometry.rim, geometry.radius * rimRatio,
+            measurements[schema.bowlRimBeadRadiusM].value.inMeters())
+        val recessZ = geometry.rim - geometry.depth * geometryDetails.get(details.lowerRecessDepthFraction).value
+        val recessRadius = lampRadiusAt(sections.outer, recessZ) + geometryDetails.get(details.recessSurfaceOffsetM).inMeters()
+        native.horizontalRing("$prefix.lower_recess", recessZ, recessRadius,
+            geometryDetails.get(details.recessRingRadiusM).inMeters(), "aged_bronze")
+
+        val shellId = "${layout.output.identity}.$shellName"
+        native.lathe("$prefix.visible_oil", sections.liquid, material = "oil", annular = sections.hub != null,
+            properties = roleProperties(
+                number("actual_oil_top_z_m", sections.oilTop),
+                number("actual_oil_bottom_z_m", sections.oilBottom),
+                text("actual_vessel_entity", shellId),
+            ))
+        sections.hub?.let { native.lathe("$prefix.integral_centre_boss", it) }
+
+        // Every measured socket gets all the source cotton and charred pieces with exact role references.
+        for ((index, socket) in geometry.sockets().withIndex()) {
+            val label = lampOrdinal(index)
+            val socketName = "$prefix.spout.$label"
+            native.spout(socketName, socket, roleProperties(
+                integer("actual_spout_index", index.toLong()),
+                vector("actual_spout_dimensions_m", Vec3(socket.length, socket.width, socket.depth)),
+                text("actual_vessel_entity", shellId),
+            ))
+
+            val wick = "$prefix.wick.$label"
+            for (piece in geometry.wickPieces(socket)) {
+                val properties = buildList {
+                    add(integer("actual_wick_index", index.toLong()))
+                    add(text("actual_wick_part", if (piece.strand != null) "cotton" else "charred_tip"))
+                    add(number("actual_wick_diameter_m", geometry.diameter))
+                    add(number("actual_centreline_arc_length_m", piece.arcLength))
+                    add(number("actual_wick_exposed_length_m", geometry.exposed))
+                    add(number("actual_wick_seated_length_m", geometry.seated))
+                    add(text("actual_socket_entity", "${layout.output.identity}.$socketName"))
+                    add(text("actual_charred_entity", "${layout.output.identity}.$wick.charred_tip"))
+                    add(number("actual_charred_tip_length_m", geometry.charredLength))
+                    add(text("actual_vessel_entity", shellId))
+                    add(text("actual_metric_axial_path_xyz_m_json", piece.path.joinToString(", ", "[", "]") { point ->
+                        val centre = point.centre
+                        "[${centre.x}, ${centre.y}, ${centre.z}]"
+                    }))
+                    piece.strand?.let {
+                        add(integer("actual_cotton_braid_strand_index", it.toLong()))
+                        add(number("actual_braid_pitch_m", geometry.pitch))
+                        add(integer("actual_bundle_strand_count", geometry.strandCount.toLong()))
+                    }
+                }
+                native.wick("$wick.${piece.suffix}", piece, roleProperties(*properties.toTypedArray()))
+            }
+        }
+    }
+
+    private suspend fun sourceBand(prefix: String, carrier: ArtworkObject, carrierRole: String,
+        interval: LargeSequence<Length>, count: Long, section: List<LampSectionStation>, widthPitch: Double) {
+        val bottom = interval[0].inMeters()
+        val top = interval[1].inMeters()
+        addBand(CourtLampReliefBand(prefix, carrier, carrierRole, bottom, top, count,
+            lampRadiusAt(section, (bottom + top) / 2.0), widthPitch))
+    }
+
+    private fun profile(rows: LargeSequence<LargeSequence<Length>>, invertHeight: Boolean = false) =
+        rows.map { row ->
+            val height = row[1].inMeters()
+            LampSectionStation(row[0].inMeters(), if (invertHeight) -height else height)
+        }
+
+    private fun profileJson(rows: List<LampSectionStation>) =
+        rows.joinToString(", ", "[", "]") { "[${it.radius}, ${it.height}]" }
+
+    private fun ovalProperties(length: Double, width: Double, wire: Double) = roleProperties(
+        scalarList("actual_link_outer_length_width_m", listOf(length, width)),
+        number("actual_wire_radius_m", wire),
+    )
+
+    private fun text(name: String, value: String) = property(name, NativeMetadataType.Text, constant(value))
+    private fun integer(name: String, value: Long) = property(name, NativeMetadataType.Integer, constant(value))
+    private fun number(name: String, value: Double) = property(name, NativeMetadataType.Scalar, constant(FiniteScalar(value)))
+    private fun vector(name: String, value: Vec3) = property(name, lampTriple,
+        constant(LargeSequence.of(FiniteScalar(value.x), FiniteScalar(value.y), FiniteScalar(value.z))))
+    private fun scalarList(name: String, values: List<Double>) = property(name,
+        NativeMetadataType.primitiveList(ListType(ScalarType.binary64(PrecisionConversion.AllowRounding),
+            minimum = 2L, maximum = 2L)), constant(LargeSequence.inline(values.map(::FiniteScalar))))
+}

@@ -1,0 +1,319 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiArguments
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TriangleTangentUv
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TriangleUvAxisPath
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TriangleUvPrecision
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricEllipsoidSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Direction3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Size3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.math.BigInteger
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal val lampModelSpace = CoordinateSpaceId("local")
+private val metricUvApplied = NativeName("actual_metric_triangle_uv")
+
+/**
+ * Realizes measured profiles and wire paths through the installed Blender
+ * artwork operations. Each native object enters the owning collection in the
+ * same measured order used to declare its public member role.
+ */
+internal class CourtLampNativeParts(
+    private val art: BlenderArtwork,
+    private val schema: CourtLampMeasurements,
+    private val root: OwnedCollectionRef,
+    layout: CourtLampLayout,
+    private val roles: RoleFamily,
+    private val materials: Map<String, ArtworkMaterial>,
+) {
+    private val measurements = art.measurements
+    private val access = DescriptorRowAccess.context(measurements)
+    private val registry = requireNotNull(access.registry)
+    private val resolution = measurements[schema.resolution].value
+    private val sampling = schema.resolutionFields
+    private val inventory = layout.members()
+    private var next = 0
+
+    private val uv = measurements[schema.metricSurfaceUvPolicy].value
+    private val tolerance = resolution.get(sampling.minimumTopologyDistanceM)
+    val solidFinish = ClosedMeshFinish(tolerance, Length.meters(1e-10), 1e-15, purgeLooseElements = true)
+    private val finished = mutableListOf<ChartTarget>()
+
+    private data class ChartTarget(val body: ArtworkObject, val axialPath: List<Point3>?)
+
+    /**
+     * Keep the duplicated seam, side ordering and temporary end faces from the
+     * source lathe. Annular sections discard their two end faces before welding
+     * around the genuine centre opening.
+     */
+    suspend fun lathe(
+        name: String,
+        profile: List<LampSectionStation>,
+        material: String = "polished_brass",
+        annular: Boolean = false,
+        properties: RoleProperties = RoleProperties.Empty,
+    ): ArtworkObject {
+        val body = latheBody(name, profile, material, resolution.get(sampling.latheSegments), properties)
+        art.topology.finishClosed(body, if (annular) solidFinish.copy(trailingCapFaces = 2) else solidFinish)
+        finished += ChartTarget(body, null)
+        return body
+    }
+
+    /**
+     * Stretch the measured spoons in their own radial and circumferential
+     * directions. Blender updates the actual vertices before welding the shell.
+     */
+    suspend fun spout(name: String, socket: LampSocket, properties: RoleProperties): ArtworkObject {
+        val body = latheBody(name, socket.profile, "polished_brass", resolution.get(sampling.spoutAround), properties)
+        art.details.editOwnedGeometry(SpecList.of(body)) { plan, origin, targets, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = LampNativeCalls(plan, origin)
+            val mesh = native.read(targets.single(), "data")
+            val centre = native.vector(socket.centre)
+            val radial = native.vector(socket.radial)
+            val tangent = native.vector(socket.tangent)
+
+            plan.forEachApi(origin, native.read(mesh, "vertices")) { vertex ->
+                val position = native.read(vertex, "co")
+                val x = native.scale(native.read(position, "x"), socket.length, 2.0)
+                val y = native.scale(native.read(position, "y"), socket.width, 2.0)
+                val z = native.call(native.read(position, "z"), "__add__", native.number(socket.rim))
+                val outward = native.call(radial, "__mul__", native.ref(x))
+                val lateral = native.call(tangent, "__mul__", native.ref(y))
+                val horizontal = native.call(native.call(centre, "__add__", native.ref(outward)), "__add__", native.ref(lateral))
+                val height = native.vector(native.number(0.0), native.number(0.0), native.ref(z))
+                native.write(vertex, "co", native.ref(native.call(horizontal, "__add__", native.ref(height))))
+            }
+            native.call(mesh, "update")
+        }
+        art.topology.finishClosed(body, solidFinish)
+        finished += ChartTarget(body, null)
+        return body
+    }
+
+    /** Create an independently owned, closed turned bead with the measured ring and segment counts. */
+    suspend fun bead(name: String, centre: Vec3, radius: Double, segments: Long, rings: Long,
+        properties: RoleProperties = RoleProperties.Empty): ArtworkObject {
+        val size = Length.meters(radius)
+        val spec = MetricEllipsoidSpec(point(centre), ArtistValues.literal(Size3(size, size, size), Types.size3, registry, access),
+            ArtistValues.literal(segments), ArtistValues.literal(rings))
+        val body = art.forms.metricEllipsoid(spec).use {
+            art.create(it.withMaterial(materials.getValue("polished_brass")), member(name, "polished_brass", false), root, properties)
+        }
+        art.topology.finishClosed(body, solidFinish)
+        finished += ChartTarget(body, null)
+        return body
+    }
+
+    /** Convert a native poly or auto-Bezier tube while retaining its authored wire radius and end caps. */
+    suspend fun tube(name: String, points: List<Vec3>, radius: Double, cyclic: Boolean,
+        properties: RoleProperties = RoleProperties.Empty, smooth: Boolean = false): ArtworkObject =
+        tube(name, points.map { CurveTubePointSpec(point(it)) }, radius, "polished_brass", cyclic, properties, smooth, null)
+
+    /**
+     * Sample the source's positive-Z rim from the same Mathutils orthogonal
+     * basis. Its initial two horizontal components are both one, then Blender
+     * normalizes the vector in Float32 before evaluating the curve.
+     */
+    suspend fun horizontalRing(name: String, height: Double, radius: Double, wire: Double,
+        material: String = "polished_brass"): ArtworkObject {
+        val segments = Math.toIntExact(resolution.get(sampling.latheSegments))
+        val diagonal = (1.0f / sqrt(2.0f)).toDouble()
+        val axis = Vec3(diagonal, diagonal, 0.0)
+        val across = Vec3(-diagonal, diagonal, 0.0)
+        val centre = Vec3(0.0, 0.0, height).lampNative()
+        val controls = List(segments) { index ->
+            val theta = 2.0 * PI * index / segments
+            val offset = (axis.lampNativeScale(cos(theta)) + across.lampNativeScale(sin(theta))).lampNative()
+            CurveTubePointSpec(point((centre + offset.lampNativeScale(radius)).lampNative()))
+        }
+        return tube(name, controls, wire, material, true, RoleProperties.Empty, false, null)
+    }
+
+    /** Keep the authored axial curve for the independent physical UV basis of each wick piece. */
+    suspend fun wick(name: String, piece: LampWickPiece, properties: RoleProperties): ArtworkObject {
+        val points = piece.path.map { sample ->
+            CurveTubePointSpec(point(sample.centre), ArtistValues.scalar(sample.radiusRatio))
+        }
+        return tube(name, points, piece.tubeRadius, piece.materialRegion, false, properties, false,
+            piece.path.map { absolute(it.centre) })
+    }
+
+    /**
+     * Create the authored closed leaf grid before fitting it against the contoured
+     * surface. The two sides and original seam slots remain ordered for Blender.
+     */
+    suspend fun leaf(name: String, axis: Vec3, span: Double, width: Double, depth: Double,
+        material: String, properties: RoleProperties): ArtworkObject {
+        val direction = ArtistValues.scalarVector3(ArtistValues.scalar(axis.x), ArtistValues.scalar(axis.y), ArtistValues.scalar(axis.z))
+        val spec = SculpturalLeafSpec(point(Vec3(0.0, 0.0, 0.0)), direction, length(span), length(width),
+            length(depth), length(0.0), ArtistValues.literal(resolution.get(sampling.leafAlong)),
+            ArtistValues.literal(resolution.get(sampling.leafAcross)))
+        return art.forms.sculpturalLeaf(spec).use {
+            art.create(it.withMaterial(materials.getValue(material)), member(name, material, false), root, properties)
+        }
+    }
+
+    /** Retain the fitted part for the final UV pass after its native projection has closed it. */
+    fun keepFinished(body: ArtworkObject) {
+        finished += ChartTarget(body, null)
+    }
+
+    /**
+     * Reserve a curve's final mesh slot for native-derived ring or outline
+     * controls. The typed plan fills that exact mesh and retains its material.
+     */
+    suspend fun curveMesh(name: String, material: String, properties: RoleProperties): ArtworkObject =
+        art.createMesh(MeshData(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()), lampModelSpace,
+            member(name, material, true), root, listOf(materials.getValue(material)), properties)
+
+    /**
+     * Compute the final UV layer from the stored native triangles. The small
+     * fixed batches keep the per-action geometry and reports bounded.
+     */
+    suspend fun finishCollectionGeometry() {
+        check(next == inventory.size) { "A court lamp did not realize all declared native members." }
+        val fields = schema.uvFields
+        fun axis(components: List<Double>) = Direction3.of(Vec3(components[0], components[1], components[2]))
+        val primary = axis(uv.get(fields.primaryAxisXyz).map { it.value })
+        val alternate = axis(uv.get(fields.alternateAxisXyz).map { it.value })
+        val chart = TriangleTangentUv(primary, alternate, uv.get(fields.alternateAxisDotThreshold).value,
+            NativeName("Actual surface metres"), appliedProperty = metricUvApplied, precision = TriangleUvPrecision.Float64)
+        val minimum = uv.get(fields.axialDirectionMinimumTangentFraction).value
+
+        for (batch in finished.chunked(24)) {
+            art.details.editOwnedGeometry(SpecList.inline(batch.map(ChartTarget::body)), listOf(metricUvApplied)) { plan, origin, targets, coordinates ->
+                for ((target, item) in targets.zip(batch)) {
+                    val selected = chart.copy(axialPath = item.axialPath?.let { TriangleUvAxisPath(it, minimum) })
+                    plan.finishClosedMesh(origin, target, solidFinish.copy(triangleUv = selected), coordinates)
+                }
+            }
+        }
+        finished.clear()
+    }
+
+    private suspend fun latheBody(name: String, profile: List<LampSectionStation>, material: String,
+        segments: Long, properties: RoleProperties): ArtworkObject {
+        val stations = SpecList.inline(profile.map { MetricLatheStationSpec(length(it.radius), length(it.height)) })
+        val spec = MetricLatheSpec(point(Vec3(0.0, 0.0, 0.0)), stations, ArtistValues.literal(segments))
+        return art.forms.metricLathe(spec).use {
+            art.create(it.withMaterial(materials.getValue(material)), member(name, material, false), root, properties)
+        }
+    }
+
+    private suspend fun tube(name: String, points: List<CurveTubePointSpec>, radius: Double, material: String,
+        cyclic: Boolean, properties: RoleProperties, smooth: Boolean, axialPath: List<Point3>?): ArtworkObject {
+        val kind = if (smooth) NativeTubeSpline.AutoBezier else NativeTubeSpline.Poly
+        val curveResolution = resolution.get(sampling.curveResolution)
+        val nativeResolution = NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(curveResolution)))
+        val spec = CurveTubeSpec(SpecList.inline(points), length(radius), ArtistValues.literal(cyclic),
+            ArtistValues.literal(nativeResolution, Types.nativeIntegerAssignment, registry, access), ArtistValues.literal(kind))
+        val body = art.createTubeMesh(spec, member(name, material, true), root, materials.getValue(material), solidFinish, properties)
+        finished += ChartTarget(body, axialPath)
+        return body
+    }
+
+    private fun member(name: String, material: String, curve: Boolean): CollectionFamilyRole {
+        check(inventory.getOrNull(next) == CourtLampMember(name, material, curve)) {
+            "The measured lamp member at ordinal $next is not $name."
+        }
+        val selected = roles.at(measurements, next.toLong())
+        next += 1
+        return selected
+    }
+
+    private fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, access)
+    private fun absolute(value: Vec3) = Point3.meters(lampModelSpace, value.x, value.y, value.z)
+    private fun point(value: Vec3) = ArtistValues.literal(absolute(value), Types.point3, registry, access)
+}
+
+/**
+ * Schedules typed reads and operators on the native mesh. Values remain bound
+ * to the current authored plan and never pass through generated script text.
+ */
+internal class LampNativeCalls(private val plan: BlenderScriptPlan.Builder, private val origin: BlenderScriptOrigin) {
+    fun read(owner: BlenderScriptRef<*>, name: String) = plan.readApi(origin, field(owner, name))
+
+    fun write(owner: BlenderScriptRef<*>, name: String, value: BlenderScriptApiValue) =
+        plan.writeApi(origin, field(owner, name), value)
+
+    fun call(owner: BlenderScriptRef<*>, method: String, vararg args: BlenderScriptApiValue,
+        keywords: Map<String, BlenderScriptApiValue> = emptyMap()) =
+        plan.callApi(origin, field(owner, method), arguments(args.toList(), keywords))
+
+    fun get(owner: BlenderScriptRef<*>, key: BlenderScriptApiValue) =
+        plan.readApi(origin, BlenderScriptApiTarget.Item(owner, key))
+
+    fun set(owner: BlenderScriptRef<*>, key: BlenderScriptApiValue, value: BlenderScriptApiValue) =
+        plan.writeApi(origin, BlenderScriptApiTarget.Item(owner, key), value)
+
+    fun qualified(module: BlenderScriptApiModule, vararg names: String) =
+        BlenderScriptApiTarget.Qualified(module, names.map(::BlenderScriptApiName))
+
+    fun builtin(function: BlenderScriptApiBuiltin, vararg args: BlenderScriptApiValue) =
+        plan.callApi(origin, BlenderScriptApiTarget.Builtin(function), arguments(args.toList()))
+
+    fun arguments(values: List<BlenderScriptApiValue>, keys: Map<String, BlenderScriptApiValue> = emptyMap()) =
+        BlenderScriptApiArguments(values, keys.mapKeys { (key, _) -> BlenderScriptApiName(key) })
+
+    fun vector(value: Vec3) = vector(number(value.x), number(value.y), number(value.z))
+
+    fun vector(vararg values: BlenderScriptApiValue) = plan.callApi(origin,
+        BlenderScriptApiTarget.Qualified(BlenderScriptApiModule.Mathutils, listOf(BlenderScriptApiName("Vector"))),
+        BlenderScriptApiArguments(listOf(BlenderScriptApiValue.Sequence(BlenderScriptApiValue.Sequence.Kind.Tuple, values.toList()))))
+
+    fun scale(source: BlenderScriptRef<*>, multiplier: Double, denominator: Double): BlenderScriptRef<*> =
+        call(call(source, "__mul__", number(multiplier)), "__truediv__", number(denominator))
+
+    fun number(value: Double) = BlenderScriptApiValue.Decimal(value)
+    fun integer(value: Long) = BlenderScriptApiValue.Integer(value)
+    fun bool(value: Boolean) = BlenderScriptApiValue.Bool(value)
+    fun text(value: String) = BlenderScriptApiValue.Text(value)
+    fun tuple(vararg values: BlenderScriptApiValue) =
+        BlenderScriptApiValue.Sequence(BlenderScriptApiValue.Sequence.Kind.Tuple, values.toList())
+    fun sequence(values: List<BlenderScriptApiValue>) =
+        BlenderScriptApiValue.Sequence(BlenderScriptApiValue.Sequence.Kind.List, values)
+    fun ref(value: BlenderScriptRef<*>) = BlenderScriptApiValue.Ref(value)
+
+    private fun field(owner: BlenderScriptRef<*>, name: String) =
+        BlenderScriptApiTarget.Member(owner, BlenderScriptApiName(name))
+}

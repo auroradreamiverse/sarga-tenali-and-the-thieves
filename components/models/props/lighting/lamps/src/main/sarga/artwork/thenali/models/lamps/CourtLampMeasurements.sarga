@@ -1,0 +1,462 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val lampPrecision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val lampMetres = LengthType(LengthUnit.METRE, lampPrecision)
+private val lampDegrees = AngleType(AngleUnit.DEGREE, lampPrecision)
+private val lampScalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val lampText = StringType(1L)
+private val lampCount = IntegerType.int64()
+private val lampMetricPair = ListType(lampMetres, minimum = 2L, maximum = 2L)
+private val lampMetricTriple = ListType(lampMetres, minimum = 3L, maximum = 3L)
+private val lampScalarPair = ListType(lampScalar, minimum = 2L, maximum = 2L)
+private val lampBasis = ListType(lampScalar, minimum = 3L, maximum = 3L)
+private val lampProfile = ListType(lampMetricPair, minimum = 2L)
+private val lampNormalizedProfile = ListType(lampScalarPair, minimum = 2L)
+
+/**
+ * An approved source image retains its original path and byte digest.
+ */
+class CourtLampSource : ConfigurationSchema() {
+    val path = required("path", lampText)
+    val sha256 = required("sha256", lampText)
+}
+
+/**
+ * A region resolves against one exact saved material occurrence and measurement digest.
+ */
+class CourtLampMaterial : ConfigurationSchema() {
+    val inputId = required("input_id", lampText)
+    val componentId = required("component_id", lampText)
+    val version = required("version", lampText)
+    val sourceOutput = required("source_output", lampText)
+    val entityId = required("entity_id", lampText)
+    val parametersSha256 = required("parameters_sha256", lampText)
+    val region = required("region", lampText)
+}
+
+/**
+ * The vessel and spoon dimensions describe each physically distinct authored bowl.
+ */
+class CourtLampBowl : ConfigurationSchema() {
+    val rimZM = required("rim_z_m", lampMetres)
+    val depthM = required("depth_m", lampMetres)
+    val wickCount = required("wick_count", lampCount)
+    val lotusPetalCount = required("lotus_petal_count", lampCount)
+    val spoutLengthWidthDepthM = required("spout_length_width_depth_m", lampMetricTriple)
+    val spoutRootOverlapM = required("spout_root_overlap_m", lampMetres)
+    val bodyRadiusM = required("body_radius_m", lampMetres)
+
+    init {
+        metadata(
+            "diameter_including_spouts_m",
+        )
+    }
+}
+
+/**
+ * One wick specification supplies the hidden socket, exposed bend and three twisted strands.
+ */
+class CourtLampWick : ConfigurationSchema() {
+    val diameterM = required("diameter_m", lampMetres)
+    val exposedLengthM = required("exposed_length_m", lampMetres)
+    val charredTipLengthM = required("charred_tip_length_m", lampMetres)
+    val outwardBendM = required("outward_bend_m", lampMetres)
+    val seatedLengthM = required("seated_length_m", lampMetres)
+    val braidStrandCount = required("braid_strand_count", lampCount)
+    val braidStrandRadiusM = required("braid_strand_radius_m", lampMetres)
+    val braidOrbitRadiusM = required("braid_orbit_radius_m", lampMetres)
+    val braidPitchM = required("braid_pitch_m", lampMetres)
+}
+
+/**
+ * A collar places individually named beads on one literal profile orbit.
+ */
+class CourtLampCollar : ConfigurationSchema() {
+    val id = required("id", lampText)
+    val centreZM = required("centre_z_m", lampMetres)
+    val orbitRadiusM = required("orbit_radius_m", lampMetres)
+    val beadRadiusM = required("bead_radius_m", lampMetres)
+    val count = required("count", lampCount)
+
+    init {
+        metadata(
+            "source_front_bead_y_px",
+            "carrier_field",
+        )
+    }
+}
+
+/**
+ * A suspended rose rim preserves its axial drop and wire radii.
+ */
+class CourtLampRoseRing : ConfigurationSchema() {
+    val radiusM = required("radius_m", lampMetres)
+    val dropM = required("drop_m", lampMetres)
+    val wireM = required("wire_m", lampMetres)
+}
+
+/**
+ * The unbacked crown leaves grow from a measured section in the hanging profile.
+ */
+class CourtLampCrownPetal : ConfigurationSchema() {
+    val count = required("count", lampCount)
+    val bottomZM = required("bottom_z_m", lampMetres)
+    val heightM = required("height_m", lampMetres)
+    val radiusHeightProfileM = required("radius_height_profile_m", lampProfile)
+    val guideRadiusM = required("guide_radius_m", lampMetres)
+    val widthM = required("width_m", lampMetres)
+    val depthM = required("depth_m", lampMetres)
+    val marginWidthRatio = required("margin_width_ratio", lampScalar)
+    val marginDepthM = required("margin_depth_m", lampMetres)
+    val axisXyz = required("axis_xyz", lampBasis)
+    val roundedSectionPower = required("rounded_section_power", lampScalar)
+
+    init {
+        metadata(
+            "outline_radius_m",
+        )
+    }
+}
+
+/**
+ * Standing and hanging variants share wick controls. Variant-specific fields retain
+ * their presence so a hanging assembly cannot silently consume standing defaults.
+ */
+class CourtLampVariant : ConfigurationSchema() {
+    private val bowlType = RecordType(CourtLampBowl::class)
+    internal val bowlFields get() = bowlType.schema
+    private val wickType = RecordType(CourtLampWick::class)
+    internal val wickFields get() = wickType.schema
+    private val collarType = RecordType(CourtLampCollar::class)
+    internal val collarFields get() = collarType.schema
+    private val roseRingType = RecordType(CourtLampRoseRing::class)
+    internal val roseRingFields get() = roseRingType.schema
+    private val crownPetalType = RecordType(CourtLampCrownPetal::class)
+    internal val crownPetalFields get() = crownPetalType.schema
+
+    val id = required("id", lampText)
+    val basePetalCount = optional("base_petal_count", lampCount)
+    val baseBodyRadiusZProfileM = optional("base_body_radius_z_profile_m", lampProfile)
+    val finialRadiusZProfileM = optional("finial_radius_z_profile_m", lampProfile)
+    val baseBodyRadiusZSampledProfileM = optional("base_body_radius_z_sampled_profile_m", lampProfile)
+    val finialRadiusZSampledProfileM = optional("finial_radius_z_sampled_profile_m", lampProfile)
+    val baseLotusZRangeM = optional("base_lotus_z_range_m", lampMetricPair)
+    val bowls = optional("bowls", ListType(bowlType, minimum = 1L))
+    val wickGeometry = required("wick_geometry", wickType)
+    val finialLotusZRangeM = optional("finial_lotus_z_range_m", lampMetricPair)
+    val beadCollars = optional("bead_collars", ListType(collarType, minimum = 1L))
+    val stemRadiusZSampledProfileM = optional("stem_radius_z_sampled_profile_m", lampProfile)
+    val chainAttachmentAnglesDeg = optional("chain_attachment_angles_deg", ListType(lampDegrees, minimum = 1L))
+    val chainTopRadiusM = optional("chain_top_radius_m", lampMetres)
+    val chainBottomRadiusM = optional("chain_bottom_radius_m", lampMetres)
+    val chainEndpointsDropM = optional("chain_endpoints_drop_m", lampMetricPair)
+    val chainLinkCountEach = optional("chain_link_count_each", lampCount)
+    val chainLinkOuterLengthWidthM = optional("chain_link_outer_length_width_m", lampMetricPair)
+    val chainWireRadiusM = optional("chain_wire_radius_m", lampMetres)
+    val chainLinkPitchM = optional("chain_link_pitch_m", lampMetres)
+    val chainBeadEveryLinks = optional("chain_bead_every_links", lampCount)
+    val chainBeadRadiusM = optional("chain_bead_radius_m", lampMetres)
+    val bowl = optional("bowl", bowlType)
+    val rosePetalCount = optional("rose_petal_count", lampCount)
+    val hookGuideXDropM = optional("hook_guide_x_drop_m", lampProfile)
+    val hookWireRadiusM = optional("hook_wire_radius_m", lampMetres)
+    val hookEyeCentreDropM = optional("hook_eye_centre_drop_m", lampMetres)
+    val hookEyeMajorMinorM = optional("hook_eye_major_minor_m", lampMetricPair)
+    val hookEyeOuterLengthWidthM = optional("hook_eye_outer_length_width_m", lampMetricPair)
+    val pendantSampledProfileM = optional("pendant_sampled_profile_m", lampProfile)
+    val mountEyeOuterLengthWidthM = optional("mount_eye_outer_length_width_m", lampMetricPair)
+    val mountEyeWireRadiusM = optional("mount_eye_wire_radius_m", lampMetres)
+    val roseRadiusDropSampledProfileM = optional("rose_radius_drop_sampled_profile_m", lampProfile)
+    val crownRadiusDropSampledProfileM = optional("crown_radius_drop_sampled_profile_m", lampProfile)
+    val crownSpindleRadiusZProfileM = optional("crown_spindle_radius_z_profile_m", lampProfile)
+    val roseLotusZRangeM = optional("rose_lotus_z_range_m", lampMetricPair)
+    val roseLotusGuideRadiusM = optional("rose_lotus_guide_radius_m", lampMetres)
+    val hookNeckRadiusDropProfileM = optional("hook_neck_radius_drop_profile_m", lampProfile)
+    val roseRolledRings = optional("rose_rolled_rings", ListType(roseRingType, minimum = 1L))
+    val crownFreePetal = optional("crown_free_petal", crownPetalType)
+    val wickPhaseDeg = optional("wick_phase_deg", lampDegrees)
+
+    init {
+        metadata(
+            "height_m",
+            "base_radius_m",
+            "bowl_outer_diameters_m",
+            "bowl_rim_z_m",
+            "bowl_depth_m",
+            "wick_counts",
+            "lotus_petal_counts",
+            "contact",
+            "quantity",
+            "stem_radius_z_profile_m",
+            "drop_m",
+            "bowl_outer_diameter_m",
+            "bowl_rim_drop_m",
+            "bowl_bottom_pendant_drop_m",
+            "wick_count",
+            "lotus_petal_count",
+            "ceiling_rose_diameter_height_m",
+            "hook_drop_m",
+            "crown_diameter_m",
+            "crown_chain_drop_m",
+            "chain_count",
+            "chain_link_count_total",
+            "chain_alternate_rotation_deg",
+            "chain_mechanical_fit_policy",
+            "rose_radius_drop_profile_m",
+            "crown_radius_drop_profile_m",
+            "crown_petal_count",
+            "pendant_radius_drop_profile_m",
+            "crown_lotus_z_range_m",
+            "crown_lotus_guide_radius_m",
+        )
+    }
+}
+
+/**
+ * Original sampling and weld controls for the native mesh, curve and chain operations.
+ */
+class CourtLampResolution : ConfigurationSchema() {
+    val latheSegments = required("lathe_segments", lampCount)
+    val leafAlong = required("leaf_along", lampCount)
+    val leafAcross = required("leaf_across", lampCount)
+    val curveResolution = required("curve_resolution", lampCount)
+    val spoutRadial = required("spout_radial", lampCount)
+    val spoutAround = required("spout_around", lampCount)
+    val chainCapSamples = required("chain_cap_samples", lampCount)
+    val chainStraightSamples = required("chain_straight_samples", lampCount)
+    val wickPathSamples = required("wick_path_samples", lampCount)
+    val minimumTopologyDistanceM = required("minimum_topology_distance_m", lampMetres)
+    val baseBeadSegments = required("base_bead_segments", lampCount)
+    val baseBeadRings = required("base_bead_rings", lampCount)
+    val chainBeadSegments = required("chain_bead_segments", lampCount)
+    val chainBeadRings = required("chain_bead_rings", lampCount)
+
+    init {
+        metadata(
+            "profile_interval_samples",
+        )
+    }
+}
+
+/**
+ * Relief dimensions and guide profiles for the conformal lotus leaves and inset outlines.
+ */
+class CourtLampLotusCraft : ConfigurationSchema() {
+    val surfaceEmbedM = required("surface_embed_m", lampMetres)
+    val projectionDistanceM = required("projection_distance_m", lampMetres)
+    val innerLeafWidthRatio = required("inner_leaf_width_ratio", lampScalar)
+    val innerLeafLengthRatio = required("inner_leaf_length_ratio", lampScalar)
+    val outerLeafDepthM = required("outer_leaf_depth_m", lampMetres)
+    val innerLeafDepthM = required("inner_leaf_depth_m", lampMetres)
+    val outlineRadiusM = required("outline_radius_m", lampMetres)
+    val outlineEmbedM = required("outline_embed_m", lampMetres)
+    val baseLeafWidthPitchRatio = required("base_leaf_width_pitch_ratio", lampScalar)
+    val bowlZFractionRange = required("bowl_z_fraction_range", lampScalarPair)
+    val bowlLeafWidthPitchRatio = required("bowl_leaf_width_pitch_ratio", lampScalar)
+    val finialPetalCount = required("finial_petal_count", lampCount)
+    val finialLeafWidthPitchRatio = required("finial_leaf_width_pitch_ratio", lampScalar)
+    val outlineTClip = required("outline_t_clip", lampScalar)
+    val outlineEdgeInsetRatio = required("outline_edge_inset_ratio", lampScalar)
+    val outlineFrontNormalMinimumDot = required("outline_front_normal_minimum_dot", lampScalar)
+    val baseWidthTPower = required("base_width_t_power", lampScalar)
+    val baseWidthOneMinusTPower = required("base_width_one_minus_t_power", lampScalar)
+    val roundedSectionPower = required("rounded_section_power", lampScalar)
+    val sourceHelperWidthPower = required("source_helper_width_power", lampScalar)
+
+    init {
+        metadata(
+            "projection_tolerance_m",
+            "projection_iterations",
+            "centre_vein_radius_m",
+            "centre_vein_embed_m",
+            "base_z_range_m",
+            "finial_fraction_range",
+            "bead_radius_m",
+            "base_bead_z_m",
+            "base_bead_count",
+            "finial_bead_radius_m",
+            "finial_bead_count",
+            "back_policy",
+            "outline_projection_policy",
+            "shape_refinement",
+        )
+    }
+}
+
+/**
+ * Measured shell, liquid contact, hub overlap and wick seating controls.
+ */
+class CourtLampGeometryDetails : ConfigurationSchema() {
+    val bowlWallThicknessM = required("bowl_wall_thickness_m", lampMetres)
+    val oilWallContactEmbedM = required("oil_wall_contact_embed_m", lampMetres)
+    val spoutShellThicknessM = required("spout_shell_thickness_m", lampMetres)
+    val wickCharredOverlapM = required("wick_charred_overlap_m", lampMetres)
+    val hubBowlEmbedM = required("hub_bowl_embed_m", lampMetres)
+    val hubUpperOverlapM = required("hub_upper_overlap_m", lampMetres)
+    val hubProfileRadiusFractions = required("hub_profile_radius_fractions", ListType(lampScalar, minimum = 2L))
+    val hubProfileHeightFractions = required("hub_profile_height_fractions", ListType(lampScalar, minimum = 2L))
+    val recessRingRadiusM = required("recess_ring_radius_m", lampMetres)
+    val rolledRimRadiusRatio = required("rolled_rim_radius_ratio", lampScalar)
+    val lowerRecessDepthFraction = required("lower_recess_depth_fraction", lampScalar)
+    val recessSurfaceOffsetM = required("recess_surface_offset_m", lampMetres)
+    val wickSocketEmbedM = required("wick_socket_embed_m", lampMetres)
+
+    init {
+        metadata(
+            "oil_meniscus_height_m",
+            "spout_root_overlap_ratio",
+            "wick_submerged_length_m",
+            "wick_bend_outward_m",
+            "wick_path_base_radial_offset_m",
+            "hub_flare_ratio",
+            "base_bead_embed_m",
+            "chain_touch_tolerance_m",
+        )
+    }
+}
+
+/**
+ * The physical tangent chart uses the captured primary and alternate axes and axial fallback.
+ */
+class CourtLampUv : ConfigurationSchema() {
+    val primaryAxisXyz = required("primary_axis_xyz", lampBasis)
+    val alternateAxisXyz = required("alternate_axis_xyz", lampBasis)
+    val alternateAxisDotThreshold = required("alternate_axis_dot_threshold", lampScalar)
+    val axialDirectionMinimumTangentFraction = required("axial_direction_minimum_tangent_fraction", lampScalar)
+
+    init {
+        metadata(
+            "method",
+            "cut_face_policy",
+            "numerical_basis",
+        )
+    }
+}
+
+/**
+ * The lamp form consumes the original versioned measurement document. Typed fields
+ * drive model construction, while retained metadata can still be captured from the same document.
+ */
+class CourtLampMeasurements : ConfigurationSchema() {
+    private val values = scope("values")
+
+    private val sourceType = RecordType(CourtLampSource::class)
+    internal val sourceFields get() = sourceType.schema
+    private val materialType = RecordType(CourtLampMaterial::class)
+    internal val materialFields get() = materialType.schema
+    private val variantType = RecordType(CourtLampVariant::class)
+    internal val variantFields get() = variantType.schema
+    private val resolutionType = RecordType(CourtLampResolution::class)
+    internal val resolutionFields get() = resolutionType.schema
+    private val lotusCraftType = RecordType(CourtLampLotusCraft::class)
+    internal val lotusCraftFields get() = lotusCraftType.schema
+    private val geometryDetailsType = RecordType(CourtLampGeometryDetails::class)
+    internal val geometryDetailsFields get() = geometryDetailsType.schema
+    private val uvType = RecordType(CourtLampUv::class)
+    internal val uvFields get() = uvType.schema
+
+    val variantCount = values.required("variant_count", lampCount)
+
+    // Each physical collection uses the namespace retained in its measurement.
+    private val namespaces = values.scope("entity_namespaces")
+    val floorNamespace = namespaces.required("floor_lamp", lampText)
+    val ceremonialNamespace = namespaces.required("ceremonial_lamp", lampText)
+    val hangingNamespace = namespaces.required("hanging_lamp", lampText)
+
+    val variants = values.required("variants", ListType(variantType, minimum = 3L, maximum = 3L))
+    val bowlRimBeadRadiusM = values.required("bowl_rim_bead_radius_m", lampMetres)
+    val oilSurfaceBelowRimM = values.required("oil_surface_below_rim_m", lampMetres)
+    val oilVisibleDepthM = values.required("oil_visible_depth_m", lampMetres)
+    val surfaceBindings = values.required("surface_bindings", ListType(materialType, minimum = 5L, maximum = 5L))
+    val sources = values.required("sources", ListType(sourceType, minimum = 7L, maximum = 7L))
+    val resolution = values.required("resolution", resolutionType)
+    val lotusCraft = values.required("lotus_craft", lotusCraftType)
+    val geometryDetails = values.required("geometry_details", geometryDetailsType)
+    val metricSurfaceUvPolicy = values.required("metric_surface_uv_policy", uvType)
+    val bowlOuterSampledSectionNormalizedRHeight = values.required("bowl_outer_sampled_section_normalized_r_height", lampNormalizedProfile)
+    val charredTipRadiusProfileTRatio = values.required("charred_tip_radius_profile_t_ratio", lampNormalizedProfile)
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata(
+            "bowl_section_normalized_r_height",
+            "bowl_wall_thickness_m",
+            "wick_spout_length_width_depth_m",
+            "wick_spout_shape",
+            "lotus_relief_height_m",
+            "lotus_outline_bead_radius_m",
+            "lathe_interpolation",
+            "shape_source",
+            "flame_and_lighting",
+            "placement_interface",
+            "supporting_blueprint_history",
+            "profile_sampling_policy",
+            "visual_authority",
+            "wick_source_refinement",
+            "source_profile_provenance",
+            "lamp_craft_refinement",
+            "wick_braid_policy",
+            "wick_socket_placement_policy",
+        )
+        constructionValues("values")
+    }
+
+    /**
+     * Resolve the five source-authored regions through verified saved-material
+     * bindings. The current material owners publish the original output names
+     * as the exact native names, and the entity and parameter pins remain
+     * independent of those labels.
+     */
+    internal fun materialBindings(measurements: Measurements): LargeSequence<VerifiedMaterialBindingSpec> {
+        val keys = materialFields
+        val rows = measurements[surfaceBindings].value
+        val regions = rows.map { it.get(keys.region) }
+        require(regions.size == 5 && regions.toSet() == setOf(
+            "polished_brass", "aged_bronze", "oil", "cotton_wick", "charred_tip",
+        )) { "Each authored court-lamp material region requires exactly one saved occurrence." }
+
+        val entityProperty = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val parameterProperty = MetadataKey.text("aurora_parameters_json")
+        return LargeSequence.inline(rows.map { row ->
+            val output = ArtistValues.literal(row.get(keys.sourceOutput))
+            VerifiedMaterialBindingSpec(
+                ArtistValues.literal(row.get(keys.region)),
+                VerifiedNamedMaterialLoadSpec(
+                    inputId = ArtistValues.literal(row.get(keys.inputId)),
+                    nativeName = output,
+                    producerComponent = ArtistValues.literal(row.get(keys.componentId)),
+                    producerVersion = ArtistValues.literal(row.get(keys.version)),
+                    output = output,
+                    entity = ArtistValues.literal(row.get(keys.entityId)),
+                    parameterDigest = ArtistValues.literal(row.get(keys.parametersSha256)),
+                    entityProperty = entityProperty,
+                    parameterProperty = parameterProperty,
+                ),
+            )
+        })
+    }
+}
