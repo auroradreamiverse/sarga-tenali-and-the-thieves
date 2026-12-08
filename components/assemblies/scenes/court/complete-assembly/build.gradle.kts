@@ -16,7 +16,12 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:floors:floor", "components"))
         apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:pillars:pillar-colonnade", "components"))
         apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:roofs:roof-complete-ceiling", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:walls:enclosure", "components"))
+        val enclosureSchema = GradleLibraries.project(":components:assemblies:architecture:walls:enclosure", "components")
+        apiLibraries.add(enclosureSchema)
+        extensions.add(GradleExtensions.library(
+            enclosureSchema, "artwork.thenali.assemblies.enclosure.CourtEnclosureLibrary",
+            "artwork.thenali.court-enclosure", "1.0.0",
+        ))
         extensions.add(GradleExtensions.project("artwork.thenali.assemblies.complete_assembly.CourtCompleteAssemblyLibrary",
             "artwork.thenali.court-complete-assembly", "1.0.0"))
     }
