@@ -1,0 +1,55 @@
+package artwork.thenali.models.entry_wall_trim
+
+import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocuments
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+
+/** Admit the trim network's exact saved material occurrences and check their native selector settings. */
+suspend fun BlenderArtwork.loadMeasuredTrimMaterials(schema: MeasuredTrimSchema, inputIds: Set<String>): Map<String, ArtworkMaterial> {
+    val fields = schema.bindingFields
+    val rows = measurements.rows(schema.bindings)
+    require(rows.map { it.values[fields.input] }.toSet() == inputIds) {
+        "The trim measurements must bind the two declared material inputs exactly."
+    }
+    val key = NativePropertyKeys.create(MaterialTypes.descriptor)
+        .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+    val result = LinkedHashMap<String, ArtworkMaterial>()
+    for (row in rows) {
+        val input = DescriptorRowAccess.value(measurements, row.binding(fields.input))
+        result[input.value] = assets.namedMaterial(NamedMaterialLoadSpec(
+            input,
+            DescriptorRowAccess.value(measurements, row.binding(fields.output)),
+            DescriptorRowAccess.value(measurements, row.binding(fields.component)),
+            DescriptorRowAccess.value(measurements, row.binding(fields.version)),
+            DescriptorRowAccess.value(measurements, row.binding(fields.entity)),
+            key,
+        )).value
+    }
+    requireBlueSelectors(result.getValue(measurements[schema.mountMaterial].value), measurements, schema)
+    return result
+}
+
+/** Check the source material's actual saved selector values before constructing any trim. */
+private fun requireBlueSelectors(material: ArtworkMaterial, values: Measurements, schema: MeasuredTrimSchema) {
+    val snapshot = material.descriptor.properties.properties.single { it.name == "aurora_parameters_json" }.value
+    val text = (snapshot as NativeMetadataValue.Text).value
+    val saved = JsonDocuments.decodeObject(text, 4_194_304, 64)
+    val mount = saved["trim_mount_finish"] as Map<*, *>
+    val shaft = saved["trim_shaft_region"] as Map<*, *>
+    val trellis = values[schema.trellis].value
+    val shaftFields = schema.trellisFields
+    require(saved["frieze_finish_attribute"] == values[schema.mountAttribute].value &&
+        (mount["selector_mode"] as Number).toDouble() == values[schema.mountFinish].value.value &&
+        shaft["attribute"] == trellis.get(shaftFields.attribute) &&
+        (shaft["selector_value"] as Number).toDouble() == trellis.get(shaftFields.selector).value) {
+        "The saved blue material does not supply the admitted trim finish and shaft selectors."
+    }
+}

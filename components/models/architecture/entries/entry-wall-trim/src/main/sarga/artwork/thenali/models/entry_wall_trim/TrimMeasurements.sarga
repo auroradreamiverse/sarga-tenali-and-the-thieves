@@ -141,11 +141,9 @@ class TrimVariant : ConfigurationSchema() {
     init { metadata("portal_exclusion_u_z_m", "window_count") }
 }
 
-/** Strict typed view of the original front and rear entry trim settings and source provenance. */
-class TrimMeasurements : ConfigurationSchema() {
-    private val values = scope("values")
-    private val variants = values.scope("variants")
-    private val variantType = RecordType(TrimVariant::class)
+/** Fields shared by the independent decorative wall and entry trim source networks. */
+abstract class MeasuredTrimSchema : ConfigurationSchema() {
+    protected val values = scope("values")
     private val bindingType = RecordType(TrimMaterialBinding::class)
     private val tessellationType = RecordType(TrimTessellation::class)
     private val geometryType = RecordType(TrimGeometryRules::class)
@@ -155,10 +153,8 @@ class TrimMeasurements : ConfigurationSchema() {
     private val overrideType = RecordType(TrimPilasterOverride::class)
     private val headerType = RecordType(TrimHeader::class)
     private val trellisType = RecordType(TrimTrellis::class)
-    private val pendantType = RecordType(TrimPendants::class)
 
-    internal val variantFields get() = variantType.schema
-    internal val bindingFields get() = bindingType.schema
+    val bindingFields get() = bindingType.schema
     internal val tessellationFields get() = tessellationType.schema
     internal val geometryFields get() = geometryType.schema
     internal val capitalFields get() = capitalType.schema
@@ -166,11 +162,11 @@ class TrimMeasurements : ConfigurationSchema() {
     internal val rosetteFields get() = rosetteType.schema
     internal val overrideFields get() = overrideType.schema
     internal val headerFields get() = headerType.schema
-    internal val trellisFields get() = trellisType.schema
-    internal val pendantFields get() = pendantType.schema
+    val trellisFields get() = trellisType.schema
 
-    val front = variants.required("front", variantType)
-    val rear = variants.required("rear", variantType)
+    internal val baseWindowRects = values.required("window_frame_exclusion_rects_u_z_m", ListType(trimQuad))
+    internal val baseWindowIds = values.required("window_frame_exclusion_ids", ListType(trimName))
+    internal val baseGuards = values.required("blue_guard_z_ranges_m", ListType(trimPair))
     val bindings = values.required("saved_bindings", ListType(bindingType, minimum = 2L, maximum = 2L))
     val length = values.required("length_m", trimMetres)
     val pilasters = values.required("pilaster_centres_u_m", ListType(trimMetres))
@@ -206,15 +202,27 @@ class TrimMeasurements : ConfigurationSchema() {
     val trellis = values.required("shaft_trellis_region", trellisType)
     val overrides = values.required("pilaster_profile_overrides", ListType(overrideType))
     val mountY = values.required("wall_mount_offset_y_m", trimMetres)
-    val pendants = values.required("pendants", pendantType)
 
     init {
         metadata("schema_version", "measurement_id", "component")
-        values.metadata("height_m", "blue_guard_z_ranges_m", "guard_height_m", "capital_width_height_depth_m",
+        values.metadata("height_m", "guard_height_m", "capital_width_height_depth_m",
             "capital_volute_control_xy_m", "floral_relief_height_m", "material_regions", "interface_rule", "texture_rule",
-            "window_frame_exclusion_rects_u_z_m", "rail_offset_m", "source_profile", "trim_ownership", "profile_origin_note",
-            "end_profile_rule", "window_frame_exclusion_ids", "portal_exclusion_clearance_m", "input_interface_authority",
-            "band_register_authority", "sculpture_profile_provenance")
+            "rail_offset_m", "source_profile", "trim_ownership", "profile_origin_note",
+            "end_profile_rule", "sculpture_profile_provenance")
         constructionValues("values")
     }
+}
+
+/** Entry-specific source records override the common guard stations, window bounds and pilasters. */
+class TrimMeasurements : MeasuredTrimSchema() {
+    private val variants = values.scope("variants")
+    private val variantType = RecordType(TrimVariant::class)
+    private val pendantType = RecordType(TrimPendants::class)
+    internal val variantFields get() = variantType.schema
+    internal val pendantFields get() = pendantType.schema
+    val front = variants.required("front", variantType)
+    val rear = variants.required("rear", variantType)
+    val pendants = values.required("pendants", pendantType)
+
+    init { values.metadata("portal_exclusion_clearance_m", "input_interface_authority", "band_register_authority") }
 }
