@@ -67,14 +67,14 @@ internal class MinisterChairArmStock(
     private val source = values[fields.arm].value
     private val arm = fields.armFields
     private val resolution = values[frame.resolution].value
-    private val samples = Math.toIntExact(resolution[frame.resolutionFields.pathSamples])
-    private val widthSamples = Math.toIntExact(resolution[frame.resolutionFields.leafWidthSamples])
+    private val samples = Math.toIntExact(resolution.get(frame.resolutionFields.pathSamples))
+    private val widthSamples = Math.toIntExact(resolution.get(frame.resolutionFields.leafWidthSamples))
 
     fun ordered(): List<MinisterChairArm> {
-        val xPositions = source[arm.centresX]
+        val xPositions = source.get(arm.centresX)
         require(xPositions.count == values[fields.heads].value)
         val front = nativeVector(0.0, 1.0, 0.0)
-        val measuredWidths = source[arm.neckWidths].map { it.inMeters() }
+        val measuredWidths = source.get(arm.neckWidths).map { it.inMeters() }
 
         return xPositions.mapIndexed { index, position ->
             DescriptorRowAccess.check(values)
@@ -82,17 +82,17 @@ internal class MinisterChairArmStock(
             val sign = if (x > 0) 1.0 else -1.0
             val prefix = "arm.$index.lion"
             val centre = nativeVector(x, metres(arm.headY), metres(arm.headZ))
-            val neckControls = source[arm.neckPath].map { row ->
+            val neckControls = source.get(arm.neckPath).map { row ->
                 Vec3(x + sign * row[0].inMeters(), row[1].inMeters(), row[2].inMeters())
             }
             val neck = sweep("$prefix.closed_neck", neckControls, measuredWidths, front, metres(arm.neckDepth), "gilt")
-                .copy(recess = source[arm.recess].value)
+                .copy(recess = source.get(arm.recess).value)
 
             // Set flute relief in the source X/Z plane. Each flute is fitted
             // against the real closed neck along the original negative-Y ray.
             val fluteInset = metres(arm.fluteEndInset)
             val fluteWidths = List(neckControls.size) { metres(arm.fluteWidth) }
-            val flutes = source[arm.fluteOffsets].mapIndexed { flute, offset ->
+            val flutes = source.get(arm.fluteOffsets).mapIndexed { flute, offset ->
                 val controls = neckControls.mapIndexed { pointIndex, point ->
                     val inset = when (pointIndex) {
                         0 -> fluteInset
@@ -112,7 +112,7 @@ internal class MinisterChairArmStock(
 
     /** Loft in the measured Y/Z sections, then translate each station onto its lateral taper. */
     private fun railAndPad(index: Int, x: Double, sign: Double): Pair<ChairFramePiece, ChairFramePiece> {
-        val sections = source[arm.railSections].map { row -> row[0].inMeters() to row[1].inMeters() }
+        val sections = source.get(arm.railSections).map { row -> row[0].inMeters() to row[1].inMeters() }
         val rear = metres(arm.rearX)
         val start = sections.first().first
         val end = sections.last().first
@@ -123,8 +123,8 @@ internal class MinisterChairArmStock(
         val level = guides.asReversed().map { ChairLoftSection(it.y, width / 2.0, it.z - halfHeight, it.z + halfHeight) }
 
         val stock = MinisterChairStockSurfaces.loft("arm.$index.rail", nativeVector(0.0, 0.0, 0.0), level,
-            source[arm.railPower].value, "gilt", Math.toIntExact(source[arm.railSegments]),
-            Math.toIntExact(source[arm.railSamples]), { DescriptorRowAccess.check(values) })
+            source.get(arm.railPower).value, "gilt", Math.toIntExact(source.get(arm.railSegments)),
+            Math.toIntExact(source.get(arm.railSamples)), { DescriptorRowAccess.check(values) })
         val rail = stock.copy(railTaper = ChairRailTaper(start, end, guides.first().x, guides.last().x))
         val embed = metres(arm.railPadRootEmbed)
         val top = guides.map { Vec3(it.x, it.y, it.z + halfHeight - embed) }
@@ -140,5 +140,5 @@ internal class MinisterChairArmStock(
             normal, depth, widthSamples, material)
     }
 
-    private fun metres(key: SchemaField<Length>) = source[key].inMeters()
+    private fun metres(key: SchemaField<Length>) = source.get(key).inMeters()
 }

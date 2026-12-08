@@ -122,19 +122,19 @@ internal class MinisterChairFacePlan(
     private val source = values[fields.source].value
     private val schema = fields.fields
     private val resolution = values[frame.resolution].value
-    private val segments = Math.toIntExact(resolution[frame.resolutionFields.smallSegments])
-    private val rings = Math.toIntExact(resolution[frame.resolutionFields.smallRings])
-    private val curveResolution = resolution[frame.resolutionFields.curveResolution]
+    private val segments = Math.toIntExact(resolution.get(frame.resolutionFields.smallSegments))
+    private val rings = Math.toIntExact(resolution.get(frame.resolutionFields.smallRings))
+    private val curveResolution = resolution.get(frame.resolutionFields.curveResolution)
 
     fun prepare(arm: MinisterChairArm, head: ChairHeadStock): ChairFace {
         val c = arm.headCentre
-        return ChairFace(c, brows(c), eyes(c, arm.ordinal, arm.lionPrefix), source[schema.almondEdge].value,
+        return ChairFace(c, brows(c), eyes(c, arm.ordinal, arm.lionPrefix), source.get(schema.almondEdge).value,
             nose(c, head.noseWidth, arm.lionPrefix), mouth(c, arm.lionPrefix), curveResolution)
     }
 
     private fun brows(centre: Vec3): List<ChairBrow> {
-        val controls = source[schema.browPoints].map { ChairProfilePoint(it[0].inMeters(), it[1].inMeters()) }
-        val factors = source[schema.browFactors].map { it.value }
+        val controls = source.get(schema.browPoints).map { ChairProfilePoint(it[0].inMeters(), it[1].inMeters()) }
+        val factors = source.get(schema.browFactors).map { it.value }
         require(controls.size == factors.size)
         return listOf(-1, 1).map { side ->
             val starts = controls.zip(factors).map { (point, factor) ->
@@ -146,61 +146,61 @@ internal class MinisterChairFacePlan(
 
     private fun eyes(centre: Vec3, ordinal: Int, prefix: String): List<ChairEye> {
         val eyeSchema = schema.readingFields
-        val reading = source[schema.eyes][ordinal]
-        val z = reading[eyeSchema.height].inMeters()
-        return reading[eyeSchema.centresX].mapIndexed { index, length ->
+        val reading = source.get(schema.eyes)[ordinal]
+        val z = reading.get(eyeSchema.height).inMeters()
+        return reading.get(eyeSchema.centresX).mapIndexed { index, length ->
             val x = length.inMeters()
             val fixed = centre.plusStored(nativeVector(x, 0.0, z))
             val seed = nativeVector(fixed.x, 0.0, fixed.z)
             fun eye(role: String, radii: SchemaField<aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence<Length>>,
                 offset: Double, almond: Boolean, patina: Double? = null): ChairEyePart {
-                val size = source[radii].chairVector()
+                val size = source.get(radii).chairVector()
                 return ChairEyePart(ellipsoid(role, seed, size, patina), fixed.x, fixed.z, size, offset, almond)
             }
             val stem = "$prefix.eye.$index"
             ChairEye(centre.plusStored(nativeVector(x, 1.0, z)),
                 eye("construction.$prefix.eye_socket", schema.sockets, metres(schema.eyeFront), true),
-                eye("$stem.globe", schema.eyeRadii, -metres(schema.globeRecess), true, source[schema.globePatina].value),
-                eye("$stem.iris", schema.irisRadii, metres(schema.irisFront), false, source[schema.irisPatina].value),
-                eye("$stem.pupil", schema.pupilRadii, metres(schema.pupilFront), false, source[schema.pupilPatina].value),
+                eye("$stem.globe", schema.eyeRadii, -metres(schema.globeRecess), true, source.get(schema.globePatina).value),
+                eye("$stem.iris", schema.irisRadii, metres(schema.irisFront), false, source.get(schema.irisPatina).value),
+                eye("$stem.pupil", schema.pupilRadii, metres(schema.pupilFront), false, source.get(schema.pupilPatina).value),
                 ear(centre, prefix, index))
         }
     }
 
     private fun ear(centre: Vec3, prefix: String, index: Int): ChairEar {
-        val offsets = source[schema.earYZ]
-        val x = source[schema.earXs][index].inMeters()
+        val offsets = source.get(schema.earYZ)
+        val x = source.get(schema.earXs)[index].inMeters()
         val y = offsets[0].inMeters()
         val z = offsets[1].inMeters()
         val role = "$prefix.ear.$index"
         return ChairEar(
-            ellipsoid("$role.outer", centre.plusStored(nativeVector(x, y, z)), source[schema.earRadii].chairVector()),
+            ellipsoid("$role.outer", centre.plusStored(nativeVector(x, y, z)), source.get(schema.earRadii).chairVector()),
             ellipsoid("construction.$prefix.ear_cavity", centre.plusStored(nativeVector(x, y + metres(schema.earCavityLift), z)),
-                source[schema.earCavity].chairVector()),
+                source.get(schema.earCavity).chairVector()),
             ellipsoid("$role.inner", centre.plusStored(nativeVector(x, y + metres(schema.innerEarLift), z)),
-                source[schema.innerEarRadii].chairVector(), source[schema.innerEarPatina].value),
+                source.get(schema.innerEarRadii).chairVector(), source.get(schema.innerEarPatina).value),
         )
     }
 
     private fun nose(centre: Vec3, bottomWidth: Double, prefix: String): ChairNose {
-        val z = source[schema.noseYZ][1].inMeters()
-        val noseRadii = source[schema.noseRadii].chairVector()
-        val nostrilRadii = source[schema.nostrilRadii].chairVector()
-        val nostrilZ = source[schema.nostrilYZ][1].inMeters()
-        val xs = source[schema.nostrilXs].map { it.inMeters() }
+        val z = source.get(schema.noseYZ)[1].inMeters()
+        val noseRadii = source.get(schema.noseRadii).chairVector()
+        val nostrilRadii = source.get(schema.nostrilRadii).chairVector()
+        val nostrilZ = source.get(schema.nostrilYZ)[1].inMeters()
+        val xs = source.get(schema.nostrilXs).map { it.inMeters() }
         val nose = ellipsoid("$prefix.closed_nose", nativeVector(centre.x, 0.0, centre.plusStored(nativeVector(0.0, 0.0, z)).z), noseRadii)
         val nostrils = xs.map { x ->
             val at = centre.plusStored(nativeVector(x, 0.0, nostrilZ))
             ellipsoid("construction.$prefix.nostril", nativeVector(at.x, 0.0, at.z), nostrilRadii)
         }
         return ChairNose(nose, centre.plusStored(nativeVector(0.0, 1.0, z)), noseRadii,
-            metres(schema.noseEmbed), bottomWidth, z, nostrils, xs, nostrilZ, nostrilRadii, source[schema.nostrilPatina].value)
+            metres(schema.noseEmbed), bottomWidth, z, nostrils, xs, nostrilZ, nostrilRadii, source.get(schema.nostrilPatina).value)
     }
 
     private fun mouth(centre: Vec3, prefix: String): ChairMouth {
-        val samples = Math.toIntExact(source[schema.mouthSamples])
+        val samples = Math.toIntExact(source.get(schema.mouthSamples))
         val width = metres(schema.mouthWidth)
-        val middle = source[schema.mouthYZ][1].inMeters()
+        val middle = source.get(schema.mouthYZ)[1].inMeters()
         val bow = metres(schema.mouthBow)
         val rays = (0..samples).map { index ->
             val x = centre.x - width / 2.0 + width * index / samples
@@ -208,11 +208,11 @@ internal class MinisterChairFacePlan(
             nativeVector(x, centre.y + 1.0, z)
         }
         return ChairMouth("$prefix.closed_mouth_line", rays, metres(schema.mouthRadius), metres(schema.mouthEmbed),
-            source[schema.mouthPatina].value)
+            source.get(schema.mouthPatina).value)
     }
 
     private fun ellipsoid(role: String, centre: Vec3, radii: Vec3, patina: Double? = null) =
         MinisterChairStockSurfaces.ellipsoid(role, centre, radii, segments, rings).copy(recess = patina)
 
-    private fun metres(key: SchemaField<Length>) = source[key].inMeters()
+    private fun metres(key: SchemaField<Length>) = source.get(key).inMeters()
 }

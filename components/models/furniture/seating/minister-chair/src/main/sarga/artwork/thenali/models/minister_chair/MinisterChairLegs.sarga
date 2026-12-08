@@ -90,11 +90,11 @@ internal class MinisterChairLegPlan(
     frame: MinisterChairFrameFields,
 ) {
     private val resolution = values[frame.resolution].value
-    private val samples = Math.toIntExact(resolution[frame.resolutionFields.pathSamples])
-    private val segments = Math.toIntExact(resolution[frame.resolutionFields.smallSegments])
-    private val rings = Math.toIntExact(resolution[frame.resolutionFields.smallRings])
-    private val leafLengthSamples = Math.toIntExact(resolution[frame.resolutionFields.leafLengthSamples])
-    private val leafWidthSamples = Math.toIntExact(resolution[frame.resolutionFields.leafWidthSamples])
+    private val samples = Math.toIntExact(resolution.get(frame.resolutionFields.pathSamples))
+    private val segments = Math.toIntExact(resolution.get(frame.resolutionFields.smallSegments))
+    private val rings = Math.toIntExact(resolution.get(frame.resolutionFields.smallRings))
+    private val leafLengthSamples = Math.toIntExact(resolution.get(frame.resolutionFields.leafLengthSamples))
+    private val leafWidthSamples = Math.toIntExact(resolution.get(frame.resolutionFields.leafWidthSamples))
     private val leg = values[fields.leg].value
     private val paw = values[fields.paw].value
 
@@ -102,13 +102,13 @@ internal class MinisterChairLegPlan(
     fun cushion(): ChairFramePiece {
         val schema = fields.seatFields
         val seat = values[fields.seat].value
-        val sections = seat[schema.sections].map { row ->
+        val sections = seat.get(schema.sections).map { row ->
             ChairLoftSection(row[0].inMeters(), row[1].inMeters(), row[2].inMeters(), row[3].inMeters())
         }
         return MinisterChairStockSurfaces.loft(
             "upholstery.seat", nativeVector(0.0, seat.metres(schema.centreY), 0.0),
-            sections, seat[schema.profilePower].value, "crimson_damask", Math.toIntExact(seat[schema.segments]),
-            Math.toIntExact(seat[schema.samples]), { DescriptorRowAccess.check(values) }, metricUv = true,
+            sections, seat.get(schema.profilePower).value, "crimson_damask", Math.toIntExact(seat.get(schema.segments)),
+            Math.toIntExact(seat.get(schema.samples)), { DescriptorRowAccess.check(values) }, metricUv = true,
         )
     }
 
@@ -117,7 +117,7 @@ internal class MinisterChairLegPlan(
         val positions = values[fields.footPoints].value
         require(positions.count == values[fields.feetCount].value)
         val schema = fields.pawFields
-        val offsets = paw[schema.toeX].map { it.inMeters() }
+        val offsets = paw.get(schema.toeX).map { it.inMeters() }
         require(offsets.size.toLong() == values[fields.toeCount].value)
         return positions.mapIndexed { index, point ->
             DescriptorRowAccess.check(values)
@@ -127,7 +127,7 @@ internal class MinisterChairLegPlan(
                 fun part(role: String, dx: Double, dy: Double, z: SchemaField<Length>, radii: SchemaField<LargeSequence<Length>>) =
                     MinisterChairStockSurfaces.ellipsoid(
                         "foot.$index.$role", nativeVector(x + dx, y + dy, paw.metres(z)),
-                        paw[radii].chairVector(), segments, rings,
+                        paw.get(radii).chairVector(), segments, rings,
                     )
                 add(part("heel", 0.0, 0.0, schema.heelZ, schema.heelRadii))
                 for ((toe, offset) in offsets.withIndex()) {
@@ -142,16 +142,16 @@ internal class MinisterChairLegPlan(
     /** Blend width and depth at the original ordinal, keeping four different outward sweeps. */
     private fun cabriole(index: Int, x: Double, y: Double): ChairFramePiece {
         val schema = fields.legFields
-        val xz = leg[schema.centreXz].map { ChairProfilePoint(it[0].inMeters(), it[1].inMeters()) }
-        val dy = leg[schema.centreY].map { it.inMeters() }
-        val widths = leg[schema.widths].map { it.inMeters() }
-        val depths = leg[schema.depths].map { it.inMeters() }
+        val xz = leg.get(schema.centreXz).map { ChairProfilePoint(it[0].inMeters(), it[1].inMeters()) }
+        val dy = leg.get(schema.centreY).map { it.inMeters() }
+        val widths = leg.get(schema.widths).map { it.inMeters() }
+        val depths = leg.get(schema.depths).map { it.inMeters() }
         require(xz.size == dy.size && xz.size == widths.size && xz.size == depths.size)
         val signX = if (x > 0) 1.0 else -1.0
         val signY = if (y > 0) 1.0 else -1.0
         val controls = xz.zip(dy).map { (point, offsetY) -> nativeVector(x + signX * point.x, y + signY * offsetY, point.z) }
         val path = ministerChairPath(controls, samples) { DescriptorRowAccess.check(values) }
-        val sides = Math.toIntExact(leg[schema.segments])
+        val sides = Math.toIntExact(leg.get(schema.segments))
         require(sides >= 3)
 
         val vertices = path.flatMapIndexed { row, point ->
@@ -171,8 +171,8 @@ internal class MinisterChairLegPlan(
     /** Generate the relief leaves in local X/Z before fitting every vertex to that leg's surface. */
     private fun legLeaves(index: Int, x: Double, y: Double): List<ChairSurfaceFit> {
         val schema = fields.legFields
-        val count = Math.toIntExact(leg[schema.leafCount])
-        val factors = leg[schema.leafDrop].map { it.value }
+        val count = Math.toIntExact(leg.get(schema.leafCount))
+        val factors = leg.get(schema.leafDrop).map { it.value }
         require(factors.size == count)
         val signX = if (x > 0) 1.0 else -1.0
         return List(count) { leaf ->
