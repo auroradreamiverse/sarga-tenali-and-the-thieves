@@ -1,17 +1,22 @@
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
 
-// Tentative SDK authoring; no build or native execution is claimed.
 plugins { id("aurora.dreamiverse.sarga") }
+
+group = "artwork.thenali.components"
+version = "1.0.0"
 
 sarga {
     targets.register("components") {
         kind.set(TargetKind.LIBRARY)
-        apiLibraries.add(GradleLibraries.project(":components:support:geometry:architecture", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:support:geometry:roofing", "components"))
+        libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-roof-complete-ceiling", "1.0.0"))
+        providerClass.set("artwork.thenali.assemblies.roof_complete_ceiling.RoofCompleteCeilingProvider")
+        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:roofs:roof-framed-bay", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:models:architecture:roofs:roof-transverse-beam", "components"))
         apiLibraries.add(GradleLibraries.project(":components:support:reference-images", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-blue-painting-texture", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-red-painting-texture", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:textures:timber:roof-timber-grain-texture", "components"))
+        extensions.add(GradleExtensions.project("artwork.thenali.assemblies.roof_complete_ceiling.RoofCompleteCeilingLibrary",
+            "artwork.thenali.court-roof-complete-ceiling", "1.0.0"))
     }
 }
