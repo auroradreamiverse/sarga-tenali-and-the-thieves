@@ -1,0 +1,139 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/**
+ * Project the rounded seam onto the triangles of this actual evaluated
+ * cushion. Transfer the resulting silk tube from Blender's native Curve
+ * conversion into the private mesh and keep the transient IDs scoped.
+ */
+internal suspend fun buildSideChairPiping(
+    art: BlenderArtwork,
+    frame: RoyalSideChairFrame,
+    surface: ArtworkObject,
+    material: ArtworkMaterial,
+    root: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    bevelSegments: Int,
+    curveResolution: Long,
+    properties: RoleProperties,
+): ArtworkObject {
+    val guides = frame.seatSeam(bevelSegments)
+    val empty = MeshData(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+    val piping = art.createMesh(empty, CoordinateSpaceId("local"), role, root, listOf(material), properties)
+    art.details.editOwnedGeometry(SpecList.of(surface, piping), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, objects, coordinates ->
+        require(coordinates == NativeCoordinatePolicy.Metres)
+        val native = SideChairPipingPlan(plan, origin)
+        native.fit(objects[0], objects[1], guides, frame, curveResolution)
+    })
+    art.topology.finishClosed(piping, sideChairClosedMeshFinish)
+    return piping
+}
+
+private class SideChairPipingPlan(private val plan: BlenderScriptPlan.Builder, private val origin: BlenderScriptOrigin) {
+    private val native = SideChairNativeCalls(plan, origin)
+
+    fun fit(cushion: BlenderScriptRef<*>, piping: BlenderScriptRef<*>, guides: List<Vec3>, frame: RoyalSideChairFrame,
+        resolution: Long) = with(native) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        val data = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "data"))
+        val curves = read(data, "curves")
+        val meshes = read(data, "meshes")
+        val objects = read(data, "objects")
+        val scope = plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.CleanupStack))
+
+        plan.withApiScope(origin, scope) { stack ->
+            call(read(context, "view_layer"), "update")
+            val graph = call(context, "evaluated_depsgraph_get")
+            val observed = call(cushion, "evaluated_get", ref(graph))
+            val evaluated = call(observed, "to_mesh")
+            call(stack, "callback", ref(read(observed, "to_mesh_clear")))
+            call(evaluated, "calc_loop_triangles")
+
+            // BVHTree uses the evaluated world triangles, including the same native triangulation as the source.
+            val verts = builtin(BlenderScriptApiBuiltin.List)
+            val faces = builtin(BlenderScriptApiBuiltin.List)
+            val world = read(cushion, "matrix_world")
+            forEachApi(origin, read(evaluated, "vertices")) { vertex ->
+                val position = call(world, "__matmul__", ref(read(vertex, "co")))
+                call(verts, "append", ref(position))
+            }
+            forEachApi(origin, read(evaluated, "loop_triangles")) { triangle ->
+                val loop = builtin(BlenderScriptApiBuiltin.Tuple, ref(read(triangle, "vertices")))
+                call(faces, "append", ref(loop))
+            }
+            val factory = BlenderScriptApiTarget.Qualified(BlenderScriptApiModule.Mathutils,
+                listOf(BlenderScriptApiName("BVHTree"), BlenderScriptApiName("FromPolygons")),
+                submodule = listOf(BlenderScriptApiName("bvhtree")))
+            val tree = plan.callApi(origin, factory, arguments(
+                listOf(ref(verts), ref(faces)), mapOf("all_triangles" to bool(true), "epsilon" to number(0.0)),
+            ))
+
+            // Preserve the cyclic POLY centerline and the original equal curve and bevel resolution.
+            val curve = call(curves, "new", text("construction.side-chair.seam"), text("CURVE"))
+            call(stack, "callback", ref(read(curves, "remove")), ref(curve))
+            write(curve, "dimensions", text("3D"))
+            write(curve, "resolution_u", integer(resolution))
+            write(curve, "bevel_depth", number(frame.pipingRadius))
+            write(curve, "bevel_resolution", integer(resolution))
+            write(curve, "use_fill_caps", bool(true))
+            val spline = call(read(curve, "splines"), "new", text("POLY"))
+            write(spline, "use_cyclic_u", bool(true))
+            val points = read(spline, "points")
+            call(points, "add", integer(guides.lastIndex.toLong()))
+
+            for ((index, guide) in guides.withIndex()) {
+                val point = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Vector"), arguments(
+                    listOf(tuple(number(guide.x), number(guide.y), number(guide.z))),
+                ))
+                val hit = call(tree, "find_nearest", ref(point))
+                val position = item(hit, 0)
+                plan.requireApi(origin, position, "The measured silk seam missed its cushion")
+                val distance = item(hit, 3)
+                plan.requireApi(origin, call(distance, "__le__", number(frame.pipingLimit)),
+                    "The silk seam lies outside its measured cushion projection distance")
+                val lifted = call(position, "__add__", ref(call(item(hit, 1), "__mul__", number(frame.pipingLift))))
+                write(item(points, index), "co", tuple(
+                    ref(read(lifted, "x")), ref(read(lifted, "y")), ref(read(lifted, "z")), number(1.0),
+                ))
+            }
+
+            val destination = read(piping, "data")
+            val material = item(read(destination, "materials"), 0)
+            call(read(curve, "materials"), "append", ref(material))
+            val tube = call(objects, "new", ref(read(curve, "name")), ref(curve))
+            call(stack, "callback", ref(read(objects, "remove")), ref(tube), keywords = mapOf("do_unlink" to bool(true)))
+            call(read(read(read(context, "scene"), "collection"), "objects"), "link", ref(tube))
+            val tubeGraph = call(context, "evaluated_depsgraph_get")
+            val tubeSource = call(tube, "evaluated_get", ref(tubeGraph))
+            val tubeMesh = call(meshes, "new_from_object", ref(tubeSource),
+                keywords = mapOf("preserve_all_data_layers" to bool(true), "depsgraph" to ref(tubeGraph)))
+            call(stack, "callback", ref(read(meshes, "remove")), ref(tubeMesh))
+
+            withApiBMesh(origin) { transfer ->
+                call(transfer, "from_mesh", ref(tubeMesh))
+                call(transfer, "to_mesh", ref(destination))
+            }
+            call(destination, "update")
+        }
+    }
+
+}

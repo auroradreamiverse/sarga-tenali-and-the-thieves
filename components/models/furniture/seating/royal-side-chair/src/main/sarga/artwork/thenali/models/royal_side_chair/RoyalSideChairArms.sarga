@@ -1,0 +1,352 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Construct the anterior and rear scrolls from the actual measured stations.
+ * Both chairs use the same support and upholstery route. Their distinct
+ * terminal carvings and fittings remain independently authored.
+ */
+internal class RoyalSideChairArms(
+    private val art: BlenderArtwork,
+    private val source: ConfigurationRecord,
+    private val keys: RoyalSideChairArmGeometry,
+    private val frame: RoyalSideChairFrame,
+    private val variant: SideChairVariant,
+    private val root: OwnedCollectionRef,
+    private val gilt: ArtworkMaterial,
+    private val cloth: RoyalSideChairCloth,
+    private val ornaments: RoyalSideChairDecoration,
+    resolution: ConfigurationRecord,
+    resolutionKeys: RoyalSideChairResolution,
+    region: ConfigurationRecord,
+    regionKeys: RoyalSideChairGiltRegion,
+    private val role: (String) -> CollectionFamilyRole,
+) {
+    private val pathSamples = Math.toIntExact(resolution.get(resolutionKeys.path))
+    private val across = Math.toIntExact(resolution.get(resolutionKeys.leafAcross))
+    private val recessAttribute = regionKeys.finishName(region)
+    private val frontX = metres(keys.frontX)
+    private val rearX = metres(keys.rearX)
+    private val capY = metres(keys.capY)
+    private val capZ = metres(keys.capZ)
+    private val tubeRadius = metres(keys.scrollRadius)
+    private val supportDepth = metres(keys.supportDepth)
+
+    suspend fun build(heartRadius: Double, ruby: suspend (String, Vec3) -> Unit) {
+        val frontSupports = linkedMapOf<Int, ArtworkObject>()
+        for (sign in listOf(-1, 1)) {
+            frontSupports[sign] = scroll(sign, rear = false)
+            scroll(sign, rear = true)
+            cloth.buildRoll(sign)
+            val cap = cap(sign)
+            val x = sign * frontX
+            val centre = sideChairNativePoint(x, capY + metres(keys.capDepth) / 2.0 - .001, capZ)
+            when (variant) {
+                SideChairVariant.Queen -> queenTerminal(sign, centre, heartRadius, ruby)
+                SideChairVariant.Priest -> priestTerminal(sign, centre, cap)
+            }
+            art.topology.finishClosed(cap, sideChairClosedMeshFinish)
+            lowerSpirals(sign)
+        }
+
+        if (variant == SideChairVariant.Priest) {
+            for ((sign, support) in frontSupports) priestLeaves(sign, support)
+        }
+    }
+
+    /**
+     * Interpolate the measured centreline by native chord distance and the
+     * independent widths by source sample ordinal. Close both skins and all
+     * four edge strips. The curves along the two sides remain editable.
+     */
+    private suspend fun scroll(sign: Int, rear: Boolean): ArtworkObject {
+        val label = if (rear) "rear" else "front"
+        val prefix = "arm.$sign.$label"
+        val x = sign * (if (rear) rearX else frontX)
+        val lift = metres(keys.supportLift)
+        val adjust = if (rear) metres(keys.rearAdjust) else 0.0
+        val stations = source.get(if (rear) keys.rearPath else keys.frontPath).map { yz ->
+            sideChairNativePoint(x, yz[0L].inMeters(), yz[1L].inMeters() + lift + adjust)
+        }
+        val controls = source.get(if (rear) keys.rearWidths else keys.frontWidths).map { it.inMeters() }
+        val path = sideChairMeasuredPath(stations, pathSamples, ::checkActive)
+        val widths = List(path.size) { index ->
+            val t = index.toDouble() / path.lastIndex * controls.lastIndex
+            val a = t.toInt()
+            val b = minOf(a + 1, controls.lastIndex)
+            controls[a] * (1.0 - (t - a)) + controls[b] * (t - a)
+        }
+        val name = "$prefix.closed_scroll"
+        val mesh = sweptStock(name, path, widths)
+        val part = createSideChairMesh(art, mesh, role(name), root, gilt)
+        art.details.editOwnedGeometry(SpecList.of(part), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = RoyalSideChairFramePlan(plan, origin)
+            native.initialMetricUv(native.mesh(meshes.single()))
+        })
+        art.topology.finishClosed(part, sideChairClosedMeshFinish)
+
+        for (side in listOf(-1, 1)) {
+            val offset = sideChairNativePoint(side * supportDepth, 0.0, 0.0)
+            val points = path.map { it.storedPlus(offset) }
+            ornaments.tube("$prefix.edge.$side", points, tubeRadius, cyclic = false, smooth = true)
+        }
+        return part
+    }
+
+    private fun sweptStock(name: String, path: List<Vec3>, widths: List<Double>): RoyalSideChairStockMesh {
+        val normal = Vec3(1.0, 0.0, 0.0)
+        val columns = Math.incrementExact(across)
+        val half = Math.multiplyExact(path.size, columns)
+        val points = ArrayList<Vec3>(Math.multiplyExact(2, half))
+        for (face in listOf(1, -1)) {
+            for ((row, point) in path.withIndex()) {
+                checkActive()
+                val a = path[maxOf(row - 1, 0)]
+                val b = path[minOf(row + 1, path.lastIndex)]
+                val tangent = b.storedMinus(a).storedUnit()
+                val side = tangent.storedCross(normal).storedUnit()
+                val outward = side.storedCross(tangent).storedUnit()
+
+                for (column in 0..across) {
+                    val u = -1.0 + 2.0 * column / across
+                    val lateral = side.storedScale(widths[row]).storedScale(u).storedDivide(2.0)
+                    val raised = outward.storedScale(face * supportDepth * (1.0 - .85 * abs(u)))
+                    points.add(point.storedPlus(lateral).storedPlus(raised))
+                }
+            }
+        }
+
+        val faces = buildList {
+            for (face in 0..1) {
+                for (row in 0 until path.lastIndex) {
+                    for (column in 0 until across) {
+                        val a = face * half + row * columns + column
+                        val quad = listOf(a, a + 1, a + columns + 1, a + columns)
+                        add(if (face == 0) quad else quad.reversed())
+                    }
+                }
+            }
+            for (row in 0 until path.lastIndex) {
+                for (column in listOf(0, across)) {
+                    val a = row * columns + column
+                    val b = a + columns
+                    add(listOf(a, b, b + half, a + half))
+                }
+            }
+            for (row in listOf(0, path.lastIndex)) {
+                for (column in 0 until across) {
+                    val a = row * columns + column
+                    add(listOf(a, a + half, a + half + 1, a + 1))
+                }
+            }
+        }
+        return RoyalSideChairStockMesh(name, points, faces)
+    }
+
+    private suspend fun cap(sign: Int): ArtworkObject {
+        val radius = metres(keys.capRadius)
+        val depth = metres(keys.capDepth)
+        val profile = listOf(
+            SideChairProfilePoint(radius * .94, -depth / 2.0),
+            SideChairProfilePoint(radius, -depth * .30),
+            SideChairProfilePoint(radius, depth * .30),
+            SideChairProfilePoint(radius * .94, depth / 2.0),
+        )
+        val cap = ornaments.cap("arm.$sign.front_cap", profile)
+        ornaments.placeData(cap, Vec3(sign * frontX, capY, capZ), "X", PI / 2.0, recessAttribute to scalar(keys.capRecess))
+        return cap
+    }
+
+    /** The queen cap uses rotated ellipsoid petals around a gilded heart and its own ruby setting. */
+    private suspend fun queenTerminal(sign: Int, centre: Vec3, heartRadius: Double, ruby: suspend (String, Vec3) -> Unit) {
+        val count = source.get(keys.terminalPetals)
+        val radii = source.get(keys.terminalPetalRadii)
+        val dimensions = Vec3(radii[0L].inMeters(), radii[1L].inMeters(), radii[2L].inMeters())
+        val offset = metres(keys.terminalPetalOffset)
+        for (petal in 0L until count) {
+            val angle = 2.0 * PI * petal / count
+            val at = centre.storedPlus(sideChairNativePoint(offset * sin(angle), 0.0, offset * cos(angle)))
+            val mesh = ornaments.ellipsoid("arm.$sign.terminal_rosette.petal.$petal", sideChairOrigin, dimensions,
+                ornaments.smallSegments, ornaments.smallRings)
+            ornaments.placeData(mesh, at, "Y", angle)
+            art.topology.finishClosed(mesh, sideChairClosedMeshFinish)
+        }
+        val heart = ornaments.ellipsoid("arm.$sign.terminal_rosette.heart", centre, Vec3(heartRadius, heartRadius, heartRadius),
+            ornaments.smallSegments, ornaments.smallRings)
+        art.topology.finishClosed(heart, sideChairClosedMeshFinish)
+        ruby("arm.$sign.terminal_ruby", centre.storedPlus(sideChairNativePoint(0.0, .003, 0.0)))
+    }
+
+    /** The priest cap uses actual closed leaf castings and a volute projected onto the cap. */
+    private suspend fun priestTerminal(sign: Int, centre: Vec3, cap: ArtworkObject) {
+        val count = source.get(keys.capLeafCount)
+        val length = metres(keys.capLeafLength)
+        val width = metres(keys.capLeafWidth)
+        val depth = metres(keys.capLeafDepth)
+        val spacing = metres(keys.capLeafSpacing)
+        val zAxis = Vec3(0.0, 0.0, 1.0)
+        for (index in 0L until count) {
+            val at = centre.storedPlus(sideChairNativePoint((index - (count - 1) / 2.0) * spacing, 0.0, -length / 2.0))
+            val leaf = ornaments.leaf("arm.$sign.cap_cast_leaf.$index", at, zAxis, length, width, depth, frame.leafCurl)
+            art.topology.finishClosed(leaf, sideChairClosedMeshFinish)
+        }
+
+        val x = sign * frontX + sign * .5
+        val guides = spiral(x, capY, capZ, metres(keys.capVoluteRadius), scalar(keys.capVoluteTurns),
+            Math.toIntExact(source.get(keys.capVoluteSamples)), .92)
+        val tube = ornaments.tube("arm.$sign.actual_cap_volute", guides, tubeRadius, cyclic = false, smooth = false)
+        val lift = metres(keys.capVoluteLift)
+        art.details.editOwnedGeometry(SpecList.of(cap, tube), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            RoyalSideChairArmFitting(plan, origin).volute(meshes[0], meshes[1], sign, lift)
+        })
+    }
+
+    private suspend fun lowerSpirals(sign: Int) {
+        val centre = source.get(keys.spiralCentre)
+        val y = centre[0L].inMeters()
+        val z = centre[1L].inMeters()
+        val radius = metres(keys.spiralRadius)
+        val turns = scalar(keys.spiralTurns)
+        val samples = Math.toIntExact(source.get(keys.spiralSteps))
+        for (side in listOf(-1, 1)) {
+            val x = sign * frontX + side * (supportDepth - .001)
+            ornaments.tube("arm.$sign.lower_spiral.$side", spiral(x, y, z, radius, turns, samples, .9),
+                tubeRadius, cyclic = false, smooth = true)
+        }
+    }
+
+    private fun spiral(x: Double, y: Double, z: Double, radius: Double, turns: Double, count: Int, reduction: Double): List<Vec3> =
+        List(count) { index ->
+            val t = index.toDouble() / (count - 1)
+            val angle = t * turns * 2.0 * PI
+            val r = radius * (1.0 - reduction * t)
+            sideChairNativePoint(x, y + r * cos(angle), z + r * sin(angle))
+        }
+
+    /** Each carved priest leaf takes its root and every skin point from the same real support object. */
+    private suspend fun priestLeaves(sign: Int, support: ArtworkObject) {
+        val x = sign * frontX
+        val embed = metres(keys.fittedLeafEmbed)
+        val dimensions = Vec3(metres(keys.fittedLeafLength), metres(keys.fittedLeafWidth), metres(keys.fittedLeafDepth))
+        val properties = roleProperties(
+            property("actual_support_entity", NativeMetadataType.Text, constant(variant.entity + ".arm.$sign.front.closed_scroll")),
+            property("actual_surface_embed_m", NativeMetadataType.Scalar, constant(FiniteScalar(embed))),
+        )
+
+        for ((index, height) in source.get(keys.fittedLeafZ).withIndex()) {
+            val z = height.inMeters()
+            val axis = sideChairNativePoint(if (index % 2 == 0) .25 else -.25, 0.0, 1.0).storedUnit()
+            val leaf = ornaments.leaf("arm.$sign.actual_fitted_leaf.$index", sideChairNativePoint(x, 0.0, z), axis,
+                dimensions.x, dimensions.y, dimensions.z, frame.leafCurl, properties)
+            art.details.editOwnedGeometry(SpecList.of(support, leaf), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+                require(coordinates == NativeCoordinatePolicy.Metres)
+                RoyalSideChairArmFitting(plan, origin).leaf(meshes[0], meshes[1], x, z, embed)
+            })
+            art.topology.finishClosed(leaf, sideChairClosedMeshFinish)
+        }
+    }
+
+    private fun metres(key: SchemaField<Length>) = source.get(key).inMeters()
+    private fun scalar(key: SchemaField<FiniteScalar>) = source.get(key).value
+    private fun checkActive() = DescriptorRowAccess.check(art.measurements)
+}
+
+/** The source uses Vector's Float32 stores between successive geometric operations. */
+private fun Vec3.storedPlus(other: Vec3) = sideChairNativePoint(x + other.x, y + other.y, z + other.z)
+private fun Vec3.storedMinus(other: Vec3) = sideChairNativePoint(x - other.x, y - other.y, z - other.z)
+private fun Vec3.storedScale(value: Double) = value.toFloat().toDouble().let { sideChairNativePoint(x * it, y * it, z * it) }
+private fun Vec3.storedDivide(value: Double) = value.toFloat().toDouble().let { sideChairNativePoint(x / it, y / it, z / it) }
+private fun Vec3.storedUnit() = storedDivide(sideChairChord(sideChairOrigin, this))
+private fun Vec3.storedCross(other: Vec3) = Vec3(
+    (y.toFloat() * other.z.toFloat() - z.toFloat() * other.y.toFloat()).toDouble(),
+    (z.toFloat() * other.x.toFloat() - x.toFloat() * other.z.toFloat()).toDouble(),
+    (x.toFloat() * other.y.toFloat() - y.toFloat() * other.x.toFloat()).toDouble(),
+)
+
+/** Fit the priest's volutes and leaves using the authored Blender object rays. */
+private class RoyalSideChairArmFitting(private val plan: BlenderScriptPlan.Builder, private val origin: BlenderScriptOrigin) {
+    private val native = SideChairNativeCalls(plan, origin)
+
+    fun volute(cap: BlenderScriptRef<*>, tube: BlenderScriptRef<*>, sign: Int, lift: Double) = with(native) {
+        updateView()
+        val direction = vector(Vec3(-sign.toDouble(), 0.0, 0.0))
+        val spline = item(read(mesh(tube), "splines"), 0)
+        plan.forEachApi(origin, read(spline, "points")) { point ->
+            val guide = read(point, "co")
+            val start = vector(ref(item(guide, 0)), ref(item(guide, 1)), ref(item(guide, 2)))
+            val result = ray(cap, start, direction, 1.0, "The rolled cap missed its measured volute")
+            val hit = item(result, 1)
+            val normal = item(result, 2)
+            val lifted = call(hit, "__add__", ref(call(normal, "__mul__", number(lift))))
+            write(point, "co", tuple(ref(read(lifted, "x")), ref(read(lifted, "y")), ref(read(lifted, "z")), number(1.0)))
+        }
+    }
+
+    fun leaf(support: BlenderScriptRef<*>, leaf: BlenderScriptRef<*>, x: Double, z: Double, embed: Double) = with(native) {
+        updateView()
+        val direction = vector(Vec3(0.0, -1.0, 0.0))
+        val root = ray(support, vector(Vec3(x, 2.0, z)), direction, 4.0, "The measured priest arm leaf has no support root")
+        val centre = vector(number(x), ref(call(read(item(root, 1), "y"), "__sub__", number(embed))), number(z))
+        val centerY = read(centre, "y")
+        val mesh = mesh(leaf)
+        val vertices = read(mesh, "vertices")
+
+        // Store the original Y centre first so the UV chart and per-vertex offset use Blender's same coordinates.
+        plan.forEachApi(origin, vertices) { vertex ->
+            val point = read(vertex, "co")
+            write(point, "y", ref(call(read(point, "y"), "__add__", ref(centerY))))
+        }
+        call(mesh, "update")
+        RoyalSideChairFramePlan(plan, origin).initialMetricUv(mesh)
+        plan.forEachApi(origin, read(mesh, "vertices")) { vertex ->
+            val point = read(vertex, "co")
+            val start = vector(ref(read(point, "x")), number(2.0), ref(read(point, "z")))
+            val result = ray(support, start, direction, 4.0, "A priest arm leaf vertex missed its own support")
+            val offset = call(read(point, "y"), "__sub__", ref(centerY))
+            val hitY = read(item(result, 1), "y")
+            val laid = call(hitY, "__add__", ref(offset))
+            write(point, "y", ref(call(laid, "__sub__", number(embed))))
+        }
+        call(mesh, "update")
+    }
+
+    private fun ray(target: BlenderScriptRef<*>, originPoint: BlenderScriptRef<*>, direction: BlenderScriptRef<*>,
+        distance: Double, failure: String): BlenderScriptRef<*> = with(native) {
+        val cast = call(target, "ray_cast", ref(originPoint), ref(direction), keywords = mapOf("distance" to number(distance)))
+        plan.requireApi(origin, item(cast, 0), failure)
+        cast
+    }
+
+    private fun updateView() = with(native) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        call(read(context, "view_layer"), "update")
+    }
+}

@@ -1,0 +1,255 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanOperation
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeasuredEdgeFinishSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import java.math.BigInteger
+
+private const val sideChairBevelName = "Owned measured edge profile"
+private const val sideChairNormalName = "Preserve planar normal field"
+
+/** The saved gilt material reads this constant mesh-owned patina independently of cloth regions. */
+class RoyalSideChairGiltRegion : ConfigurationSchema() {
+    val attribute = required("attribute", StringType(1L))
+    val type = required("type", StringType(1L))
+    val domain = required("domain", StringType(1L))
+    val minimum = required("minimum", sideChairScalar)
+    val maximum = required("maximum", sideChairScalar)
+    val defaultValue = required("default_missing_value", sideChairScalar)
+    val gilt = required("gilding_value", sideChairScalar)
+    val deep = required("deep_recess_value", sideChairScalar)
+
+    init { metadata("policy") }
+
+    internal fun finishName(value: ConfigurationRecord): String {
+        require(value.get(type) == "FLOAT" && value.get(domain) == "POINT")
+        return value.get(attribute)
+    }
+}
+
+/**
+ * The rails are built before the carved feet, and the corner stocks and
+ * raked back follow them. The Boolean cutter belongs to the native operation
+ * and is consumed before any public chair members are emitted.
+ */
+internal class RoyalSideChairNativeFrame(
+    private val art: BlenderArtwork,
+    private val frame: RoyalSideChairFrame,
+    private val root: OwnedCollectionRef,
+    private val gilt: ArtworkMaterial,
+    private val silk: ArtworkMaterial,
+    private val cloth: RoyalSideChairCloth,
+    region: ConfigurationRecord,
+    regionKeys: RoyalSideChairGiltRegion,
+    bevelSegments: Long,
+    private val role: (String) -> CollectionFamilyRole,
+) {
+    private val access = DescriptorRowAccess.context(art.measurements)
+    private val registry = requireNotNull(access.registry)
+    private val recessAttribute = regionKeys.finishName(region)
+    private val segments = ArtistValues.literal(NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(bevelSegments))),
+        Types.nativeIntegerAssignment, registry, access)
+
+    suspend fun railsAndDeck() {
+        for (part in frame.rails()) edgedGilt(part)
+        edgedGilt(frame.deck())
+    }
+
+    suspend fun cornersAndBack() {
+        for (part in frame.corners()) edgedGilt(part)
+        buildOpenBack()
+        for (part in frame.backCushions()) {
+            val cushion = createSideChairMesh(art, part.stockMesh(), role(part.role), root, silk, cloth.silkProperties(), FaceShade.Flat)
+            edit(cushion) { native, _, _, target, _ -> native.initialMetricUv(native.mesh(target)) }
+
+            // The poly stock gets its editable stack before the Y shear. Silk then bakes that stack on the raked shape.
+            finishEdges(cushion, part.edgeRound)
+            val lift = requireNotNull(part.backLift)
+            edit(cushion) { native, _, _, target, _ ->
+                native.rake(native.mesh(target), frame, lift)
+            }
+            art.topology.finishClosed(cushion, sideChairClosedMeshFinish)
+            if (part.edgeRound != 0.0) edit(cushion) { native, _, _, target, _ -> native.applyEdgeStack(target) }
+            art.topology.finishClosed(cushion, sideChairClosedMeshFinish)
+            cloth.markSilk(cushion)
+        }
+    }
+
+    /** The measured stock remains an independently editable gilt member with its original modifier names. */
+    private suspend fun edgedGilt(part: SideChairFramePart) {
+        val stock = reserve(part, gilt)
+        edit(stock) { native, _, _, target, _ ->
+            val mesh = native.mesh(target)
+            native.initialMetricUv(mesh)
+            part.giltRecess?.let { native.uniformFinish(mesh, recessAttribute, it) }
+        }
+        finishEdges(stock, part.edgeRound)
+        art.topology.finishClosed(stock, sideChairClosedMeshFinish)
+    }
+
+    /**
+     * Cut the raked wood with the independent expanded inner contour.
+     * Finish only the persistent frame and preserve its open central aperture.
+     */
+    private suspend fun buildOpenBack() {
+        val stock = frame.backFrame()
+        val target = reserve(stock, gilt)
+        val cutter = frame.aperture()
+        val cutMesh = captureSideChairMesh(art.measurements, cutter.stockMesh(), FaceShade.Flat)
+        edit(target) { native, plan, origin, obj, coordinates ->
+            val stockMesh = native.mesh(obj)
+            native.initialMetricUv(stockMesh)
+            native.rake(stockMesh, frame, requireNotNull(stock.backLift))
+            plan.finishClosedMesh(origin, obj, sideChairClosedMeshFinish, coordinates)
+
+            val data = plan.mesh(origin, NativeName("construction.back.aperture.mesh"), cutMesh, coordinates)
+            val operand = plan.objectFromMesh(origin, cutter.role, data)
+            native.rake(native.mesh(operand), frame, requireNotNull(cutter.backLift))
+            plan.finishClosedMesh(origin, operand, sideChairClosedMeshFinish, coordinates)
+            plan.meshBoolean(origin, obj, operand, "Actual closed back-frame aperture", BooleanOperation.Difference,
+                BooleanSolver.Manifold, ModifierDisposition.Apply, dispose = true)
+            plan.finishClosedMesh(origin, obj, sideChairClosedMeshFinish, coordinates)
+            native.uniformFinish(native.mesh(obj), recessAttribute, requireNotNull(stock.giltRecess))
+        }
+        finishEdges(target, frame.frameBevel)
+        art.topology.finishClosed(target, sideChairClosedMeshFinish)
+    }
+
+    private suspend fun reserve(part: SideChairFramePart, material: ArtworkMaterial): ArtworkObject =
+        createSideChairMesh(art, part.stockMesh(), role(part.role), root, material, shade = FaceShade.Flat)
+
+    private fun SideChairFramePart.stockMesh() = RoyalSideChairStockMesh(role, vertices, faces)
+
+    private suspend fun finishEdges(objectRef: ArtworkObject, radius: Double) {
+        if (radius == 0.0) return
+        val width = ArtistValues.literal(Length.meters(radius), Types.length, registry, access)
+        art.details.finishEdges(objectRef, MeasuredEdgeFinishSpec(width, segments,
+            ArtistValues.literal(sideChairBevelName), ArtistValues.literal(sideChairNormalName)))
+    }
+
+    private suspend fun edit(
+        target: ArtworkObject,
+        edit: (RoyalSideChairFramePlan, BlenderScriptPlan.Builder, BlenderScriptOrigin,
+            BlenderScriptRef<BlenderScriptValue.Object>, NativeCoordinatePolicy) -> Unit,
+    ) = art.details.editOwnedGeometry(SpecList.of(target), OwnedNativeGeometryPlan.withMaterialSlots { builder, origin, meshes, coordinates ->
+        require(coordinates == NativeCoordinatePolicy.Metres)
+        edit(RoyalSideChairFramePlan(builder, origin), builder, origin, meshes.single(), coordinates)
+    })
+}
+
+/** The loaded mesh and modifier stack stay in the same Blender workspace from first UV to final finish. */
+internal class RoyalSideChairFramePlan(private val plan: BlenderScriptPlan.Builder, private val origin: BlenderScriptOrigin) {
+    private val native = SideChairNativeCalls(plan, origin)
+
+    fun mesh(target: BlenderScriptRef<*>) = native.mesh(target)
+    fun uniformFinish(mesh: BlenderScriptRef<*>, name: String, value: Double) = native.uniformFinish(mesh, name, value)
+
+    /**
+     * Recalculate face normals before charting each face. Project onto the
+     * two surviving axes, giving X precedence on an equal absolute normal.
+     */
+    fun initialMetricUv(mesh: BlenderScriptRef<*>) = with(native) {
+        plan.withApiBMesh(origin) { body ->
+            call(body, "from_mesh", ref(mesh))
+            val faces = builtin(BlenderScriptApiBuiltin.List, ref(read(body, "faces")))
+            plan.callApi(origin, qualified(BlenderScriptApiModule.Bmesh, "ops", "recalc_face_normals"),
+                arguments(listOf(ref(body)), mapOf("faces" to ref(faces))))
+            call(body, "to_mesh", ref(mesh))
+        }
+        call(mesh, "update")
+
+        val layers = read(mesh, "uv_layers")
+        val name = text("metric UV metres")
+        plan.whenApi(origin, call(call(layers, "__contains__", name), "__eq__", bool(false))) {
+            call(layers, "new", keywords = mapOf("name" to name))
+        }
+        val layer = item(layers, name)
+        val uv = read(layer, "data")
+        val loops = read(mesh, "loops")
+        val vertices = read(mesh, "vertices")
+        val firstAxis = builtin(BlenderScriptApiBuiltin.List, tuple(integer(0), integer(1)))
+        val secondAxis = builtin(BlenderScriptApiBuiltin.List, tuple(integer(1), integer(2)))
+        plan.forEachApi(origin, read(mesh, "polygons")) { polygon ->
+            val normal = read(polygon, "normal")
+            val x = call(item(normal, 0), "__abs__")
+            val y = call(item(normal, 1), "__abs__")
+            val z = call(item(normal, 2), "__abs__")
+            val dropX = call(call(x, "__ge__", ref(y)), "__and__", ref(call(x, "__ge__", ref(z))))
+            val dropY = call(y, "__ge__", ref(z))
+            val u = item(firstAxis, ref(dropX))
+            val v = item(secondAxis, ref(call(dropX, "__or__", ref(dropY))))
+            forEachApi(origin, read(polygon, "loop_indices")) { index ->
+                val loop = item(loops, ref(index))
+                val vertex = item(vertices, ref(read(loop, "vertex_index")))
+                val point = read(vertex, "co")
+                write(item(uv, ref(index)), "uv", tuple(ref(item(point, ref(u))), ref(item(point, ref(v)))))
+            }
+        }
+    }
+
+    /** Shear each existing mesh vertex along Y, retaining the original Z and UV corner chart. */
+    fun rake(mesh: BlenderScriptRef<*>, frame: RoyalSideChairFrame, lift: Double) = with(native) {
+        plan.forEachApi(origin, read(mesh, "vertices")) { vertex ->
+            val point = read(vertex, "co")
+            val offset = call(planeY(read(point, "z"), frame), "__add__", number(lift))
+            write(point, "y", ref(call(read(point, "y"), "__add__", ref(offset))))
+        }
+        call(mesh, "update")
+    }
+
+    fun planeY(z: BlenderScriptRef<*>, frame: RoyalSideChairFrame): BlenderScriptRef<*> = with(native) {
+        val delta = call(z, "__sub__", number(frame.backBaseZ))
+        val slope = call(delta, "__rmul__", number(frame.rake))
+        // Keep Python's baseY - rake * delta order without a reverse-subtraction protocol call.
+        call(call(slope, "__neg__"), "__add__", number(frame.backBaseY))
+    }
+
+    /** Bake just the two already authored modifiers with the active Blender view layer. */
+    fun applyEdgeStack(target: BlenderScriptRef<*>) = with(native) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        val viewLayer = read(context, "view_layer")
+        val objects = read(viewLayer, "objects")
+        val visible = call(objects, "__contains__", ref(read(target, "name")))
+        val sceneObjects = read(read(read(context, "scene"), "collection"), "objects")
+        plan.withApiScope(origin, builtin(BlenderScriptApiBuiltin.CleanupStack)) { cleanup ->
+            whenApi(origin, call(visible, "__eq__", bool(false))) {
+                call(sceneObjects, "link", ref(target))
+                call(cleanup, "callback", ref(read(sceneObjects, "unlink")), ref(target))
+                call(viewLayer, "update")
+            }
+            withApiContext(origin, mapOf(BlenderScriptApiName("object") to ref(target), BlenderScriptApiName("active_object") to ref(target))) {
+                for (name in listOf(sideChairBevelName, sideChairNormalName)) {
+                    callApiOperator(origin, BlenderScriptApiName("object"), BlenderScriptApiName("modifier_apply"),
+                        arguments(emptyList(), mapOf("modifier" to text(name))))
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,180 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Recorded dimensions and placements of the signed jewellery material regions. */
+class RoyalSideChairJewelleryMeasurements : ConfigurationSchema() {
+    val crestRuby = required("crest_ruby_width_height_m", sideChairMetrePair)
+    val apronRuby = required("apron_ruby_width_height_m", sideChairMetrePair)
+    val emeraldCount = required("emerald_count", IntegerType(0L))
+    val emerald = required("emerald_diameter_m", sideChairMetres)
+    val armRubyCount = required("arm_ruby_count", IntegerType(0L))
+    val armRuby = required("arm_ruby_diameter_m", sideChairMetres)
+    val pearlDiameter = required("border_pearl_diameter_m", sideChairMetres)
+    val pearlPitch = required("pearl_pitch_m", sideChairMetres)
+    val sideGemLift = required("side_gem_surface_lift_m", sideChairMetres)
+
+    init { metadata("gold_bezel_wall_m") }
+}
+
+/** Source controls for the stone rings, backing cups and gilded wire bezels. */
+class RoyalSideChairGemGeometry : ConfigurationSchema() {
+    val bezel = required("bezel_tube_m", sideChairMetres)
+    val cup = required("cup_depth_m", sideChairMetres)
+    val crestLift = required("gem_depth_m", sideChairMetres)
+    val segments = required("faceted_segments", IntegerType(3L))
+    val rings = required("gem_radius_y_fraction_rings", ListType(sideChairPixelPair, minimum = 2L))
+    val depthRatio = required("gem_depth_ratio_to_width", sideChairScalar)
+    val minimumDepth = required("minimum_gem_depth_m", sideChairMetres)
+    val flowerHeart = required("flower_centre_radius_m", sideChairMetres)
+    val rearMirror = required("rear_mirror", BooleanType())
+
+    init { metadata("flower_petals", "leaf_width_m", "leaf_length_m", "leaf_depth_m", "leaf_curl_m") }
+}
+
+internal class RoyalSideChairJewelFields(values: SchemaScope) {
+    private val dimensions = RecordType(RoyalSideChairJewelleryMeasurements::class)
+    private val stones = RecordType(RoyalSideChairGemGeometry::class)
+    val dims get() = dimensions.schema
+    val stonesKeys get() = stones.schema
+    val jewellery = values.required("jewellery", dimensions)
+    val geometry = values.required("ornament_geometry", stones)
+}
+
+internal data class SideChairGemParts(val stone: ArtworkObject, val cup: ArtworkObject, val bezel: ArtworkObject)
+
+/**
+ * The opaque bevelled cup and editable wire bezel are separate members.
+ * The visible gemstone remains a closed faceted body with a single pole
+ * at each end and the exact supplied material.
+ */
+internal class RoyalSideChairJewels(
+    private val art: BlenderArtwork,
+    private val root: OwnedCollectionRef,
+    private val materials: Map<String, ArtworkMaterial>,
+    private val ornaments: RoyalSideChairDecoration,
+    values: ConfigurationRecord,
+    fields: RoyalSideChairJewelFields,
+    private val role: (String) -> CollectionFamilyRole,
+) {
+    private val stoneKeys = fields.stonesKeys
+    private val geometry = values.get(fields.geometry)
+    private val dimensions = values.get(fields.jewellery)
+    private val dims = fields.dims
+    private val segments = Math.toIntExact(geometry.get(stoneKeys.segments))
+    private val bezel = geometry.get(stoneKeys.bezel).inMeters()
+    private val cupDepth = geometry.get(stoneKeys.cup).inMeters()
+    private val minimumDepth = geometry.get(stoneKeys.minimumDepth).inMeters()
+    private val ratio = geometry.get(stoneKeys.depthRatio).value
+    private val rings = geometry.get(stoneKeys.rings).drop(1).map { SideChairProfilePoint(it[0L].value, it[1L].value) }
+    val flowerHeart = geometry.get(stoneKeys.flowerHeart).inMeters()
+    val crestLift = geometry.get(stoneKeys.crestLift).inMeters() * .15
+    val rearMirror = geometry.get(stoneKeys.rearMirror)
+    val emerald = dimensions.get(dims.emerald).inMeters()
+    val pearlDiameter = dimensions.get(dims.pearlDiameter).inMeters()
+    val pearlPitch = dimensions.get(dims.pearlPitch).inMeters()
+    val sideGemLift = dimensions.get(dims.sideGemLift).inMeters()
+
+    suspend fun crestRuby(centre: Vec3, name: String = "back.crest_ruby"): SideChairGemParts {
+        val shape = dimensions.get(dims.crestRuby)
+        return gem(name, centre, shape[0L].inMeters(), shape[1L].inMeters(), "ruby", teardrop = true)
+    }
+
+    suspend fun apronRuby(centre: Vec3): SideChairGemParts {
+        val shape = dimensions.get(dims.apronRuby)
+        return gem("apron.front_ruby", centre, shape[0L].inMeters(), shape[1L].inMeters(), "ruby", teardrop = true)
+    }
+
+    suspend fun armRuby(name: String, centre: Vec3) {
+        val diameter = dimensions.get(dims.armRuby).inMeters()
+        gem(name, centre, diameter, diameter, "ruby", teardrop = false)
+    }
+
+    suspend fun emerald(name: String, centre: Vec3, height: Double = emerald, teardrop: Boolean = false): SideChairGemParts =
+        gem(name, centre, emerald, height, "emerald", teardrop)
+
+    private suspend fun gem(name: String, centre: Vec3, width: Double, height: Double, material: String,
+        teardrop: Boolean): SideChairGemParts {
+        require(width > 0.0 && height > 0.0)
+        val rx = width / 2.0
+        val rz = height / 2.0
+        val depth = maxOf(minimumDepth, width * ratio)
+        val profile = List(segments) { index ->
+            val theta = 2.0 * PI * index / segments
+            val v = cos(theta)
+            SideChairProfilePoint(sin(theta) * if (teardrop) 1.0 - .38 * v else 1.0, v)
+        }
+        val vertices = buildList {
+            add(translated(centre, 0.0, -depth, 0.0))
+            for ((fraction, y) in rings) {
+                for ((u, v) in profile) add(translated(centre, fraction * rx * u, y * depth, fraction * rz * v))
+            }
+            add(translated(centre, 0.0, depth, 0.0))
+        }
+        val faces = buildList {
+            for (index in 0 until segments) add(listOf(0, 1 + (index + 1) % segments, 1 + index))
+            for (ring in 0 until rings.lastIndex) {
+                for (index in 0 until segments) {
+                    val a = 1 + ring * segments + index
+                    val b = 1 + ring * segments + (index + 1) % segments
+                    add(listOf(a, b, b + segments, a + segments))
+                }
+            }
+            val last = 1 + rings.lastIndex * segments
+            for (index in 0 until segments) add(listOf(last + index, last + (index + 1) % segments, vertices.lastIndex))
+        }
+        val stoneName = "$name.stone"
+        val stone = createSideChairMesh(art, RoyalSideChairStockMesh(stoneName, vertices, faces), role(stoneName),
+            root, materials.getValue(material), roleProperties(
+                property("actual_closed_faceted_gemstone", NativeMetadataType.Boolean, constant(true)),
+            ), FaceShade.Flat)
+        art.details.editOwnedGeometry(SpecList.of(stone), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = RoyalSideChairFramePlan(plan, origin)
+            native.initialMetricUv(native.mesh(meshes.single()))
+        })
+        art.topology.finishClosed(stone, sideChairClosedMeshFinish)
+
+        val cup = ornaments.ellipsoid("$name.support_cup", translated(centre, 0.0, -cupDepth * .65, 0.0),
+            Vec3(rx + bezel, cupDepth, rz + bezel), ornaments.segments, ornaments.smallRings)
+        art.topology.finishClosed(cup, sideChairClosedMeshFinish)
+        val path = profile.map { (u, v) -> translated(centre, (rx + bezel) * u, depth * .20, (rz + bezel) * v) }
+        val wire = ornaments.tube("$name.bezel", path, bezel, cyclic = true, smooth = true)
+        return SideChairGemParts(stone, cup, wire)
+    }
+
+    /** Apply a baked side-gem pose to all three parts of the same setting. */
+    suspend fun align(parts: SideChairGemParts, centre: Vec3, yaw: Double) {
+        ornaments.placeData(parts.stone, centre, "Z", yaw)
+        ornaments.placeData(parts.cup, centre, "Z", yaw)
+        ornaments.placeData(parts.bezel, centre, "Z", yaw, curve = true)
+    }
+
+    private fun translated(centre: Vec3, x: Double, y: Double, z: Double): Vec3 {
+        val offset = sideChairNativePoint(x, y, z)
+        return sideChairNativePoint(centre.x + offset.x, centre.y + offset.y, centre.z + offset.z)
+    }
+}

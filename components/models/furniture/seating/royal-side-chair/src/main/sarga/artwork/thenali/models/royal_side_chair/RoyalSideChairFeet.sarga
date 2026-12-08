@@ -1,0 +1,248 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.EllipticProjectionDirection
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.EllipticSurfaceFitSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FittedLeafSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Size2
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.math.BigInteger
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+
+private val fitSpace = CoordinateSpaceId("world")
+
+/** Sampling counts shared by both variants of the family. */
+class RoyalSideChairResolution : ConfigurationSchema() {
+    val round = required("round_segments", IntegerType(3L))
+    val smallSegments = required("small_segments", IntegerType(3L))
+    val smallRings = required("small_rings", IntegerType(2L))
+    val beadSegments = required("bead_segments", IntegerType(3L))
+    val beadRings = required("bead_rings", IntegerType(2L))
+    val bevel = required("bevel_segments", sideChairPositiveCount)
+    val curve = required("curve_resolution", sideChairPositiveCount)
+    val leafSamples = required("leaf_length_samples", IntegerType(2L))
+    val leafAcross = required("leaf_width_samples", sideChairPositiveCount)
+    val path = required("path_samples_per_span", sideChairPositiveCount)
+}
+
+/** The measured lathe, flutes and independent lotus relief controls for one variant. */
+class RoyalSideChairFootCarving : ConfigurationSchema() {
+    val fluteCount = required("flute_count", sideChairPositiveCount)
+    val fluteDepth = required("flute_depth_m", sideChairMetres)
+    val flutePower = required("flute_power", sideChairScalar)
+    val profileSamples = required("samples_per_profile_span", sideChairPositiveCount)
+    val baseMoulding = required("base_moulding_z_m", ListType(sideChairMetres, minimum = 1L))
+    val mouldingRadius = required("moulding_radius_m", sideChairMetres)
+    val lotusCount = required("lotus_petal_count", IntegerType(0L))
+    val lotusRootZ = required("lotus_root_z_m", sideChairMetres)
+    val lotusLength = required("lotus_length_m", sideChairMetres)
+    val lotusWidth = required("lotus_width_m", sideChairMetres)
+    val lotusDepth = required("lotus_depth_m", sideChairMetres)
+    val lotusCurl = required("lotus_curl_m", sideChairMetres)
+    val lotusEmbed = required("lotus_surface_embed_m", sideChairMetres)
+    val lotusGuideRadius = required("lotus_guide_radius_m", sideChairMetres)
+    val lotusDistance = required("lotus_projection_distance_m", sideChairMetres)
+    val lotusTolerance = required("lotus_projection_tolerance_m", sideChairMetres)
+    val lotusIterations = required("lotus_projection_iterations", sideChairPositiveCount)
+
+    init { metadata("neck_moulding_z_fraction") }
+}
+
+internal class RoyalSideChairFootFields(values: SchemaScope) {
+    private val carvingType = RecordType(RoyalSideChairFootCarving::class)
+    val carvingKeys get() = carvingType.schema
+    val carving = values.required("foot_carving", carvingType)
+    val centres = values.required("foot_centres_xy_m", ListType(sideChairMetrePair, minimum = 4L, maximum = 4L))
+    val profile = values.required("foot_radius_z_profile_m", ListType(sideChairMetrePair, minimum = 2L))
+}
+
+private data class SideChairFootCentre(val x: Double, val y: Double)
+private data class SideChairLatheStation(val radius: Double, val z: Double)
+
+/**
+ * Build each independent fluted foot, then fit its lotus leaves against
+ * that actual closed foot. Mouldings remain cyclic Blender Bezier curves.
+ */
+internal class RoyalSideChairFeet(
+    private val art: BlenderArtwork,
+    values: ConfigurationRecord,
+    fields: RoyalSideChairFootFields,
+    resolution: ConfigurationRecord,
+    resolutionKeys: RoyalSideChairResolution,
+    private val root: OwnedCollectionRef,
+    private val gilt: ArtworkMaterial,
+    private val role: (String) -> CollectionFamilyRole,
+) {
+    private val context = DescriptorRowAccess.context(art.measurements)
+    private val registry = requireNotNull(context.registry)
+    private val keys = fields.carvingKeys
+    private val source = values.get(fields.carving)
+    private val centres = values.get(fields.centres).map { row ->
+        SideChairFootCentre(row[0L].inMeters(), row[1L].inMeters())
+    }
+    private val originalProfile = values.get(fields.profile).map { row ->
+        sideChairNativePoint(row[0L].inMeters(), 0.0, row[1L].inMeters())
+    }
+    private val segments = Math.toIntExact(resolution.get(resolutionKeys.round))
+    private val curveResolution = resolution.get(resolutionKeys.curve)
+    private val leafSamples = resolution.get(resolutionKeys.leafSamples)
+    private val leafAcross = resolution.get(resolutionKeys.leafAcross)
+    private val fluteCount = source.get(keys.fluteCount)
+    private val fluteDepth = source.get(keys.fluteDepth).inMeters()
+    private val flutePower = source.get(keys.flutePower).value
+
+    suspend fun build() {
+        val profile = measuredProfile()
+        val florets = source.get(keys.lotusCount)
+        val guideRadius = source.get(keys.lotusGuideRadius)
+        val mouldings = source.get(keys.baseMoulding)
+        for ((ordinal, centre) in centres.withIndex()) {
+            val prefix = "foot.$ordinal"
+            val foot = createSideChairMesh(
+                art, carveFoot(prefix, centre, profile), role("$prefix.profile"), root, gilt,
+                roleProperties(property("actual_carved_flute_count", NativeMetadataType.Integer, constant(fluteCount))),
+            )
+            art.topology.finishClosed(foot, sideChairClosedMeshFinish)
+            val leaf = SculpturalLeafSpec(
+                point(0.0, 0.0, 0.0), ArtistValues.scalarVector3(
+                    ArtistValues.scalar(0.0), ArtistValues.scalar(0.0), ArtistValues.scalar(-1.0),
+                ),
+                length(source.get(keys.lotusLength)), length(source.get(keys.lotusWidth)), length(source.get(keys.lotusDepth)),
+                length(source.get(keys.lotusCurl)), ArtistValues.literal(leafSamples), ArtistValues.literal(leafAcross),
+            )
+
+            // Each leaf is its own native object and uses the real fluted support, not a proxy tube.
+            for (index in 0L until florets) {
+                val fit = EllipticSurfaceFitSpec(
+                    point(centre.x, centre.y, 0.0),
+                    ArtistValues.literal(Size2(guideRadius, guideRadius), Types.size2, registry, context),
+                    ArtistValues.literal(Angle.radians(2.0 * PI * index / florets), Types.angle, registry, context),
+                    length(source.get(keys.lotusRootZ)), length(source.get(keys.lotusEmbed)), length(source.get(keys.lotusDistance)),
+                    length(source.get(keys.lotusTolerance)), ArtistValues.literal(source.get(keys.lotusIterations)),
+                    ArtistValues.literal(EllipticProjectionDirection.SurfaceNormal),
+                )
+                val fitted = art.details.fitLeaf(foot, FittedLeafSpec(leaf, fit), role("$prefix.actual_lotus_leaf.$index"), root, gilt)
+                art.topology.finishClosed(fitted, sideChairClosedMeshFinish)
+            }
+
+            // Select the original nearest sampled radius, preserving the first station on a tie.
+            for (index in mouldings.indices) {
+                val z = mouldings[index].inMeters()
+                val radius = profile.minBy { abs(it.z - z) }.radius
+                val points = SpecList.inline(List(segments) { column ->
+                    val theta = 2.0 * PI * column / segments
+                    CurveTubePointSpec(point(centre.x + radius * cos(theta), centre.y + radius * sin(theta), z))
+                })
+                val tube = CurveTubeSpec(points, length(source.get(keys.mouldingRadius)), ArtistValues.literal(true),
+                    ArtistValues.literal(NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(curveResolution))),
+                        Types.nativeIntegerAssignment, registry, context),
+                    ArtistValues.literal(NativeTubeSpline.AutoBezier))
+                art.forms.curveTube(tube).use { curve ->
+                    art.create(curve.withMaterial(gilt), role("$prefix.base_moulding.$index"), root)
+                }
+            }
+        }
+    }
+
+    /**
+     * Sample the profile in accumulated native chord length. As in the
+     * source builder, radius and Z are stored as Vector values before the
+     * lower radius and height bounds are applied.
+     */
+    private fun measuredProfile(): List<SideChairLatheStation> {
+        val samples = Math.toIntExact(source.get(keys.profileSamples))
+        return sideChairMeasuredPath(originalProfile, samples) { DescriptorRowAccess.check(art.measurements) }.map {
+            SideChairLatheStation(maxOf(.001, it.x), maxOf(0.0, it.z))
+        }
+    }
+
+    /**
+     * Keep the original N+1 vertices around each lathe ring and the pre-cut
+     * UV chart. Blender receives the same seam and polygon order and welds
+     * them after the flutes are cut.
+     */
+    private fun carveFoot(prefix: String, centre: SideChairFootCentre, profile: List<SideChairLatheStation>): RoyalSideChairStockMesh {
+        val columns = Math.addExact(segments, 1)
+        val count = Math.multiplyExact(profile.size, columns)
+        val vertices = ArrayList<Vec3>(count)
+        val uv = ArrayList<UV2>(count)
+        val origin = sideChairNativePoint(centre.x, centre.y, 0.0)
+        val top = profile.last().z
+        require(top > 0.0)
+
+        for ((radius, z) in profile) {
+            DescriptorRowAccess.check(art.measurements)
+            for (column in 0..segments) {
+                val azimuth = (column.toDouble() / segments - 0.5) * 2.0 * PI
+                val local = sideChairNativePoint(radius * cos(azimuth), radius * sin(azimuth), z)
+                val point = sideChairNativePoint(origin.x + local.x, origin.y + local.y, local.z)
+                val dx = point.x - centre.x
+                val dy = point.y - centre.y
+                val distance = hypot(dx, dy)
+                if (distance < 1e-6) {
+                    vertices.add(point)
+                } else {
+                    val theta = atan2(dy, dx)
+                    val envelope = maxOf(0.0, sin(PI * point.z / top)).pow(.65)
+                    val groove = maxOf(0.0, cos(fluteCount * theta)).pow(flutePower)
+                    val factor = (distance - fluteDepth * envelope * groove) / distance
+                    vertices.add(sideChairNativePoint(centre.x + dx * factor, centre.y + dy * factor, point.z))
+                }
+                uv.add(UV2(azimuth * radius, z))
+            }
+        }
+
+        val faces = buildList {
+            for (row in 0 until profile.lastIndex) {
+                for (column in 0 until segments) {
+                    val lower = row * columns + column
+                    val upper = lower + columns
+                    add(listOf(lower, lower + 1, upper + 1, upper))
+                }
+            }
+            add((segments - 1 downTo 0).toList())
+            add(List(segments) { profile.lastIndex * columns + it })
+        }
+        return RoyalSideChairStockMesh("$prefix.profile", vertices, faces, faces.flatMap { face -> face.map { uv[it] } })
+    }
+
+    private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+
+    private fun point(x: Double, y: Double, z: Double) =
+        ArtistValues.literal(Point3.meters(fitSpace, x, y, z), Types.point3, registry, context)
+}

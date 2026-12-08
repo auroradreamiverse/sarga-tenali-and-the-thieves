@@ -1,0 +1,136 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+
+internal val sideChairLocalSpace = CoordinateSpaceId("local")
+internal val sideChairClosedMeshFinish = ClosedMeshFinish(Length.meters(1e-7), Length.meters(1e-7), 1e-12)
+
+/** Make the exact cloth region available to the saved silk material after native cleanup. */
+class RoyalSideChairSilkRegion : ConfigurationSchema() {
+    val attribute = required("attribute", StringType(1L))
+    val type = required("type", StringType(1L))
+    val domain = required("domain", StringType(1L))
+    val minimum = required("minimum", sideChairScalar)
+    val maximum = required("maximum", sideChairScalar)
+    val defaultValue = required("default_missing_value", sideChairScalar)
+    val queenValue = required("queen_value", sideChairScalar)
+    val priestValue = required("priest_value", sideChairScalar)
+
+    init { metadata("policy") }
+}
+
+/** Submit authored polygon stock and its optional corner-domain chart without triangulating it. */
+internal suspend fun createSideChairMesh(
+    art: BlenderArtwork,
+    mesh: RoyalSideChairStockMesh,
+    role: CollectionFamilyRole,
+    parent: OwnedCollectionRef,
+    material: ArtworkMaterial,
+    properties: RoleProperties = RoleProperties.Empty,
+    shade: FaceShade = FaceShade.Smooth,
+): ArtworkObject {
+    val data = captureSideChairMesh(art.measurements, mesh, shade)
+    return art.createMesh(data, sideChairLocalSpace, role, parent, listOf(material), properties)
+}
+
+internal fun captureSideChairMesh(source: Measurements, mesh: RoyalSideChairStockMesh, shade: FaceShade): MeshData =
+    meshData(DescriptorRowAccess.storage(source), sideChairLocalSpace) {
+        vertices(mesh.vertices.size.toLong()) { index ->
+            val vertex = mesh.vertices[Math.toIntExact(index)]
+            Point3.meters(sideChairLocalSpace, vertex.x, vertex.y, vertex.z)
+        }
+        edges(0L) { error("Blender derives the stock edges from the supplied polygon loops.") }
+        faces(mesh.faces.size.toLong()) { index -> Face(mesh.faces[Math.toIntExact(index)], 0, shade) }
+        mesh.loopUv?.let { values ->
+            val uv = LargeSequence.borrowed(values.size.toLong(), { DescriptorRowAccess.check(source) }) {
+                values[Math.toIntExact(it)]
+            }
+            uvMaps(1L) { UVMap(NativeId("metric-uv"), uv, NativeName("metric UV metres")) }
+        }
+    }
+
+/**
+ * Create the seat and independent left and right rolls. The same saved
+ * material is attached to each object. Only the authored point attribute
+ * selects the queen silk or priest lotus pattern.
+ */
+internal class RoyalSideChairCloth(
+    private val art: BlenderArtwork,
+    private val pieces: RoyalSideChairUpholstery,
+    private val root: OwnedCollectionRef,
+    private val material: ArtworkMaterial,
+    private val variant: SideChairVariant,
+    private val silk: ConfigurationRecord,
+    private val silkFields: RoyalSideChairSilkRegion,
+    private val role: (String) -> CollectionFamilyRole,
+) {
+    /** Preserve construction order so the seam is fitted to the already finished seat. */
+    suspend fun buildSeat(frame: RoyalSideChairFrame, bevelSegments: Int, curveResolution: Long) {
+        val seat = build(pieces.seat())
+        val piping = buildSideChairPiping(art, frame, seat, material, root, role("upholstery.seat.actual_piping"),
+            bevelSegments, curveResolution, silkProperties())
+        markSilk(piping)
+    }
+
+    suspend fun buildRoll(side: Int) {
+        build(pieces.roll(side))
+    }
+
+    private suspend fun build(piece: RoyalSideChairStockMesh): ArtworkObject {
+        val surface = createSideChairMesh(art, piece, role(piece.role), root, material, silkProperties(metricLoft = true))
+        art.topology.finishClosed(surface, sideChairClosedMeshFinish)
+        markSilk(surface)
+        return surface
+    }
+
+    fun silkProperties(metricLoft: Boolean = false): RoleProperties {
+        val region = property("actual_numeric_upholstery_region", NativeMetadataType.Text, constant(variant.key))
+        return if (metricLoft) roleProperties(region,
+            property("actual_metric_loft_uv_from_evaluated_path_lengths", NativeMetadataType.Boolean, constant(true)))
+        else roleProperties(region)
+    }
+
+    /** Write the measured POINT/FLOAT channel on the completed solid without editing the saved material. */
+    suspend fun markSilk(surface: ArtworkObject) {
+        require(silk.get(silkFields.type) == "FLOAT" && silk.get(silkFields.domain) == "POINT")
+        val key = if (variant == SideChairVariant.Queen) silkFields.queenValue else silkFields.priestValue
+        val value = silk.get(key).value
+        require(value in silk.get(silkFields.minimum).value..silk.get(silkFields.maximum).value)
+        val name = silk.get(silkFields.attribute)
+
+        art.details.editOwnedGeometry(SpecList.of(surface), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = SideChairNativeCalls(plan, origin)
+            native.uniformFinish(native.mesh(meshes.single()), name, value)
+        })
+    }
+}

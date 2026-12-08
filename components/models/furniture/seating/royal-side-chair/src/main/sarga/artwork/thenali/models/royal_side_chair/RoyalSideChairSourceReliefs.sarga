@@ -1,0 +1,341 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.HexFormat
+import java.util.zip.InflaterInputStream
+import kotlin.math.cos
+import kotlin.math.sin
+
+private val reliefText = StringType(1L)
+
+/** Dimensions and byte pins of the two authored scalar fields for one physical casting. */
+class RoyalSideChairReliefSource : ConfigurationSchema() {
+    val kind = required("surface_kind", reliefText)
+    val origin = required("origin_px", ListType(IntegerType(), minimum = 2L, maximum = 2L))
+    val size = required("size_px", ListType(sideChairPositiveCount, minimum = 2L, maximum = 2L))
+    val mask = required("mask_zlib_base64", reliefText)
+    val heights = required("height_zlib_base64", reliefText)
+    val maskDigest = required("mask_sha256", reliefText)
+    val heightDigest = required("height_sha256", reliefText)
+    val imageDigest = required("source_sha256", reliefText)
+    val minimumDepth = required("minimum_depth_m", sideChairMetres)
+    val roundedDepth = required("rounded_depth_m", sideChairMetres)
+    val embed = required("backing_embed_m", sideChairMetres)
+    val activeCells = required("actual_source_mask_cells", sideChairPositiveCount)
+
+    init {
+        metadata(
+            "source_smoothing_radius_px", "background_estimation_radius_px", "height_contrast_bias_gray",
+            "height_contrast_span_gray", "occluded_field_repeat_from_px_y", "occluded_field_repeat_source_y_px", "policy",
+        )
+    }
+}
+
+/** Rear and side photographs supply distinct orthographic projections onto the actual rail. */
+class RoyalSideChairApronCamera : ConfigurationSchema() {
+    val scale = required("pixels_per_m", sideChairScalar)
+    val principalX = required("principal_x_px", sideChairScalar)
+    val principalY = required("principal_y_px", sideChairScalar)
+    val pitch = required("down_angle_deg", sideChairDegrees)
+    val emeraldPixels = required("corner_emerald_pixels", ListType(sideChairPixelPair, maximum = 2L))
+}
+
+internal enum class SideChairCastingFace(val key: String, val role: String, val mirrorRole: String? = null) {
+    Back("back", "back.source_casting", "rear.back.source_casting"),
+    Front("apron", "apron.1.source_casting"),
+    Rear("rear", "apron.-1.source_casting"),
+    Side("side", "apron.side.-1.source_casting", "apron.side.1.source_casting"),
+}
+
+internal class RoyalSideChairReliefFields(values: SchemaScope) {
+    private val sourceType = RecordType(RoyalSideChairReliefSource::class)
+    private val cameraType = RecordType(RoyalSideChairApronCamera::class)
+    val sourceKeys get() = sourceType.schema
+    val cameraKeys get() = cameraType.schema
+    val rearCamera = values.required("source_rear_camera", cameraType)
+    val sideCamera = values.required("source_side_camera", cameraType)
+    val records = SideChairCastingFace.entries.associateWith { values.scope("source_numeric_reliefs").required(it.key, sourceType) }
+}
+
+internal data class SideChairApronCamera(
+    val principalX: Double,
+    val principalY: Double,
+    val pixelsPerMetre: Double,
+    val sine: Double,
+    val cosine: Double,
+    val emeralds: List<SideChairProfilePoint>,
+) {
+    init { require(pixelsPerMetre > 0.0 && cosine != 0.0) }
+
+    /** Retain the actual observation, including the authored order of the emerald marks. */
+    constructor(source: ConfigurationRecord, keys: RoyalSideChairApronCamera) : this(
+        source.get(keys.principalX).value, source.get(keys.principalY).value, source.get(keys.scale).value,
+        sin(source.get(keys.pitch).inRadians()), cos(source.get(keys.pitch).inRadians()),
+        source.get(keys.emeraldPixels).map { row -> SideChairProfilePoint(row[0L].value, row[1L].value) },
+    )
+}
+
+internal data class SideChairCastDepth(val minimum: Double, val rounded: Double, val embed: Double) {
+    init { require(minimum > 0.0 && rounded > 0.0) }
+}
+
+private data class SideChairCasting(val mesh: RoyalSideChairStockMesh, val depth: SideChairCastDepth,
+    val imageDigest: String, val maskDigest: String)
+
+/**
+ * The image-derived grids drive the thickness of real closed mesh reliefs.
+ * Each active cell contributes its ordered front and back faces and closes
+ * any exposed edges. Both original byte streams are checked before the
+ * first polygon is authored.
+ */
+internal class RoyalSideChairSourceReliefs(
+    private val art: BlenderArtwork,
+    private val values: ConfigurationRecord,
+    private val fields: RoyalSideChairReliefFields,
+    private val frame: RoyalSideChairFrame,
+    private val root: OwnedCollectionRef,
+    private val gilt: ArtworkMaterial,
+    region: ConfigurationRecord,
+    regionKeys: RoyalSideChairGiltRegion,
+    private val role: (String) -> CollectionFamilyRole,
+) {
+    val rearCamera = SideChairApronCamera(values.get(fields.rearCamera), fields.cameraKeys)
+    val sideCamera = SideChairApronCamera(values.get(fields.sideCamera), fields.cameraKeys)
+    private val recessAttribute = regionKeys.finishName(region)
+    private val source = art.measurements
+
+    suspend fun build(face: SideChairCastingFace, mirrored: Boolean = false): ArtworkObject {
+        val name = if (mirrored) requireNotNull(face.mirrorRole) else face.role
+        return withCasting(face, name) { cast ->
+            val part = createSideChairMesh(art, cast.mesh, role(name), root, gilt, roleProperties(
+                property("actual_source_numeric_carving", NativeMetadataType.Boolean, constant(true)),
+                property("source_original_sha256", NativeMetadataType.Text, constant(cast.imageDigest)),
+                property("actual_source_mask_sha256", NativeMetadataType.Text, constant(cast.maskDigest)),
+                property("no_source_photo_shader", NativeMetadataType.Boolean, constant(true)),
+                property("actual_relief_surface_kind", NativeMetadataType.Text, constant(face.key)),
+            ))
+            art.details.editOwnedGeometry(SpecList.of(part), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+                require(coordinates == NativeCoordinatePolicy.Metres)
+                val target = meshes.single()
+                val native = SideChairNativeCalls(plan, origin)
+                val framePlan = RoyalSideChairFramePlan(plan, origin)
+                framePlan.initialMetricUv(native.mesh(target))
+                plan.finishClosedMesh(origin, target, sideChairClosedMeshFinish, coordinates)
+                val mesh = native.mesh(target)
+                val finish = RoyalSideChairCastingFinish(plan, origin, frame)
+                finish.patina(mesh, recessAttribute, face, cast.depth)
+                val range = native.builtin(BlenderScriptApiBuiltin.List,
+                    native.tuple(native.number(cast.depth.minimum), native.number(cast.depth.minimum + cast.depth.rounded)))
+                plan.writeApi(origin, BlenderScriptApiTarget.Item(target, native.text("actual_relief_depth_range_m")), native.ref(range))
+                if (mirrored) finish.reflect(mesh, face)
+                plan.finishClosedMesh(origin, target, sideChairClosedMeshFinish, coordinates)
+            })
+            part
+        }
+    }
+
+    /** Reserve packed working arrays from the existing invocation owner while the mesh is captured. */
+    private suspend fun <T> withCasting(face: SideChairCastingFace, role: String, use: suspend (SideChairCasting) -> T): T {
+        val spec = values.get(fields.records.getValue(face))
+        val keys = fields.sourceKeys
+        require(spec.get(keys.kind) == face.key)
+        val width = Math.toIntExact(spec.get(keys.size)[0L])
+        val height = Math.toIntExact(spec.get(keys.size)[1L])
+        val area = Math.multiplyExact(width, height)
+        val stride = Math.incrementExact(width)
+        val sites = Math.multiplyExact(stride, Math.incrementExact(height))
+        val packedMask = spec.get(keys.mask)
+        val packedHeights = spec.get(keys.heights)
+        val arena = DescriptorRowAccess.storage(source)
+
+        return arena.capacity.reserve("resident", 2L * area + 8L * sites + packedMask.length + packedHeights.length).use { lease ->
+            val mask = checkedBytes(packedMask, area, spec.get(keys.maskDigest))
+            val heights = checkedBytes(packedHeights, area, spec.get(keys.heightDigest))
+            val front = IntArray(sites)
+            val back = IntArray(sites)
+
+            fun active(x: Int, y: Int) = x in 0 until width && y in 0 until height && mask[y * width + x] != 0.toByte()
+
+            var cells = 0L
+            var pointCount = 0
+            var faceCount = 0
+            for (y in 0 until height) {
+                DescriptorRowAccess.check(source)
+                for (x in 0 until width) {
+                    if (!active(x, y)) continue
+                    cells++
+                    val corner = y * stride + x
+                    for (site in listOf(corner, corner + 1, corner + stride + 1, corner + stride)) {
+                        if (front[site] != 0) continue
+                        front[site] = -1
+                        pointCount = Math.incrementExact(pointCount)
+                    }
+                    faceCount = Math.addExact(faceCount, 2)
+                    if (!active(x, y - 1)) faceCount = Math.incrementExact(faceCount)
+                    if (!active(x + 1, y)) faceCount = Math.incrementExact(faceCount)
+                    if (!active(x, y + 1)) faceCount = Math.incrementExact(faceCount)
+                    if (!active(x - 1, y)) faceCount = Math.incrementExact(faceCount)
+                }
+            }
+            require(cells == spec.get(keys.activeCells))
+            val xyzCount = Math.multiplyExact(pointCount, 6)
+            val loopCount = Math.multiplyExact(faceCount, 4)
+            lease.grow(4L * (xyzCount.toLong() + loopCount))
+            val xyz = FloatArray(xyzCount)
+            val loops = IntArray(loopCount)
+            val depth = SideChairCastDepth(spec.get(keys.minimumDepth).inMeters(), spec.get(keys.roundedDepth).inMeters(), spec.get(keys.embed).inMeters())
+            val origin = spec.get(keys.origin)
+            val originX = origin[0L]
+            val originY = origin[1L]
+            var nextPoint = 0
+            var nextLoop = 0
+
+            fun vertex(x: Int, y: Int, isFront: Boolean): Int {
+                val site = y * stride + x
+                val index = if (isFront) front else back
+                if (index[site] > 0) return index[site] - 1
+                var thickness = 0.0
+                if (isFront) {
+                    var total = 0
+                    var count = 0
+                    for (yy in y - 1..y) for (xx in x - 1..x) {
+                        if (!active(xx, yy)) continue
+                        total += heights[yy * width + xx].toInt() and 255
+                        count++
+                    }
+                    val amount = if (count == 0) 0.0 else total.toDouble() / count / 255.0
+                    thickness = depth.minimum + depth.rounded * amount
+                }
+                val ordinal = nextPoint++
+                val point = project(face, Math.addExact(originX, x.toLong()).toDouble(),
+                    Math.addExact(originY, y.toLong()).toDouble(), thickness, depth.embed)
+                xyz[3 * ordinal] = point.x.toFloat()
+                xyz[3 * ordinal + 1] = point.y.toFloat()
+                xyz[3 * ordinal + 2] = point.z.toFloat()
+                index[site] = ordinal + 1
+                return ordinal
+            }
+
+            fun quad(a: Int, b: Int, c: Int, d: Int) {
+                loops[nextLoop++] = a
+                loops[nextLoop++] = b
+                loops[nextLoop++] = c
+                loops[nextLoop++] = d
+            }
+
+            for (y in 0 until height) {
+                DescriptorRowAccess.check(source)
+                for (x in 0 until width) {
+                    if (!active(x, y)) continue
+                    val a = vertex(x, y, true)
+                    val b = vertex(x + 1, y, true)
+                    val c = vertex(x + 1, y + 1, true)
+                    val d = vertex(x, y + 1, true)
+                    val e = vertex(x, y, false)
+                    val f = vertex(x + 1, y, false)
+                    val g = vertex(x + 1, y + 1, false)
+                    val h = vertex(x, y + 1, false)
+                    quad(a, b, c, d)
+                    quad(h, g, f, e)
+                    if (!active(x, y - 1)) quad(a, e, f, b)
+                    if (!active(x + 1, y)) quad(b, f, g, c)
+                    if (!active(x, y + 1)) quad(c, g, h, d)
+                    if (!active(x - 1, y)) quad(d, h, e, a)
+                }
+            }
+
+            check(nextPoint == 2 * pointCount && nextLoop == loopCount)
+            val mesh = RoyalSideChairStockMesh(role, CastVertices(xyz), CastQuads(loops))
+            use(SideChairCasting(mesh, depth, spec.get(keys.imageDigest), spec.get(keys.maskDigest)))
+        }
+    }
+
+    /** Intersect the actual source view with its own rail or raked back at the authored physical depth. */
+    private fun project(face: SideChairCastingFace, px: Double, py: Double, depth: Double, embed: Double): Vec3 {
+        return when (face) {
+            SideChairCastingFace.Back -> {
+                val screen = (frame.principalY - py) / frame.pixelsPerMetre
+                val intercept = frame.backBaseY + frame.rake * frame.backBaseZ + frame.backDepth / 2.0 - embed
+                val z = (screen + (intercept + depth) * frame.cameraSin) / (frame.cameraCos + frame.rake * frame.cameraSin)
+                val y = frame.planeY(z) + frame.backDepth / 2.0 - embed + depth
+                sideChairNativePoint((frame.principalX - px) / frame.pixelsPerMetre, y, z)
+            }
+            SideChairCastingFace.Front -> {
+                val x = (frame.principalX - px) / frame.pixelsPerMetre
+                val y = frame.frontSupportY(x) - embed + depth
+                val z = ((frame.principalY - py) / frame.pixelsPerMetre + y * frame.cameraSin) / frame.cameraCos
+                sideChairNativePoint(x, y, z)
+            }
+            SideChairCastingFace.Rear -> with(rearCamera) {
+                val x = (px - principalX) / pixelsPerMetre
+                val y = -frame.frontSupportY(x, rear = true) + embed - depth
+                val z = ((principalY - py) / pixelsPerMetre - y * sine) / cosine
+                sideChairNativePoint(x, y, z)
+            }
+            SideChairCastingFace.Side -> with(sideCamera) {
+                val y = (principalX - px) / pixelsPerMetre
+                val x = -frame.sideSupportX(y) + embed - depth
+                val z = ((principalY - py) / pixelsPerMetre - x * sine) / cosine
+                sideChairNativePoint(x, y, z)
+            }
+        }
+    }
+
+    private fun checkedBytes(encoded: String, size: Int, digest: String): ByteArray {
+        val raw = ByteArray(size)
+        val bytes = ByteArrayInputStream(Base64.getDecoder().decode(encoded))
+        InflaterInputStream(bytes).use { input ->
+            require(input.readNBytes(raw, 0, raw.size) == raw.size && input.read() == -1) {
+                "The side chair relief grid changed its declared dimensions."
+            }
+        }
+        val actual = MessageDigest.getInstance("SHA-256").digest(raw)
+        require(MessageDigest.isEqual(actual, HexFormat.of().parseHex(digest))) {
+            "The side chair relief grid differs from its declared SHA-256."
+        }
+        return raw
+    }
+}
+
+private class CastVertices(private val xyz: FloatArray) : AbstractList<Vec3>() {
+    override val size get() = xyz.size / 3
+
+    override fun get(index: Int): Vec3 {
+        val at = index * 3
+        return Vec3.preservingSignedZero(xyz[at].toDouble(), xyz[at + 1].toDouble(), xyz[at + 2].toDouble())
+    }
+}
+
+private class CastQuads(private val indices: IntArray) : AbstractList<List<Int>>() {
+    override val size get() = indices.size / 4
+
+    override fun get(index: Int): List<Int> {
+        val at = index * 4
+        return listOf(indices[at], indices[at + 1], indices[at + 2], indices[at + 3])
+    }
+}

@@ -1,0 +1,191 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricEllipsoidSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBeadBatchMembers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBeadBatchSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Size3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.math.BigInteger
+
+internal val sideChairOrigin = Vec3(0.0, 0.0, 0.0)
+
+/** Bind the original sampling counts and saved materials when creating the chair's decorative members. */
+internal class RoyalSideChairDecoration(
+    private val art: BlenderArtwork,
+    private val root: OwnedCollectionRef,
+    private val materials: Map<String, ArtworkMaterial>,
+    resolution: ConfigurationRecord,
+    keys: RoyalSideChairResolution,
+    private val role: (String) -> CollectionFamilyRole,
+) {
+    private val context = DescriptorRowAccess.context(art.measurements)
+    private val registry = requireNotNull(context.registry)
+    private val nativeResolution = ArtistValues.literal(
+        NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(resolution.get(keys.curve)))),
+        Types.nativeIntegerAssignment, registry, context,
+    )
+    private val leafSamples = ArtistValues.literal(resolution.get(keys.leafSamples))
+    private val leafAcross = ArtistValues.literal(resolution.get(keys.leafAcross))
+    val segments = resolution.get(keys.round)
+    val smallSegments = resolution.get(keys.smallSegments)
+    val smallRings = resolution.get(keys.smallRings)
+    private val beadSegments = ArtistValues.literal(resolution.get(keys.beadSegments))
+    private val beadRings = ArtistValues.literal(resolution.get(keys.beadRings))
+
+    /**
+     * Keep non-silk trim as actual Blender Curves. Smooth segments use
+     * automatic handles and the same resolution in the path and bevel.
+     */
+    suspend fun tube(
+        name: String,
+        points: List<Vec3>,
+        radius: Double,
+        cyclic: Boolean,
+        smooth: Boolean,
+        material: String = "gilt",
+    ): ArtworkObject {
+        val path = SpecList.inline(points.map { CurveTubePointSpec(point(it)) })
+        val spline = if (smooth) NativeTubeSpline.AutoBezier else NativeTubeSpline.Poly
+        val tube = CurveTubeSpec(path, length(radius), ArtistValues.literal(cyclic), nativeResolution, ArtistValues.literal(spline))
+        return art.forms.curveTube(tube).use { curve ->
+            art.create(curve.withMaterial(materials.getValue(material)), role(name), root)
+        }
+    }
+
+    /** Create the same closed-pole ellipsoid recipe used by the stock cups and rosette petals. */
+    suspend fun ellipsoid(name: String, centre: Vec3, radii: Vec3, segments: Long, rings: Long,
+        material: String = "gilt"): ArtworkObject {
+        val shape = Size3(Length.meters(radii.x), Length.meters(radii.y), Length.meters(radii.z))
+        val spec = MetricEllipsoidSpec(point(centre), ArtistValues.literal(shape, Types.size3, registry, context),
+            ArtistValues.literal(segments), ArtistValues.literal(rings))
+        return art.forms.metricEllipsoid(spec).use { recipe ->
+            art.create(recipe.withMaterial(materials.getValue(material)), role(name), root)
+        }
+    }
+
+    /** The border is one ring of closed bead solids with a stable attribute on every original face. */
+    suspend fun pearls(variant: SideChairVariant, name: String, centres: List<Vec3>, radius: Double,
+        childRole: String = name): ArtworkObject {
+        val selected = length(radius)
+        val spec = MetricBeadBatchSpec(SpecList.inline(centres.map(::point)), SpecList.inline(centres.map { selected }),
+            beadSegments, beadRings)
+        val members = MetricBeadBatchMembers(NativeName("stable_bead_index"), NativeName("aurora_child_entity_ids_json"),
+            ArtistValues.literal("${variant.entity}.$childRole."))
+        return art.forms.metricBeadBatch(spec).use { recipe ->
+            art.create(recipe.withMaterial(materials.getValue("pearl")), role(name), root, members)
+        }
+    }
+
+    /** Create the measured positive and negative faces of a midrib leaf before its final weld. */
+    suspend fun leaf(name: String, centre: Vec3, axis: Vec3, length: Double, width: Double, depth: Double, curl: Double,
+        properties: RoleProperties = RoleProperties.Empty): ArtworkObject {
+        val direction = ArtistValues.scalarVector3(ArtistValues.scalar(axis.x), ArtistValues.scalar(axis.y), ArtistValues.scalar(axis.z))
+        val spec = SculpturalLeafSpec(point(centre), direction, length(length), length(width), length(depth), length(curl),
+            leafSamples, leafAcross)
+        return art.forms.sculpturalLeaf(spec).use { recipe ->
+            art.create(recipe.withMaterial(materials.getValue("gilt")), role(name), root, properties)
+        }
+    }
+
+    /** Retain the duplicated seam of the source cap until Blender closes the finished mesh. */
+    suspend fun cap(name: String, profile: List<SideChairProfilePoint>): ArtworkObject {
+        val stations = SpecList.inline(profile.map { MetricLatheStationSpec(length(it.u), length(it.v)) })
+        val spec = MetricLatheSpec(point(sideChairOrigin), stations, ArtistValues.literal(segments))
+        return art.forms.metricLathe(spec).use { recipe ->
+            art.create(recipe.withMaterial(materials.getValue("gilt")), role(name), root)
+        }
+    }
+
+    /** Bake the measured Blender translation and axis rotation into the exact owned mesh. */
+    suspend fun placeData(value: ArtworkObject, centre: Vec3, axis: String, radians: Double,
+        recess: Pair<String, Double>? = null, curve: Boolean = false) {
+        art.details.editOwnedGeometry(SpecList.of(value), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = SideChairNativeCalls(plan, origin)
+            with(native) {
+                val point = vector(centre)
+                val offset = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation"), arguments(listOf(ref(point))))
+                val rotation = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Rotation"),
+                    arguments(listOf(number(radians), integer(4L), text(axis))))
+                val matrix = call(offset, "__matmul__", ref(rotation))
+                val mesh = mesh(meshes.single())
+                call(mesh, "transform", ref(matrix))
+                if (curve) call(mesh, "update_tag") else call(mesh, "update")
+                recess?.let { uniformFinish(mesh, it.first, it.second) }
+            }
+        })
+    }
+
+    /**
+     * Reflect a private ornament in the back plane. The front original
+     * retains its geometry and the rear preserves the copied chart. Curve
+     * reflection includes explicit Bézier handles where the source uses them.
+     */
+    suspend fun reflect(value: ArtworkObject, frame: RoyalSideChairFrame?, spline: NativeTubeSpline? = null) {
+        art.details.editOwnedGeometry(SpecList.of(value), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = SideChairNativeCalls(plan, origin)
+            val framePlan = RoyalSideChairFramePlan(plan, origin)
+            with(native) {
+                val data = mesh(meshes.single())
+                fun mirror(point: BlenderScriptRef<*>) {
+                    val y = read(point, "y")
+                    val opposite = if (frame == null) call(y, "__neg__") else {
+                        val plane = framePlan.planeY(read(point, "z"), frame)
+                        call(call(plane, "__rmul__", number(2.0)), "__sub__", ref(y))
+                    }
+                    write(point, "y", ref(opposite))
+                }
+
+                if (spline == null) {
+                    plan.forEachApi(origin, read(data, "vertices")) { vertex -> mirror(read(vertex, "co")) }
+                    call(data, "update")
+                } else {
+                    val selected = item(read(data, "splines"), 0)
+                    if (spline == NativeTubeSpline.AutoBezier) {
+                        plan.forEachApi(origin, read(selected, "bezier_points")) { point ->
+                            for (field in listOf("co", "handle_left", "handle_right")) mirror(read(point, field))
+                        }
+                    } else {
+                        plan.forEachApi(origin, read(selected, "points")) { vertex -> mirror(read(vertex, "co")) }
+                    }
+                    call(data, "update_tag")
+                }
+            }
+        })
+        if (spline == null) art.topology.finishClosed(value, sideChairClosedMeshFinish)
+    }
+
+    private fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
+
+    private fun point(value: Vec3) =
+        ArtistValues.literal(Point3.meters(sideChairLocalSpace, value.x, value.y, value.z), Types.point3, registry, context)
+}

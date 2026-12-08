@@ -1,0 +1,103 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+
+/**
+ * Derive patina from the distance of each stored Blender vertex to the
+ * real support plane. Use the original local coordinate meaning for all
+ * four castings, including rear apron and side rail sign conventions.
+ */
+internal class RoyalSideChairCastingFinish(
+    private val plan: BlenderScriptPlan.Builder,
+    private val origin: BlenderScriptOrigin,
+    private val frame: RoyalSideChairFrame,
+) {
+    private val native = SideChairNativeCalls(plan, origin)
+    private val framePlan = RoyalSideChairFramePlan(plan, origin)
+
+    fun patina(mesh: BlenderScriptRef<*>, attribute: String, face: SideChairCastingFace, depth: SideChairCastDepth) = with(native) {
+        val attributes = read(mesh, "attributes")
+        val layer = call(attributes, "new", text(attribute), text("FLOAT"), text("POINT"))
+        val entries = read(layer, "data")
+        plan.forEachApi(origin, read(mesh, "vertices")) { vertex ->
+            val point = read(vertex, "co")
+            val actual = distance(point, face, depth.embed)
+            val delta = call(actual, "__sub__", number(depth.minimum))
+            val fraction = call(delta, "__truediv__", number(depth.rounded))
+            val upper = builtin(BlenderScriptApiBuiltin.Min, number(1.0), ref(fraction))
+            val amount = builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(upper))
+            val unlit = call(call(amount, "__neg__"), "__add__", number(1.0))
+            val value = call(unlit, "__rmul__", number(frame.recess))
+            write(item(entries, ref(read(vertex, "index"))), "value", ref(value))
+        }
+    }
+
+    /** Reflect the stored mesh only after its UV and measured patina have been assigned. */
+    fun reflect(mesh: BlenderScriptRef<*>, face: SideChairCastingFace) = with(native) {
+        require(face == SideChairCastingFace.Side || face == SideChairCastingFace.Back)
+        plan.forEachApi(origin, read(mesh, "vertices")) { vertex ->
+            val point = read(vertex, "co")
+            if (face == SideChairCastingFace.Side) {
+                val x = read(point, "x")
+                write(point, "x", ref(call(x, "__neg__")))
+            } else {
+                val plane = framePlan.planeY(read(point, "z"), frame)
+                val doubled = call(plane, "__rmul__", number(2.0))
+                write(point, "y", ref(call(doubled, "__sub__", ref(read(point, "y")))))
+            }
+        }
+        call(mesh, "update")
+    }
+
+    private fun distance(point: BlenderScriptRef<*>, face: SideChairCastingFace, embed: Double): BlenderScriptRef<*> = with(native) {
+        val x = read(point, "x")
+        val y = read(point, "y")
+        when (face) {
+            SideChairCastingFace.Back -> {
+                val plane = framePlan.planeY(read(point, "z"), frame)
+                val woodenFront = call(plane, "__add__", number(frame.backDepth / 2.0))
+                val backing = call(woodenFront, "__sub__", number(embed))
+                call(y, "__sub__", ref(backing))
+            }
+            SideChairCastingFace.Front, SideChairCastingFace.Rear -> {
+                val rear = face == SideChairCastingFace.Rear
+                val support = apronSupport(x, rear)
+                val backing = call(support, "__sub__", number(embed))
+                val stored = if (rear) call(y, "__neg__") else y
+                call(stored, "__sub__", ref(backing))
+            }
+            SideChairCastingFace.Side -> {
+                val support = sideSupport(y)
+                val backing = call(support, "__sub__", number(embed))
+                call(call(x, "__neg__"), "__sub__", ref(backing))
+            }
+        }
+    }
+
+    /** Select the solid corner rather than a recessed rail when the exact horizontal span contains this point. */
+    private fun apronSupport(x: BlenderScriptRef<*>, rear: Boolean): BlenderScriptRef<*> = with(native) {
+        val halfWidth = (if (rear) frame.rearWidth else frame.width) / 2.0
+        val distance = call(x, "__abs__")
+        val inside = call(distance, "__ge__", number(halfWidth - frame.cornerWidth))
+        val below = call(distance, "__le__", number(halfWidth))
+        val corner = call(inside, "__and__", ref(below))
+        val stations = builtin(BlenderScriptApiBuiltin.Tuple, tuple(
+            number(frame.depth / 2.0 - frame.railFaceRecess), number(frame.depth / 2.0),
+        ))
+        item(stations, ref(corner))
+    }
+
+    /** Reuse the tapered side station and drop only the centre rail between the corner blocks. */
+    private fun sideSupport(y: BlenderScriptRef<*>): BlenderScriptRef<*> = with(native) {
+        val along = call(y, "__add__", number(frame.depth / 2.0))
+        val fraction = call(along, "__truediv__", number(frame.depth))
+        val widthDelta = call(fraction, "__rmul__", number((frame.width - frame.rearWidth) / 2.0))
+        val outer = call(widthDelta, "__add__", number(frame.rearWidth / 2.0))
+        val centre = call(call(y, "__abs__"), "__lt__", number(frame.sideCornerThreshold))
+        val recesses = builtin(BlenderScriptApiBuiltin.Tuple, tuple(number(0.0), number(frame.railFaceRecess)))
+        call(outer, "__sub__", ref(item(recesses, ref(centre))))
+    }
+}

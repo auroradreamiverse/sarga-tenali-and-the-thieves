@@ -1,0 +1,209 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import java.security.MessageDigest
+import java.util.HexFormat
+
+internal const val sideChairComponent = "tenali-court-royal-side-chair"
+internal const val sideChairVersion = "1.0.0"
+internal const val sideChairFamilyMeasurement = "court_royal_side_chairs"
+
+private const val originalMeasureRoot = "_aurora_platform/components/models/royal_side_chair_builder/1.0.0/measurements"
+private const val sideChairFamilyDigest = "319f35146f90b5424b3b5b39efe2c2ce00d81f08673baa799fa8bdd76e8bd610"
+private const val sideChairFullFamilyDigest = "f90050c176ce3adedd1e5a4379b8099c4bc47eaf6198ff1782c3e057d4fd32ef"
+private val sideChairText = StringType(1L)
+
+/** Native ports retain the two independently named entities and the exact original selection IDs. */
+internal enum class SideChairVariant(val key: String, val geometryDigest: String) {
+    Queen("queen", "cc4c55145669188bb2de1f6dd6d146373b93271b3496cf35e8dc4d61c22e2bf6"),
+    Priest("priest", "01fc4b7a1a14752ba4fdeb4d7682bb573204702e1b9c8def5ab41e3b0e0ada94");
+
+    val measurementId get() = "court_${key}_chair"
+    val collectionName get() = "${key}_chair"
+    val entity get() = "tenali.court.seating.$key"
+    val originalMeasurementPath get() = "$originalMeasureRoot/$measurementId.json"
+}
+
+/** Keep both original digests and the exact independent owner of each variant. */
+class RoyalSideChairVariantReference : ConfigurationSchema() {
+    val component = required("component_id", sideChairText)
+    val version = required("version", sideChairText)
+    val measurement = required("measurement_id", sideChairText)
+    val variant = required("variant", sideChairText)
+    val valuesHash = required("values_sha256", sideChairText)
+    val sourcePath = required("measurement_path", sideChairText)
+    val geometryHash = required("geometry_values_sha256", sideChairText)
+}
+
+class RoyalSideChairSurfaceBinding : ConfigurationSchema() {
+    val input = required("input_id", sideChairText)
+    val component = required("component_id", sideChairText)
+    val version = required("version", sideChairText)
+    val output = required("source_output", sideChairText)
+    val entity = required("entity_id", sideChairText)
+    val measurement = required("measurement_id", sideChairText)
+    val digest = required("parameters_sha256", sideChairText)
+    val region = required("region", sideChairText)
+}
+
+class RoyalSideChairReference : ConfigurationSchema() {
+    val path = required("path", sideChairText)
+    val digest = required("sha256", sideChairText)
+}
+
+/** The family record owns the measured resolution, immutable producer choices and both finish bindings. */
+internal class RoyalSideChairFamilyFields(scope: SchemaScope) {
+    private val references = RecordType(RoyalSideChairVariantReference::class)
+    private val surfaceType = RecordType(RoyalSideChairSurfaceBinding::class)
+    private val sourceType = RecordType(RoyalSideChairReference::class)
+    private val resolutionType = RecordType(RoyalSideChairResolution::class)
+    private val giltType = RecordType(RoyalSideChairGiltRegion::class)
+    private val silkType = RecordType(RoyalSideChairSilkRegion::class)
+
+    val kind = scope.required("measurement_kind", sideChairText)
+    val digest = scope.required("family_contract_sha256", sideChairText)
+    val variants = scope.required("variant_measurements", ListType(references, minimum = 2L, maximum = 2L))
+    val referenceKeys get() = references.schema
+    val sources = scope.required("sources", ListType(sourceType, minimum = 7L, maximum = 7L))
+    val sourceKeys get() = sourceType.schema
+    private val surfaces = scope.required("surface_bindings", ListType(surfaceType, minimum = 5L, maximum = 5L))
+    val resolution = scope.required("resolution", resolutionType)
+    val resolutionKeys get() = resolutionType.schema
+    val gilt = scope.required("gilt_recess_binding", giltType)
+    val giltKeys get() = giltType.schema
+    val silk = scope.required("silk_region_binding", silkType)
+    val silkKeys get() = silkType.schema
+
+    init { scope.metadata("visual_authority", "framework_measurement_contract") }
+
+    /** Ask the admitted material owner to verify the producer, output, entity and original parameter digest. */
+    fun materialBindings(values: Measurements): LargeSequence<VerifiedMaterialBindingSpec> {
+        val fields = surfaceType.schema
+        val rows = values.rows(surfaces)
+        val pairs = rows.map { it.values.get(fields.input) to it.values.get(fields.region) }.toMap()
+        require(pairs == mapOf(
+            "gilt_material" to "gilt", "crimson_upholstery_material" to "silk", "emerald_material" to "emerald",
+            "ruby_material" to "ruby", "pearl_material" to "pearl",
+        ))
+        val entityProperty = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val parameterProperty = MetadataKey.text("aurora_parameters_json")
+        return LargeSequence.inline(rows.map { row ->
+            val output = DescriptorRowAccess.value(values, row.binding(fields.output))
+            VerifiedMaterialBindingSpec(ArtistValues.literal(row.values.get(fields.region)), VerifiedNamedMaterialLoadSpec(
+                inputId = DescriptorRowAccess.value(values, row.binding(fields.input)),
+                nativeName = output,
+                producerComponent = DescriptorRowAccess.value(values, row.binding(fields.component)),
+                producerVersion = DescriptorRowAccess.value(values, row.binding(fields.version)),
+                output = output,
+                entity = DescriptorRowAccess.value(values, row.binding(fields.entity)),
+                parameterDigest = DescriptorRowAccess.value(values, row.binding(fields.digest)),
+                entityProperty = entityProperty,
+                parameterProperty = parameterProperty,
+            ))
+        })
+    }
+}
+
+internal data class SideChairAdmittedVariant(
+    val values: ConfigurationRecord,
+    val text: String,
+    val valuePin: String,
+    val contact: String,
+)
+
+internal data class SideChairAdmittedFamily(
+    val selectedText: String,
+    val variants: Map<SideChairVariant, SideChairAdmittedVariant>,
+)
+
+/**
+ * The admitted envelope contains the complete original value records. The
+ * full family digest pins the immutable links and both geometry digests.
+ * The full digest of each variant then proves that the embedded record is
+ * exactly the source selected by that family link.
+ */
+internal fun admitRoyalSideChairFamily(schema: RoyalSideChairSchema, values: Measurements): SideChairAdmittedFamily {
+    val original = values.original()
+    val family = schema.family
+    require(original[family.kind].value == "family" && original[family.digest].value == sideChairFamilyDigest)
+    val familyText = original.royalSideChairSourceText(schema.familyPath)
+    require(familyText.compactSourceDigest() == sideChairFullFamilyDigest) {
+        "The original royal side chair family settings changed."
+    }
+    val refs = original[family.variants].value
+    val v = schema.variantKeys
+    val keys = family.referenceKeys
+    val admitted = SideChairVariant.entries.associateWith { variant ->
+        val reference = refs[variant.ordinal]
+        require(reference.get(keys.variant) == variant.key && reference.get(keys.measurement) == variant.measurementId &&
+            reference.get(keys.sourcePath) == variant.originalMeasurementPath && reference.get(keys.component) == sideChairComponent &&
+            reference.get(keys.version) == sideChairVersion && reference.get(keys.geometryHash) == variant.geometryDigest) {
+            "The family refers to a different source for the ${variant.key} chair."
+        }
+
+        val fields = original[schema.field(variant)].value
+        require(fields.get(v.kind) == "variant" && fields.get(v.variant) == variant.key && fields.get(v.namespace) == variant.entity &&
+            fields.get(v.originalFamilyId) == sideChairFamilyMeasurement && fields.get(v.familyDigest) == sideChairFamilyDigest &&
+            fields.get(v.originalFamilyPath) == "$originalMeasureRoot/$sideChairFamilyMeasurement.json")
+        val variantPath = schema.path(variant)
+        val text = original.royalSideChairSourceText(variantPath)
+        val pin = reference.get(keys.valuesHash)
+        require(text.compactSourceDigest() == pin) { "The original ${variant.key} chair measurements changed." }
+        SideChairAdmittedVariant(fields, text, pin, original.royalSideChairSourceText(variantPath.child("stage_interface")))
+    }
+    val requested = original[schema.requested].value
+    val parameters = if (requested == sideChairFamilyMeasurement) familyText else {
+        val selected = SideChairVariant.entries.singleOrNull { it.measurementId == requested }
+            ?: error("Unknown royal side chair measurement selection '$requested'.")
+        admitted.getValue(selected).text
+    }
+    return SideChairAdmittedFamily(parameters, admitted)
+}
+
+private fun Measurements.royalSideChairSourceText(path: FieldPath) =
+    SchemaSnapshots.sourceText(this, selection(path), ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true)
+
+/**
+ * Common already supplies sorted Python JSON with the original numeric
+ * kinds. The bpy source pins use compact separators, so remove only the
+ * writer's formatting outside JSON strings before hashing.
+ */
+private fun String.compactSourceDigest(): String {
+    val compact = buildString(length) {
+        var quoted = false
+        var escaped = false
+        for (character in this@compactSourceDigest) {
+            if (quoted) {
+                append(character)
+                if (escaped) escaped = false
+                else if (character == '\\') escaped = true
+                else if (character == '"') quoted = false
+            } else if (character != ' ' && character != '\t' && character != '\r' && character != '\n') {
+                append(character)
+                if (character == '"') quoted = true
+            }
+        }
+        check(!quoted)
+    }
+    return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(compact.toByteArray(Charsets.UTF_8)))
+}

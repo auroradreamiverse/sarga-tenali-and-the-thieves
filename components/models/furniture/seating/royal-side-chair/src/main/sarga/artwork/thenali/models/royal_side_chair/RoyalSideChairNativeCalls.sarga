@@ -1,0 +1,70 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiArguments
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/**
+ * Keep return values in the admitted Blender script and retain the same
+ * source origin on every native operation in the chair construction plan.
+ */
+internal class SideChairNativeCalls(private val plan: BlenderScriptPlan.Builder, private val origin: BlenderScriptOrigin) {
+    fun qualified(module: BlenderScriptApiModule, vararg path: String) =
+        BlenderScriptApiTarget.Qualified(module, path.map(::BlenderScriptApiName))
+
+    private fun member(owner: BlenderScriptRef<*>, key: String) =
+        BlenderScriptApiTarget.Member(owner, BlenderScriptApiName(key))
+
+    fun read(owner: BlenderScriptRef<*>, key: String) = plan.readApi(origin, member(owner, key))
+    fun write(owner: BlenderScriptRef<*>, key: String, value: BlenderScriptApiValue) = plan.writeApi(origin, member(owner, key), value)
+
+    fun item(owner: BlenderScriptRef<*>, index: Int) = item(owner, integer(index.toLong()))
+    fun item(owner: BlenderScriptRef<*>, key: BlenderScriptApiValue) =
+        plan.readApi(origin, BlenderScriptApiTarget.Item(owner, key))
+
+    fun call(
+        owner: BlenderScriptRef<*>,
+        key: String,
+        vararg values: BlenderScriptApiValue,
+        keywords: Map<String, BlenderScriptApiValue> = emptyMap(),
+    ) = plan.callApi(origin, member(owner, key), arguments(values.toList(), keywords))
+
+    fun builtin(function: BlenderScriptApiBuiltin, vararg values: BlenderScriptApiValue) =
+        plan.callApi(origin, BlenderScriptApiTarget.Builtin(function), arguments(values.toList()))
+
+    fun arguments(values: List<BlenderScriptApiValue>, keywords: Map<String, BlenderScriptApiValue> = emptyMap()) =
+        BlenderScriptApiArguments(values, keywords.mapKeys { (key, _) -> BlenderScriptApiName(key) })
+
+    fun mesh(target: BlenderScriptRef<*>) = read(target, "data")
+    fun ref(value: BlenderScriptRef<*>) = BlenderScriptApiValue.Ref(value)
+    fun bool(value: Boolean) = BlenderScriptApiValue.Bool(value)
+    fun integer(value: Long) = BlenderScriptApiValue.Integer(value)
+    fun number(value: Double) = BlenderScriptApiValue.Decimal(value)
+    fun text(value: String) = BlenderScriptApiValue.Text(value)
+    fun tuple(vararg values: BlenderScriptApiValue) =
+        BlenderScriptApiValue.Sequence(BlenderScriptApiValue.Sequence.Kind.Tuple, values.toList())
+
+    fun vector(point: Vec3) = vector(number(point.x), number(point.y), number(point.z))
+    fun vector(x: BlenderScriptApiValue, y: BlenderScriptApiValue, z: BlenderScriptApiValue) =
+        plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Vector"), arguments(listOf(tuple(x, y, z))))
+
+    /**
+     * Assign a mesh-owned finish channel in one ordered bulk write. The
+     * material consumes it through its existing saved attribute binding.
+     */
+    fun uniformFinish(mesh: BlenderScriptRef<*>, name: String, value: Double) {
+        val attributes = read(mesh, "attributes")
+        val layer = call(attributes, "new", text(name), text("FLOAT"), text("POINT"))
+        val size = call(read(mesh, "vertices"), "__len__")
+        val element = builtin(BlenderScriptApiBuiltin.List, tuple(number(value)))
+        val values = call(element, "__mul__", ref(size))
+        call(read(layer, "data"), "foreach_set", text("value"), ref(values))
+    }
+}
