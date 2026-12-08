@@ -1,0 +1,122 @@
+package artwork.thenali.assemblies.pillar_colonnade
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.ObservationKey
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.PairedRowStripSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.TranslationPlacementInput
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.HeightEnvelopeSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.ReservedSectionClearanceSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SourceGeometryMeasurements
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.ArtworkAssetLayouts
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.RecipeValueDocuments
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.sourceNumeric
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AxisPairBounds3
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Bounds3Input
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Bounds3Observation
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthPair
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthRange
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Size2
+
+/**
+ * Apply Sarga's occupied-envelope checks to the original two rows and gallery
+ * reservations. Keep their derived clearances as measured evidence on the root.
+ */
+internal class ColonnadeGallery(private val values: Measurements, private val schema: CourtColonnadeSchema) {
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val stripKey = ObservationKey.bounds("public-strip-envelope")
+    private val galleryKey = ObservationKey.bounds("gallery-envelope")
+
+    /** Request only the occupied heights declared by this original measurement. */
+    fun heights() = LargeSequence.inline(buildList {
+        if (values.has(schema.stripHeight)) add(HeightEnvelopeSpec(stripKey, values[schema.stripHeight]))
+        if (values.has(schema.galleryHeight)) add(HeightEnvelopeSpec(galleryKey, values[schema.galleryHeight]))
+    })
+
+    /** Retain the verified strip and gallery properties, using the original JSON field names. */
+    fun report(layout: ArtworkAssetLayouts, geometry: SourceGeometryMeasurements,
+        placements: LargeSequence<TranslationPlacementInput>): RoleProperties {
+        var properties = RoleProperties.Empty
+        if (values.has(schema.stripHeight)) {
+            val axes = values[schema.rowAxes].value
+            val strips = values[schema.stripBounds].value
+            val evidence = layout.verifyPairedRows(geometry, PairedRowStripSpec(
+                placements, axes.mapValues { ArtistValues.literal(it, Types.length, registry, context) },
+                DescriptorRowAccess.value(values, sourceNumeric(from(schema.perRow))), stripKey,
+                strips.mapValues { bounds(it) }, values[schema.stripWidth], values[schema.stripGap], values[schema.tolerance],
+            ))
+            properties += reportProperty("public_gallery_strip_evidence_json", mapOf(
+                "whole_pillars_in_two_straight_rows" to true,
+                "row_axes_x_m" to evidence.rowAxesX.map { it.inMeters() },
+                "pillars_per_row" to evidence.rowCounts.toList(),
+                "continuous_strip_bounds_xyz_m" to strips.map { axes -> axes.map { range -> range.map { it.inMeters() } } },
+                "minimum_continuous_width_m" to evidence.minimumWidth.inMeters(),
+                "actual_low_sculpture_bounds_xyz_m" to intervals(evidence.occupiedBounds),
+                "minimum_pillar_to_continuous_strip_gap_m" to evidence.minimumGap.inMeters(),
+                "gallery_or_placeholder_geometry_built" to evidence.geometryBuilt,
+            ))
+        }
+
+        if (values.has(schema.galleryHeight)) {
+            // The authored occupied bounds are two XYZ points. The SDK's
+            // translated reservation check receives three axis pairs.
+            val occupied = values[schema.occupied].value
+            val expected = LargeSequence.inline((0L..2L).map { axis -> LargeSequence.of(occupied[0L][axis], occupied[1L][axis]) })
+            val section = schema.sectionKeys
+            val sections = values[schema.gallerySections].value.mapValues { bounds(it.get(section.bounds)) }
+            val sizes = values[schema.sectionSize].value
+            val size = ArtistValues.literal(Size2(sizes[1L], sizes[0L]), Types.size2, registry, context)
+            val aisles = if (values.has(schema.aisles)) values[schema.aisles].value.mapValues {
+                ArtistValues.literal(LengthRange(it[0L], it[1L]), Types.lengthRange, registry, context)
+            } else null
+            val evidence = layout.verifyReservedSections(geometry, ReservedSectionClearanceSpec(
+                placements, galleryKey, bounds(expected), sections, size, values[schema.galleryGap],
+                values[schema.aisleWidth], values[schema.tolerance], aisles,
+            ))
+            properties += reportProperty("gallery_clearance_evidence_json", mapOf(
+                "actual_occupied_sculpture_bounds_xyz_m" to intervals(evidence.occupiedBounds),
+                "minimum_separation_m" to evidence.minimumSeparation.inMeters(),
+                "gallery_count" to evidence.sectionCount,
+                "continuous_inboard_aisle_width_m" to evidence.aisleWidth.inMeters(),
+                "inboard_aisle_x_ranges_m" to (evidence.aisleXRanges ?: LargeSequence.empty()).map { listOf(it.first.inMeters(), it.last.inMeters()) },
+                "minimum_aisle_to_sculpture_separation_m" to evidence.minimumAisleGap.inMeters(),
+                "actual_gallery_geometry_built" to evidence.geometryBuilt,
+            ))
+        }
+        return properties
+    }
+
+    /** Retain exact observed axis endpoints for native measurement metadata. */
+    private fun intervals(observed: Bounds3Observation) = Axis.entries.map { axis ->
+        val range = observed.axis(axis)
+        listOf(range.minimum.value.inMeters(), range.maximum.value.inMeters())
+    }
+
+    /** Translate the source axis-pair order into the SDK's metre bounds type. */
+    private fun bounds(source: LargeSequence<LargeSequence<Length>>): Bounds3Input {
+        fun pair(axis: Long) = LengthPair(source[axis][0L], source[axis][1L])
+        return ArtistValues.literal(AxisPairBounds3(pair(0L), pair(1L), pair(2L), LengthUnit.METRE),
+            Types.axisPairBounds3, registry, context)
+    }
+
+    /** Store the native evidence using the original sorted JSON report format. */
+    private fun reportProperty(name: String, data: Map<String, Any?>) = roleProperties(
+        property(name, NativeMetadataType.Text, constant(RecipeValueDocuments.recordText(
+            values, data, ConfigurationFormat.JSONSortedKeys, originalKinds = true,
+        ))),
+    )
+}
