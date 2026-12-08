@@ -1,0 +1,104 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import java.lang.ref.WeakReference
+
+internal data class ChairRoleRow(val role: String, val material: String, val dataName: String)
+
+internal class MinisterChairBuildPlan(val values: Measurements, val schema: MinisterChairSchema) {
+    val frame = MinisterChairFramePlan(values, schema.frame)
+    val legs = MinisterChairLegPlan(values, schema.legs, schema.frame)
+    val arms = MinisterChairArmStock(values, schema.arms, schema.frame).ordered()
+    val lions = MinisterChairLionStock(values, schema.lions)
+    val face = MinisterChairFacePlan(values, schema.face, schema.frame)
+    val relief = MinisterChairSourceCasting(values, schema.relief, frame)
+    val trim = MinisterChairTrimPlan(values, frame, schema.frame, schema.trim, schema.jewels)
+    val braid = MinisterChairBraidPlan(values, schema.braid, frame, schema.frame)
+    val bevelSegments = values[schema.frame.resolution].value[schema.frame.resolutionFields.bevelSegments]
+    val back = frame.backStock()
+    val backFront = trim.backFront()
+    val backRear = trim.backRear(backFront)
+    val sideRubies = trim.sideRubies()
+    val finials = trim.finials()
+    val lowerFrame = frame.lowerStock(trim.deckInset)
+    val legStock = legs.ordered()
+    val aprons = listOf("front", "rear", "left", "right").associateWith(trim::apronFace)
+    val apronSettings = trim.apronSettings()
+
+    /** Assign exact logical output roles in the source stage order, excluding consumed construction operands. */
+    val names: List<ChairRoleRow> = buildList {
+        fun mesh(piece: ChairFramePiece) { add(ChairRoleRow(piece.role, piece.material, dataName(piece.role, "mesh"))) }
+        fun ornament(part: ChairTrimPart) {
+            when (part) {
+                is ChairTrimPart.Mesh -> mesh(part.part)
+                is ChairTrimPart.Tube -> add(ChairRoleRow(part.role, "gilt", dataName(part.role, "curve")))
+            }
+        }
+        fun model(role: String, material: String = "gilt", data: String = "$role.mesh") {
+            add(ChairRoleRow(role, material, data))
+        }
+        fun cord(role: String) = model(role, data = "construction.$role.strand_0.mesh")
+
+        mesh(back.casing)
+        mesh(back.frontPadding)
+        mesh(back.rearPadding)
+        backFront.forEach(::ornament)
+        model("back.source_casting")
+        backRear.forEach(::ornament)
+        model("rear.back.source_casting", data = "back.source_casting.mesh.001")
+        sideRubies.forEach(::ornament)
+        cord("upholstery.back.front.sewn_gold_cord")
+        cord("upholstery.back.rear.sewn_gold_cord")
+        for (finial in finials) {
+            mesh(finial.stock)
+            finial.petals.forEach { mesh(it.mesh) }
+        }
+        lowerFrame.forEach(::mesh)
+        model("upholstery.seat", material = "crimson_damask")
+        for (leg in legStock) {
+            mesh(leg.body)
+            leg.paw.forEach(::mesh)
+            leg.leaves.forEach { mesh(it.piece) }
+        }
+
+        for (arm in arms) {
+            mesh(arm.neck)
+            arm.flutes.forEach { mesh(it.piece) }
+            val stem = arm.lionPrefix
+            model("$stem.closed_head", data = "$stem.closed_head.volume_0.mesh")
+            model("$stem.flowing_mane_mantle")
+            for (index in 0..1) {
+                for (kind in listOf("globe", "iris", "pupil")) model("$stem.eye.$index.$kind")
+                for (kind in listOf("outer", "inner")) model("$stem.ear.$index.$kind")
+            }
+            model("$stem.closed_nose")
+            model("$stem.closed_mouth_line", data = "$stem.closed_mouth_line.curve")
+            lions.locks(arm).forEach { model(it.role) }
+            mesh(arm.rail)
+            mesh(arm.pad)
+        }
+
+        model("apron.front.source_casting")
+        for (parts in aprons.values) parts.forEach(::ornament)
+        apronSettings.forEach(::ornament)
+        cord("apron.front.actual_top_gold_cord")
+    }
+
+    private fun dataName(role: String, kind: String) =
+        if (role.startsWith("rear.back.")) "${role.removePrefix("rear.")}.$kind.001" else "$role.$kind"
+}
+
+/** Keep the same scoped measurement plan alive across catalogue and author callbacks. */
+internal class MinisterChairPlanOwner(private val schema: MinisterChairSchema) {
+    @Volatile
+    private var cached: WeakReference<MinisterChairBuildPlan>? = null
+
+    fun prepare(values: Measurements): MinisterChairBuildPlan {
+        DescriptorRowAccess.check(values)
+        cached?.get()?.let { plan ->
+            if (DescriptorRowAccess.sameInvocation(plan.values, values)) return plan
+        }
+        return MinisterChairBuildPlan(values, schema).also { cached = WeakReference(it) }
+    }
+}

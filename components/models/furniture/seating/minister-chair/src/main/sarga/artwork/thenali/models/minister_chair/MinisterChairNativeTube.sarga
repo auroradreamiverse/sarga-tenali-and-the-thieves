@@ -1,0 +1,93 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+
+internal data class ChairTubeSample(val point: BlenderScriptRef<*>, val radius: Double = 1.0)
+
+/**
+ * Build a capped native Curve with the measured handles and resolution, then
+ * transfer Blender's evaluated mesh into the already owned mesh datablock.
+ * Temporary Curve and evaluated IDs never enter the chair collection.
+ */
+internal fun MinisterChairNativeMesh.putNativeTube(
+    plan: BlenderScriptPlan.Builder,
+    origin: BlenderScriptOrigin,
+    target: BlenderScriptRef<BlenderScriptValue.Object>,
+    samples: List<ChairTubeSample>,
+    radius: Double,
+    resolution: Long,
+    cyclic: Boolean,
+    bezier: Boolean,
+    edit: ((BlenderScriptRef<*>) -> BlenderScriptRef<*>)? = null,
+) {
+    require(samples.size >= 2 && radius > 0.0 && resolution > 0)
+    val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+    val data = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "data"))
+    val curves = read(data, "curves")
+    val objects = read(data, "objects")
+    val meshes = read(data, "meshes")
+    plan.withApiScope(origin, builtin(BlenderScriptApiBuiltin.CleanupStack)) { cleanup ->
+        val curve = call(curves, "new", text("construction.minister.chair.curve"), text("CURVE"))
+        call(cleanup, "callback", ref(read(curves, "remove")), ref(curve))
+        write(curve, "dimensions", text("3D"))
+        write(curve, "resolution_u", integer(resolution))
+        write(curve, "bevel_depth", number(radius))
+        write(curve, "bevel_resolution", integer(resolution))
+        write(curve, "use_fill_caps", bool(true))
+        val spline = call(read(curve, "splines"), "new", text(if (bezier) "BEZIER" else "POLY"))
+        val points = read(spline, if (bezier) "bezier_points" else "points")
+        call(points, "add", integer(samples.lastIndex.toLong()))
+        for ((index, sample) in samples.withIndex()) {
+            val control = item(points, integer(index.toLong()))
+            val position = sample.point
+            if (bezier) {
+                write(control, "co", ref(position))
+                write(control, "handle_left_type", text("AUTO"))
+                write(control, "handle_right_type", text("AUTO"))
+            } else {
+                write(control, "co", tuple(ref(read(position, "x")), ref(read(position, "y")), ref(read(position, "z")), number(1.0)))
+            }
+            write(control, "radius", number(sample.radius))
+        }
+        write(spline, "use_cyclic_u", bool(cyclic))
+        if (edit != null) {
+            for (index in samples.indices) {
+                val control = item(points, integer(index.toLong()))
+                if (bezier) {
+                    for (field in listOf("co", "handle_left", "handle_right")) {
+                        write(control, field, ref(edit(read(control, field))))
+                    }
+                } else {
+                    val co = read(control, "co")
+                    val point = edit(vector(ref(read(co, "x")), ref(read(co, "y")), ref(read(co, "z"))))
+                    write(control, "co", tuple(ref(read(point, "x")), ref(read(point, "y")), ref(read(point, "z")), number(1.0)))
+                }
+            }
+        }
+
+        val destination = mesh(target)
+        val slots = read(destination, "materials")
+        whenApi(origin, call(call(slots, "__len__"), "__gt__", integer(0L))) {
+            call(read(curve, "materials"), "append", ref(item(slots, integer(0L))))
+        }
+        val temporary = call(objects, "new", ref(read(curve, "name")), ref(curve))
+        call(cleanup, "callback", ref(read(objects, "remove")), ref(temporary),
+            keywords = mapOf("do_unlink" to bool(true)))
+        call(read(read(read(context, "scene"), "collection"), "objects"), "link", ref(temporary))
+        val graph = call(context, "evaluated_depsgraph_get")
+        val evaluated = call(temporary, "evaluated_get", ref(graph))
+        val derived = call(meshes, "new_from_object", ref(evaluated),
+            keywords = mapOf("preserve_all_data_layers" to bool(true), "depsgraph" to ref(graph)))
+        call(cleanup, "callback", ref(read(meshes, "remove")), ref(derived))
+        withApiBMesh(origin) { transfer ->
+            call(transfer, "from_mesh", ref(derived))
+            call(transfer, "to_mesh", ref(destination))
+        }
+        call(destination, "update")
+    }
+}

@@ -1,0 +1,113 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val chairExactness = PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding)
+internal val ministerMetres = LengthType(LengthUnit.METRE, chairExactness)
+internal val ministerDegrees = AngleType(AngleUnit.DEGREE, chairExactness)
+internal val ministerScalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+internal val ministerText = StringType(1L)
+internal val ministerCount = IntegerType(1L)
+internal val ministerXZ = ListType(ministerMetres, minimum = 2L, maximum = 2L)
+internal val ministerPixel = ListType(ministerScalar, minimum = 2L, maximum = 2L)
+
+/** Sampling counts shared by the measured castings, fine relief and upholstered surfaces. */
+class MinisterChairResolution : ConfigurationSchema() {
+    val roundSegments = required("round_segments", ministerCount)
+    val smallSegments = required("small_segments", ministerCount)
+    val smallRings = required("small_rings", ministerCount)
+    val bevelSegments = required("bevel_segments", ministerCount)
+    val leafLengthSamples = required("leaf_length_samples", ministerCount)
+    val leafWidthSamples = required("leaf_width_samples", ministerCount)
+    val curveResolution = required("curve_resolution", ministerCount)
+    val pathSamples = required("path_samples_per_span", ministerCount)
+}
+
+/** The measured plane and its distinct front and rear cloth mounting offsets. */
+class MinisterChairBackPlane : ConfigurationSchema() {
+    val baseY = required("base_y_m", ministerMetres)
+    val baseZ = required("base_z_m", ministerMetres)
+    val depth = required("depth_m", ministerMetres)
+    val edgeRound = required("edge_round_m", ministerMetres)
+    val padBevel = required("padding_bevel_m", ministerMetres)
+    val frontPaddingLift = required("front_padding_lift_m", ministerMetres)
+    val rearPaddingLift = required("rear_padding_lift_m", ministerMetres)
+    val rearPaddingDepth = required("rear_padding_depth_m", ministerMetres)
+    val frameOverlap = required("pad_frame_overlap_m", ministerMetres)
+}
+
+/** The approved orthographic camera that maps the measured crest and jewellery landmarks. */
+class MinisterChairSourceCamera : ConfigurationSchema() {
+    val principalX = required("principal_x_px", ministerScalar)
+    val principalY = required("principal_y_px", ministerScalar)
+    val pixelsPerMetre = required("pixels_per_m", ministerScalar)
+    val downAngle = required("down_angle_deg", ministerDegrees)
+
+    init { metadata("front_source_path", "source_reading_uncertainty_px") }
+}
+
+/** Width transition and join dimensions for the tapered frame and seat deck. */
+class MinisterChairFrameGeometry : ConfigurationSchema() {
+    val width = required("width_m", ministerMetres)
+    val rearWidth = required("rear_width_m", ministerMetres)
+    val depth = required("depth_m", ministerMetres)
+    val railDepth = required("rail_depth_m", ministerMetres)
+    val cornerWidth = required("corner_width_m", ministerMetres)
+    val cornerDepth = required("corner_depth_m", ministerMetres)
+    val apronZRange = required("apron_z_range_m", ministerXZ)
+    val deckThickness = required("deck_thickness_m", ministerMetres)
+    val deckTopLift = required("deck_top_lift_m", ministerMetres)
+    val railJoinEmbed = required("rail_join_embed_m", ministerMetres)
+    val railFaceRecess = required("rail_face_recess_m", ministerMetres)
+    val bevel = required("bevel_m", ministerMetres)
+    val groundRecess = required("ground_recess_value", ministerScalar)
+    val mouldingRadius = required("moulding_radius_m", ministerMetres)
+    val postWidth = required("post_width_m", ministerMetres)
+    val postDepth = required("post_depth_m", ministerMetres)
+}
+
+/** Lift the upper sculpture intact while progressively extending the lower stile. */
+class MinisterChairOverviewRise : ConfigurationSchema() {
+    val rise = required("rise_m", ministerMetres)
+    val transitionStart = required("transition_start_z_m", ministerMetres)
+    val transitionEnd = required("transition_end_z_m", ministerMetres)
+
+    init { metadata("source", "preserve_upper_sculpture_shape") }
+}
+
+/** Bind the original frame and relief controls without changing source paths or units. */
+internal class MinisterChairFrameFields(values: SchemaScope) {
+    private val resolutionType = RecordType(MinisterChairResolution::class)
+    private val backType = RecordType(MinisterChairBackPlane::class)
+    private val cameraType = RecordType(MinisterChairSourceCamera::class)
+    private val frameType = RecordType(MinisterChairFrameGeometry::class)
+    private val riseType = RecordType(MinisterChairOverviewRise::class)
+    val resolutionFields get() = resolutionType.schema
+    val backFields get() = backType.schema
+    val cameraFields get() = cameraType.schema
+    val frameFields get() = frameType.schema
+    val riseFields get() = riseType.schema
+
+    val resolution = values.required("resolution", resolutionType)
+    val back = values.required("back_plane", backType)
+    val camera = values.required("source_camera", cameraType)
+    val frame = values.required("frame_geometry", frameType)
+    val overviewRise = values.required("overview_back_rise", riseType)
+    val backRake = values.required("back_rake_deg", ministerDegrees)
+    val backOutline = values.required("back_outer_profile_xz_m", ListType(ministerXZ, minimum = 3L))
+    val upholsteryOutline = values.required("back_inner_padding_profile_xz_m", ListType(ministerXZ, minimum = 3L))
+    val frontPaddingDepth = values.required("back_padding_depth_m", ministerMetres)
+}

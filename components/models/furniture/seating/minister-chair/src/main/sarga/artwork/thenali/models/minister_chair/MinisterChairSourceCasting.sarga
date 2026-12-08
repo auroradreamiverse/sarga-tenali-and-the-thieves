@@ -1,0 +1,231 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.HexFormat
+import java.util.zip.InflaterInputStream
+import kotlin.math.abs
+
+/** The two original scalar fields describe cast geometry and never supply surface colour. */
+class MinisterChairNumericRelief : ConfigurationSchema() {
+    val surface = required("surface_kind", ministerText)
+    val origin = required("origin_px", ListType(IntegerType(), minimum = 2L, maximum = 2L))
+    val size = required("size_px", ListType(ministerCount, minimum = 2L, maximum = 2L))
+    val mask = required("mask_zlib_base64", ministerText)
+    val height = required("height_zlib_base64", ministerText)
+    val maskDigest = required("mask_sha256", ministerText)
+    val heightDigest = required("height_sha256", ministerText)
+    val imageDigest = required("source_sha256", ministerText)
+    val minimumDepth = required("minimum_depth_m", ministerMetres)
+    val roundedDepth = required("rounded_depth_m", ministerMetres)
+    val backingEmbed = required("backing_embed_m", ministerMetres)
+    val recessMax = required("recess_max", ministerScalar)
+
+    init { metadata("policy") }
+}
+
+internal class MinisterChairReliefFields(values: SchemaScope) {
+    private val reliefType = RecordType(MinisterChairNumericRelief::class)
+    private val root = values.scope("source_numeric_reliefs")
+    val fields get() = reliefType.schema
+    val back = root.required("back", reliefType)
+    val apron = root.required("apron", reliefType)
+}
+
+/** Account for the exact support shift at the rail's two corner blocks. */
+internal data class ChairApronCastSurface(val railHalfWidth: Double, val faceY: Double, val railRecess: Double) {
+    fun supportAt(x: Double) = faceY - if (abs(x) > railHalfWidth) 0.0 else railRecess
+}
+
+internal data class MinisterChairCasting(
+    val mesh: ChairFramePiece,
+    val imageDigest: String,
+    val maskDigest: String,
+    val minimumDepth: Double,
+    val roundedDepth: Double,
+    val embed: Double,
+    val recessMax: Double,
+    val apron: ChairApronCastSurface?,
+)
+
+/**
+ * Construct the original two-sided heightfield with a side quad along each
+ * exposed pixel edge. Numeric grids remain read-only, are verified before
+ * admission and are consumed inside a capacity reservation.
+ */
+internal class MinisterChairSourceCasting(
+    private val values: Measurements,
+    private val fields: MinisterChairReliefFields,
+    private val frame: MinisterChairFramePlan,
+) {
+    suspend fun <T> emit(back: Boolean, use: suspend (MinisterChairCasting) -> T): T {
+        val spec = values[if (back) fields.back else fields.apron].value
+        val keys = fields.fields
+        val label = if (back) "back" else "apron"
+        require(spec[keys.surface] == label)
+        val width = Math.toIntExact(spec[keys.size][0])
+        val height = Math.toIntExact(spec[keys.size][1])
+        val area = Math.multiplyExact(width, height)
+        val line = Math.incrementExact(width)
+        val cornerCount = Math.multiplyExact(line, Math.incrementExact(height))
+        val encodedMask = spec[keys.mask]
+        val encodedHeight = spec[keys.height]
+        val storage = DescriptorRowAccess.storage(values)
+        val inputAllocation = 2L * area + 8L * cornerCount + encodedMask.length + encodedHeight.length
+        return storage.capacity.reserve("resident", inputAllocation).use { lease ->
+            val mask = bitmap(encodedMask, area, spec[keys.maskDigest])
+            val heightMap = bitmap(encodedHeight, area, spec[keys.heightDigest])
+            val points = IntArray(cornerCount)
+            val rearPoints = IntArray(cornerCount)
+
+            fun active(x: Int, y: Int) = x in 0 until width && y in 0 until height && mask[y * width + x] != 0.toByte()
+            var sites = 0
+            var faces = 0
+            for (y in 0 until height) {
+                DescriptorRowAccess.check(values)
+                for (x in 0 until width) {
+                    if (!active(x, y)) continue
+                    val top = y * line + x
+                    for (corner in listOf(top, top + 1, top + line + 1, top + line)) {
+                        if (points[corner] == 0) {
+                            points[corner] = -1
+                            sites = Math.incrementExact(sites)
+                        }
+                    }
+                    faces = Math.addExact(faces, 2)
+                    if (!active(x, y - 1)) faces = Math.incrementExact(faces)
+                    if (!active(x + 1, y)) faces = Math.incrementExact(faces)
+                    if (!active(x, y + 1)) faces = Math.incrementExact(faces)
+                    if (!active(x - 1, y)) faces = Math.incrementExact(faces)
+                }
+            }
+
+            val coordinates = Math.multiplyExact(sites, 6)
+            val loopIndices = Math.multiplyExact(faces, 4)
+            lease.grow(4L * (coordinates.toLong() + loopIndices))
+            val vertices = FloatArray(coordinates)
+            val loops = IntArray(loopIndices)
+            var vertexCount = 0
+            var loopCount = 0
+            val minimum = spec[keys.minimumDepth].inMeters()
+            val rounded = spec[keys.roundedDepth].inMeters()
+            val embed = spec[keys.backingEmbed].inMeters()
+            val originX = spec[keys.origin][0]
+            val originY = spec[keys.origin][1]
+            val apron = if (back) null else frame.apronCastingSurface
+
+            fun emitPoint(x: Int, y: Int, depth: Double): Int {
+                val point = frame.projection.castingPoint(ChairReferencePixel(
+                    (originX + x).toDouble(), (originY + y).toDouble(),
+                ), depth, embed, apron)
+                val id = vertexCount++
+                vertices[3 * id] = point.x.toFloat()
+                vertices[3 * id + 1] = point.y.toFloat()
+                vertices[3 * id + 2] = point.z.toFloat()
+                return id
+            }
+
+            fun emitQuad(a: Int, b: Int, c: Int, d: Int) {
+                loops[loopCount++] = a
+                loops[loopCount++] = b
+                loops[loopCount++] = c
+                loops[loopCount++] = d
+            }
+
+            // The first-use order needs both front and back passes per active cell.
+            fun vertex(x: Int, y: Int, front: Boolean): Int {
+                val site = y * line + x
+                val side = if (front) points else rearPoints
+                val previous = side[site]
+                if (previous > 0) return previous - 1
+                var depth = 0.0
+                if (front) {
+                    var sum = 0
+                    var contributors = 0
+                    for (yy in y - 1..y) {
+                        for (xx in x - 1..x) {
+                            if (active(xx, yy)) {
+                                sum += (heightMap[yy * width + xx].toInt() and 255)
+                                contributors++
+                            }
+                        }
+                    }
+                    val amount = if (contributors == 0) 0.0 else sum.toDouble() / contributors / 255.0
+                    depth = minimum + rounded * amount
+                }
+                return emitPoint(x, y, depth).also { side[site] = it + 1 }
+            }
+
+            val front = IntArray(4)
+            val rear = IntArray(4)
+            for (y in 0 until height) {
+                DescriptorRowAccess.check(values)
+                for (x in 0 until width) {
+                    if (!active(x, y)) continue
+                    front[0] = vertex(x, y, true)
+                    front[1] = vertex(x + 1, y, true)
+                    front[2] = vertex(x + 1, y + 1, true)
+                    front[3] = vertex(x, y + 1, true)
+                    rear[0] = vertex(x, y, false)
+                    rear[1] = vertex(x + 1, y, false)
+                    rear[2] = vertex(x + 1, y + 1, false)
+                    rear[3] = vertex(x, y + 1, false)
+                    emitQuad(front[0], front[1], front[2], front[3])
+                    emitQuad(rear[3], rear[2], rear[1], rear[0])
+                    if (!active(x, y - 1)) emitQuad(front[0], rear[0], rear[1], front[1])
+                    if (!active(x + 1, y)) emitQuad(front[1], rear[1], rear[2], front[2])
+                    if (!active(x, y + 1)) emitQuad(front[2], rear[2], rear[3], front[3])
+                    if (!active(x - 1, y)) emitQuad(front[3], rear[3], rear[0], front[0])
+                }
+            }
+            check(vertexCount == 2 * sites && loopCount == loopIndices)
+            val role = if (back) "back.source_casting" else "apron.front.source_casting"
+            val mesh = ChairFramePiece(role, CastingVertices(vertices), CastingFaces(loops), "gilt", 0.0, smooth = true)
+            use(MinisterChairCasting(mesh, spec[keys.imageDigest], spec[keys.maskDigest], minimum, rounded,
+                embed, spec[keys.recessMax].value, apron))
+        }
+    }
+
+    /** Reject short, overlong or changed compressed measurement grids before indexing pixels. */
+    private fun bitmap(encoded: String, size: Int, digest: String): ByteArray {
+        val decoded = ByteArray(size)
+        val input = ByteArrayInputStream(Base64.getDecoder().decode(encoded))
+        InflaterInputStream(input).use { source ->
+            var offset = 0
+            while (offset < size) {
+                val read = source.read(decoded, offset, size - offset)
+                require(read > 0) { "A minister chair relief grid ended before its declared dimensions." }
+                offset += read
+            }
+            require(source.read() == -1) { "A minister chair relief grid exceeds its declared dimensions." }
+        }
+        val actual = MessageDigest.getInstance("SHA-256").digest(decoded)
+        require(MessageDigest.isEqual(actual, HexFormat.of().parseHex(digest))) { "A minister chair relief grid changed." }
+        return decoded
+    }
+}
+
+private class CastingVertices(private val positions: FloatArray) : AbstractList<Vec3>() {
+    override val size get() = positions.size / 3
+    override fun get(index: Int): Vec3 {
+        val at = index * 3
+        return Vec3.preservingSignedZero(positions[at].toDouble(), positions[at + 1].toDouble(), positions[at + 2].toDouble())
+    }
+}
+
+private class CastingFaces(private val loops: IntArray) : AbstractList<List<Int>>() {
+    override val size get() = loops.size / 4
+    override fun get(index: Int): List<Int> {
+        val at = index * 4
+        return listOf(loops[at], loops[at + 1], loops[at + 2], loops[at + 3])
+    }
+}

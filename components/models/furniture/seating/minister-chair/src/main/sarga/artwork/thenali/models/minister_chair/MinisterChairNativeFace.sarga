@@ -1,0 +1,206 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanOperation
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+internal data class ChairEyeCutters(val socket: MeshData, val ear: MeshData)
+internal data class ChairFaceCutters(val emptyBrow: MeshData, val eyeDetails: List<ChairEyeCutters>, val nostrils: List<MeshData>)
+
+/** Retain the source's sequence of forehead unions, socket cuts and individually fitted facial parts. */
+internal class MinisterChairNativeFace(
+    private val plan: BlenderScriptPlan.Builder,
+    private val origin: BlenderScriptOrigin,
+    private val coordinates: NativeCoordinatePolicy,
+    private val finishAttribute: String,
+) {
+    private val n = MinisterChairNativeMesh(plan, origin, coordinates)
+
+    fun build(
+        targets: List<BlenderScriptRef<BlenderScriptValue.Object>>,
+        face: ChairFace,
+        shapes: ChairFaceCutters,
+    ) {
+        require(targets.size == 3 + 5 * face.eyes.size)
+        val head = targets.first()
+        for ((index, brow) in face.brows.withIndex()) brow(head, brow, shapes.emptyBrow, face.resolution, index)
+        for ((index, eye) in face.eyes.withIndex()) {
+            val first = 1 + 5 * index
+            val hit = surface(head, eye.ray, "The original lion eye ray missed the head")
+            val faceY = n.arithmetic(n.read(hit, "y"), "__sub__", face.centre.y)
+
+            val socket = scratch("construction.minister.eye_socket.$index", shapes.eyeDetails[index].socket)
+            n.copyAnatomyMaterial(n.mesh(socket), n.mesh(head))
+            finishEye(socket, eye.socket, faceY, face)
+            difference(head, socket)
+
+            finishEye(targets[first], eye.globe, faceY, face)
+            finishEye(targets[first + 1], eye.iris, faceY, face)
+            finishEye(targets[first + 2], eye.pupil, faceY, face)
+            val ear = targets[first + 3]
+            finishEar(ear, eye.ear.outer)
+            val cavity = scratch("construction.minister.ear_cavity.$index", shapes.eyeDetails[index].ear)
+            n.copyAnatomyMaterial(n.mesh(cavity), n.mesh(ear))
+            finishEar(cavity, eye.ear.cavity)
+            difference(ear, cavity)
+            finishEar(targets[first + 4], eye.ear.inner)
+        }
+
+        nose(head, targets[targets.lastIndex - 1], face, shapes.nostrils)
+        mouth(head, targets.last(), face.mouth, face.resolution)
+    }
+
+    /** Each curved ridge follows the updated head, including the first union before the second brow is fitted. */
+    private fun brow(
+        head: BlenderScriptRef<BlenderScriptValue.Object>, brow: ChairBrow, blank: MeshData, resolution: Long, index: Int,
+    ) = with(n) {
+        val guides = brow.guides.map { row ->
+            val hit = surface(head, row.start, "The actual forehead did not support a measured brow guide")
+            val point = vector(ref(read(hit, "x")), ref(arithmetic(read(hit, "y"), "__add__", brow.lift)), ref(read(hit, "z")))
+            ChairTubeSample(point, row.radiusFactor)
+        }
+        val ridge = scratch("construction.minister.brow.$index", blank)
+        copyAnatomyMaterial(mesh(ridge), mesh(head))
+        putNativeTube(plan, origin, ridge, guides, brow.radius, resolution, cyclic = false, bezier = true)
+        close(mesh(ridge))
+        plan.meshBoolean(origin, head, ridge, "Source-shaped curved supraorbital casting union", BooleanOperation.Union,
+            BooleanSolver.Manifold, ModifierDisposition.Apply, dispose = true)
+        close(mesh(head))
+    }
+
+    /** Move each stock eye by the original native centre delta, then apply its actual almond profile. */
+    private fun finishEye(target: BlenderScriptRef<*>, part: ChairEyePart, faceY: BlenderScriptRef<*>, face: ChairFace) = with(n) {
+        val mesh = mesh(target)
+        val localY = arithmetic(faceY, "__add__", part.offsetY)
+        translateY(mesh, worldY(face.centre, localY))
+        initialUv(mesh, nativeChart = true)
+        close(mesh)
+        part.piece.recess?.let { uniformRegion(mesh, finishAttribute, it) }
+
+        if (part.almond) {
+            val centreX = part.centreX
+            points(mesh) { point ->
+                val x = arithmetic(arithmetic(read(point, "x"), "__sub__", centreX), "__truediv__", part.radius.x)
+                val u = builtin(BlenderScriptApiBuiltin.Max, number(-1.0),
+                    ref(builtin(BlenderScriptApiBuiltin.Min, number(1.0), ref(x))))
+                val square = call(u, "__mul__", ref(u))
+                val area = arithmetic(arithmetic(square, "__neg__"), "__add__", 1.0)
+                val root = arithmetic(builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(area)), "__pow__", 0.5)
+                val shape = arithmetic(arithmetic(root, "__rmul__", 1.0 - face.almondEdge), "__add__", face.almondEdge)
+                val dz = arithmetic(read(point, "z"), "__sub__", part.centreZ)
+                write(point, "z", ref(arithmetic(call(dz, "__mul__", ref(shape)), "__add__", part.centreZ)))
+            }
+            close(mesh)
+        }
+    }
+
+    private fun finishEar(target: BlenderScriptRef<*>, part: ChairFramePiece) {
+        val mesh = n.mesh(target)
+        n.initialUv(mesh, nativeChart = true)
+        n.close(mesh)
+        part.recess?.let { n.uniformRegion(mesh, finishAttribute, it) }
+    }
+
+    /** Cut each real nostril and derive its patina from the resulting native vertices. */
+    private fun nose(head: BlenderScriptRef<*>, target: BlenderScriptRef<BlenderScriptValue.Object>, face: ChairFace, cuts: List<MeshData>) = with(n) {
+        val nose = face.nose
+        val radius = nose.radii
+        val hit = surface(head, nose.ray, "The actual head did not support the measured nose")
+        val relativeY = arithmetic(arithmetic(arithmetic(read(hit, "y"), "__sub__", face.centre.y), "__add__", radius.y),
+            "__sub__", nose.rootEmbed)
+        val body = mesh(target)
+        translateY(body, worldY(face.centre, relativeY))
+        initialUv(body, nativeChart = true)
+        close(body)
+        points(body) { point ->
+            val height = arithmetic(arithmetic(read(point, "z"), "__sub__", face.centre.z), "__sub__", nose.centreZ)
+            val fraction = clamp01(arithmetic(arithmetic(height, "__add__", radius.z), "__truediv__", 2.0 * radius.z))
+            val scale = arithmetic(arithmetic(fraction, "__rmul__", 1.0 - nose.bottomWidth), "__add__", nose.bottomWidth)
+            val x = arithmetic(read(point, "x"), "__sub__", face.centre.x)
+            write(point, "x", ref(arithmetic(call(x, "__mul__", ref(scale)), "__add__", face.centre.x)))
+        }
+        close(body)
+
+        val nostrilY = arithmetic(relativeY, "__add__", radius.y * 0.75)
+        require(cuts.size == nose.nostrils.size)
+        for ((index, shape) in cuts.withIndex()) {
+            val tool = scratch("construction.minister.nostril.$index", shape)
+            val data = mesh(tool)
+            copyAnatomyMaterial(data, mesh(target))
+            translateY(data, worldY(face.centre, nostrilY))
+            initialUv(data, nativeChart = true)
+            close(data)
+            difference(target, tool)
+        }
+
+        val result = mesh(target)
+        val values = read(region(result, finishAttribute), "data")
+        val centre = vector(face.centre)
+        plan.forEachApi(origin, read(result, "vertices")) { vertex ->
+            val relative = call(read(vertex, "co"), "__sub__", ref(centre))
+            val datum = item(values, ref(read(vertex, "index")))
+            write(datum, "value", number(0.0))
+            val inDepth = call(read(relative, "y"), "__lt__", ref(nostrilY))
+            for (x in nose.nostrilLocalXs) {
+                val dx = arithmetic(arithmetic(read(relative, "x"), "__sub__", x), "__truediv__", nose.nostrilRadii.x)
+                val dz = arithmetic(arithmetic(read(relative, "z"), "__sub__", nose.nostrilZ), "__truediv__", nose.nostrilRadii.z)
+                val radial = call(arithmetic(dx, "__pow__", 2.0), "__add__", ref(arithmetic(dz, "__pow__", 2.0)))
+                val inShape = arithmetic(radial, "__lt__", 1.08)
+                whenApi(origin, call(inShape, "__and__", ref(inDepth))) {
+                    write(datum, "value", number(nose.nostrilPatina))
+                }
+            }
+        }
+    }
+
+    /** Use the fitted native lip path to generate the original closed-mouth strand. */
+    private fun mouth(head: BlenderScriptRef<*>, target: BlenderScriptRef<BlenderScriptValue.Object>, mouth: ChairMouth,
+        resolution: Long) = with(n) {
+        val inset = vector(nativeVector(0.0, mouth.embed, 0.0))
+        val samples = mouth.rays.map { start ->
+            val point = surface(head, start, "The measured closed-mouth curve missed its supporting lip")
+            ChairTubeSample(call(point, "__sub__", ref(inset)))
+        }
+        putNativeTube(plan, origin, target, samples, mouth.radius, resolution, cyclic = false, bezier = true)
+        close(mesh(target))
+        uniformRegion(mesh(target), finishAttribute, mouth.patina)
+    }
+
+    private fun difference(target: BlenderScriptRef<BlenderScriptValue.Object>, cutter: BlenderScriptRef<BlenderScriptValue.Object>) {
+        plan.meshBoolean(origin, target, cutter, "Actual closed sculptural cavity",
+            BooleanOperation.Difference, BooleanSolver.Exact, ModifierDisposition.Apply, dispose = true)
+        n.close(n.mesh(target))
+    }
+
+    private fun scratch(name: String, data: MeshData): BlenderScriptRef<BlenderScriptValue.Object> {
+        val mesh = plan.mesh(origin, NativeName("$name.mesh"), data, coordinates)
+        return plan.objectFromMesh(origin, name, mesh)
+    }
+
+    private fun surface(head: BlenderScriptRef<*>, start: Vec3, failure: String): BlenderScriptRef<*> = with(n) {
+        val ray = call(head, "ray_cast", ref(vector(start)), ref(vector(nativeVector(0.0, -1.0, 0.0))),
+            keywords = mapOf("distance" to number(2.0)))
+        plan.requireApi(origin, item(ray, integer(0L)), failure)
+        item(ray, integer(1L))
+    }
+
+    private fun worldY(centre: Vec3, relative: BlenderScriptRef<*>): BlenderScriptRef<*> = with(n) {
+        val offset = vector(number(0.0), ref(relative), number(0.0))
+        read(call(vector(centre), "__add__", ref(offset)), "y")
+    }
+
+    private fun translateY(mesh: BlenderScriptRef<*>, shift: BlenderScriptRef<*>) = with(n) {
+        points(mesh) { point ->
+            write(point, "y", ref(call(read(point, "y"), "__add__", ref(shift))))
+        }
+    }
+}

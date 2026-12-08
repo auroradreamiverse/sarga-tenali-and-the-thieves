@@ -1,0 +1,320 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Capture the original native edit order, including edits to actual Bezier handles. */
+internal sealed interface ChairTrimFit {
+    data object MirrorY : ChairTrimFit
+    data object RakedBack : ChairTrimFit
+    data class ApronSide(val sign: Int, val frameWidth: Double, val rearWidth: Double, val depth: Double,
+        val faceRecess: Double) : ChairTrimFit
+    data class Rotation(val radians: Double, val axis: String, val centre: Vec3, val translationFirst: Boolean) : ChairTrimFit
+}
+
+internal sealed interface ChairTrimPart {
+    val role: String
+    val edits: List<ChairTrimFit>
+    data class Mesh(val part: ChairFramePiece, override val edits: List<ChairTrimFit> = emptyList()) : ChairTrimPart {
+        override val role get() = part.role
+    }
+    data class Tube(override val role: String, val points: List<Vec3>, val radius: Double, val cyclic: Boolean,
+        val bezier: Boolean, val resolution: Long, override val edits: List<ChairTrimFit> = emptyList()) : ChairTrimPart
+}
+
+internal data class ChairFinialLeaf(
+    val mesh: ChairFramePiece, val centre: Vec3, val radii: ChairProfilePoint, val theta: Double,
+    val height: Double, val embed: Double, val distance: Double, val tolerance: Double, val iterations: Long,
+)
+internal data class ChairFinial(val stock: ChairFramePiece, val petals: List<ChairFinialLeaf>)
+
+/** Compose the source's crown, paired front and rear castings, apron lotus work and independent settings. */
+internal class MinisterChairTrimPlan(
+    private val values: Measurements,
+    private val frame: MinisterChairFramePlan,
+    frameFields: MinisterChairFrameFields,
+    private val schema: MinisterChairTrimFields,
+    private val jewels: MinisterChairJewelFields,
+) {
+    private val resolution = values[frameFields.resolution].value
+    private val resolutionFields = frameFields.resolutionFields
+    private val smallSides = Math.toIntExact(resolution[resolutionFields.smallSegments])
+    private val smallRings = Math.toIntExact(resolution[resolutionFields.smallRings])
+    private val acrossLeaf = Math.toIntExact(resolution[resolutionFields.leafWidthSamples])
+    private val samplesLeaf = Math.toIntExact(resolution[resolutionFields.leafLengthSamples])
+    private val spanSamples = Math.toIntExact(resolution[resolutionFields.pathSamples])
+    private val tubes = resolution[resolutionFields.curveResolution]
+    private val frameData = values[frameFields.frame].value
+    private val frameKeys = frameFields.frameFields
+    private val railRecess = frameData[frameKeys.railFaceRecess].inMeters()
+    private val cornerWidth = frameData[frameKeys.cornerWidth].inMeters()
+    private val cornerDepth = frameData[frameKeys.cornerDepth].inMeters()
+    private val mouldingRadius = frameData[frameKeys.mouldingRadius].inMeters()
+    private val offsets = values[schema.offsets].value
+    private val offset = schema.offsetFields
+    private val ornament = values[schema.ornaments].value
+    private val o = schema.ornamentFields
+    private val jewellery = values[jewels.sizes].value
+    private val sizes = jewels.sizeFields
+    private val landmarks = values[jewels.landmarks].value
+    private val landmark = jewels.landmarkFields
+    private val stones = MinisterChairJewels(values, jewels)
+    private val projection = frame.projection
+    private val zero = nativeVector(0.0, 0.0, 0.0)
+    private val apronFront = frame.depth / 2.0 - railRecess
+
+    val deckInset get() = offsets.metres(offset.deck)
+
+    /** Front mouldings, crown and jewels are reused for the original rear mirror before the side rubies. */
+    fun backFront(): List<ChairTrimPart> = buildList {
+        val lift = offsets.metres(offset.moulding)
+        for ((label, profile) in listOf("outer" to frame.outline, "inner" to frame.padding)) {
+            val path = profile.map { nativeVector(it.x, projection.planeY(it.z) + projection.halfDepth + lift, it.z) }
+            add(tube("back.moulding.$label", path, mouldingRadius, cyclic = true, bezier = false))
+        }
+        val crown = values[schema.crown].value
+        val crownFields = schema.crownFields
+        val petalFields = crownFields.petalFields
+        val petalLift = crown.metres(crownFields.lift)
+        for ((index, petal) in crown[crownFields.petals].withIndex()) {
+            val start = projection.backPoint(petal[petalFields.root].pixel(), petalLift)
+            val end = projection.backPoint(petal[petalFields.tip].pixel(), petalLift)
+            add(leaf("back.crown.petal.$index", start, end, petal.metres(petalFields.width), crown.metres(crownFields.depth),
+                crown.metres(crownFields.curl)))
+        }
+        val jewelLift = offsets.metres(offset.jewel)
+        val crest = jewellery[sizes.crestRuby]
+        addAll(setting("back.crest_ruby", projection.backPoint(landmarks[landmark.crestRuby].pixel(), jewelLift),
+            crest[0].inMeters(), crest[1].inMeters(), "ruby", teardrop = true))
+        val emerald = jewellery.metres(sizes.crestEmerald)
+        for ((index, point) in landmarks[landmark.emeralds].withIndex()) {
+            addAll(setting("back.shoulder_emerald.$index", projection.backPoint(point.pixel(), jewelLift), emerald, emerald * 1.14, "emerald"))
+        }
+        val ruby = jewellery.metres(sizes.stileRuby)
+        for ((index, point) in landmarks[landmark.stileRubies].withIndex()) {
+            addAll(setting("back.stile_ruby.$index", projection.backPoint(point.pixel(), jewelLift), ruby, ruby * 1.12, "ruby"))
+        }
+    }
+
+    /** Reflect every original front member around the measured plane, with its own saved role. */
+    fun backRear(front: List<ChairTrimPart>): List<ChairTrimPart> = front.map { part ->
+        when (part) {
+            is ChairTrimPart.Mesh -> part.copy(part = part.part.copy(role = "rear.${part.role}"), edits = part.edits + ChairTrimFit.RakedBack)
+            is ChairTrimPart.Tube -> part.copy(role = "rear.${part.role}", edits = part.edits + ChairTrimFit.RakedBack)
+        }
+    }
+
+    fun sideRubies(): List<ChairTrimPart> = buildList {
+        val source = values[schema.sideRubies].value
+        val fields = schema.sideFields
+        val z = source.metres(fields.height)
+        val ruby = jewellery.metres(sizes.stileRuby)
+        for ((index, sign) in listOf(-1, 1).withIndex()) {
+            val centre = nativeVector(sign * source.metres(fields.outerX), projection.planeY(z) + source.metres(fields.lift), z)
+            val placement = ChairTrimFit.Rotation(-sign * PI / 2.0, "Z", centre, translationFirst = false)
+            addAll(setting("back.stile_ruby.${index + 2}", zero, ruby, ruby * 1.12, "ruby", edits = listOf(placement)))
+        }
+    }
+
+    /** Form the same closed eight-station finial stock and the radial leaves fitted after the native weld. */
+    fun finials(): List<ChairFinial> {
+        val source = values[schema.finials].value
+        val fields = schema.finialFields
+        val profile = source[fields.profile].map { ChairProfilePoint(it[0].inMeters(), it[1].inMeters()) }
+        val sides = Math.toIntExact(resolution[resolutionFields.roundSegments])
+        val count = Math.toIntExact(source[fields.petals])
+        val guide = source[fields.guideRadii]
+        return source[fields.centres].mapIndexed { index, pixel ->
+            val point = projection.backPoint(pixel.pixel())
+            val centre = nativeVector(point.x, projection.planeY(point.z), source.metres(fields.height))
+            val stem = "back.post_finial.$index"
+            val core = lathe("$stem.core", centre, profile, sides)
+            val petals = List(count) { petal ->
+                val part = MinisterChairStockSurfaces.leaf("$stem.petal.$petal", zero,
+                    nativeVector(0.0, 0.0, source.metres(fields.length)), source.metres(fields.width),
+                    source.metres(fields.depth), source.metres(fields.curl), samplesLeaf, acrossLeaf)
+                ChairFinialLeaf(part, centre, ChairProfilePoint(guide[0].inMeters(), guide[1].inMeters()), 2.0 * PI * petal / count,
+                    source.metres(fields.rootZ), source.metres(fields.embed), source.metres(fields.distance),
+                    source.metres(fields.tolerance), source[fields.iterations])
+            }
+            ChairFinial(core, petals)
+        }
+    }
+
+    /** One independently measured apron face. Only the front uses the numeric casting. */
+    fun apronFace(face: String): List<ChairTrimPart> = buildList {
+        val rear = face == "rear"
+        val front = face == "front"
+        val side = if (face == "left") -1 else 1
+        val half = when (face) {
+            "front" -> frame.width / 2.0 - cornerWidth
+            "rear" -> frame.rearWidth / 2.0 - cornerWidth
+            "left", "right" -> frame.depth / 2.0 - cornerDepth
+            else -> error("Unknown measured apron face '$face'")
+        }
+        val edits = when {
+            front -> emptyList()
+            rear -> listOf(ChairTrimFit.MirrorY)
+            else -> listOf(ChairTrimFit.ApronSide(side, frame.width, frame.rearWidth, frame.depth, railRecess))
+        }
+        val stem = "apron.$face"
+        if (!front) {
+            addAll(apronLotus(stem, half, edits))
+        }
+
+        // These edge guides are authored on their actual surface and are never mirrored afterwards.
+        fun surface(u: Double, z: Double): Vec3 {
+            val lift = ornament.metres(o.trimLift)
+            if (front || rear) return nativeVector(u, (if (front) 1.0 else -1.0) * (apronFront + lift), z)
+            return nativeVector(side * (frame.outerX(u) - railRecess + lift), u, z)
+        }
+        for ((edge, z) in listOf("top" to frame.top, "bottom" to frame.bottom)) {
+            add(tube("$stem.moulding.$edge", listOf(surface(-half - cornerWidth, z), surface(half + cornerWidth, z)),
+                mouldingRadius, cyclic = false, bezier = true))
+        }
+    }
+
+    private fun apronLotus(stem: String, half: Double, edits: List<ChairTrimFit>): List<ChairTrimPart> = buildList {
+        val leafLift = offsets.metres(offset.apronLeaf)
+        val centre = nativeVector(0.0, apronFront + leafLift, frame.bottom + ornament.metres(o.lotusRootZ))
+        val count = Math.toIntExact(ornament[o.lotusPetals])
+        require(count >= 2)
+        for (index in 0 until count) {
+            val angle = -PI / 2.0 + PI * index / (count - 1)
+            val end = centre.plusStored(nativeVector(ornament.metres(o.lotusWidth) / 2.0 * sin(angle),
+                0.0, ornament.metres(o.lotusHeight) * cos(angle)))
+            val width = maxOf(ornament.metres(o.lotusLeafWidth), ornament.metres(o.lotusCentreLeafWidth) * cos(angle))
+            add(leaf("$stem.lotus.$index", centre, end, width, ornament.metres(o.lotusDepth), ornament.metres(o.leafCurl), edits))
+        }
+        val heart = ornament[o.heartLift]
+        add(ellipsoid("$stem.lotus.heart", centre.plusStored(nativeVector(0.0, heart[0].inMeters(), heart[1].inMeters())),
+            ornament[o.heartRadii].chairVector(), edits))
+        val vertical = frame.top - frame.bottom
+        val keyframes = ornament[o.vineKeyframes].map { it[0].value to it[1].value } +
+            (half - ornament.metres(o.vineEndInset) to ornament[o.vineEndHeight].value)
+        val leaves = Math.toIntExact(ornament[o.vineLeaves])
+        require(leaves >= 2)
+        val begin = ornament.metres(o.vineLeafStart)
+        for (side in listOf(-1, 1)) {
+            val guides = keyframes.map { (x, z) -> nativeVector(side * x, apronFront + offsets.metres(offset.apronStem), frame.bottom + vertical * z) }
+            val path = ministerChairPath(guides, spanSamples) { DescriptorRowAccess.check(values) }
+            add(tube("$stem.vine.$side", path, ornament.metres(o.stemRadius), cyclic = false, bezier = true, edits = edits))
+            for (index in 0 until leaves) {
+                val u = begin + (half - begin - ornament.metres(o.vineLeafEndInset)) * index / (leaves - 1)
+                val wave = ornament[o.vineLeafAmplitude].value * sin(index * ornament[o.vineLeafPhase].value)
+                val height = frame.bottom + vertical * (ornament[o.vineLeafHeight].value + wave)
+                val start = nativeVector(side * u, apronFront + leafLift, height)
+                val tip = ornament[o.vineLeafTip]
+                val end = start.plusStored(nativeVector(side * tip[0].inMeters(), 0.0, tip[1].inMeters() * (if (index % 2 == 0) 1 else -1)))
+                add(leaf("$stem.leaf.$side.$index", start, end, ornament.metres(o.leafWidth), ornament.metres(o.leafDepth),
+                    ornament.metres(o.leafCurl), edits))
+            }
+        }
+    }
+
+    /** The front and rear corner settings are independent from the four side rosettes. */
+    fun apronSettings(): List<ChairTrimPart> = buildList {
+        val radius = jewellery.metres(sizes.cornerRuby)
+        val inset = offsets.metres(offset.corner)
+        val z = (frame.bottom + frame.top) / 2.0
+        for ((ix, sign) in listOf(-1, 1).withIndex()) {
+            for ((iy, y) in listOf(-frame.depth / 2.0, frame.depth / 2.0).withIndex()) {
+                val x = sign * ((if (y > 0) frame.width else frame.rearWidth) / 2.0 - cornerWidth / 2.0)
+                val centre = if (y > 0) projection.frontPoint(landmarks[landmark.cornerRubies][if (sign > 0) 0 else 1].pixel(),
+                    abs(y) + inset) else nativeVector(x, abs(y) + inset, z)
+                val corner = "apron.corner.$ix.$iy"
+                val edits = if (y < 0) listOf(ChairTrimFit.MirrorY) else emptyList()
+                val setting = setting("$corner.ruby", centre, radius, radius * 1.1, "ruby", edits = edits)
+                // This source branch reflects Mesh and POLY points only. Its automatic Bezier bezel stays in place.
+                addAll(setting.map { if (it is ChairTrimPart.Tube && it.bezier) it.copy(edits = emptyList()) else it })
+                addAll(rosette(corner, centre, edits))
+            }
+        }
+        for (sign in listOf(-1, 1)) {
+            val ends = listOf(-frame.depth / 2.0 + cornerDepth / 2.0, frame.depth / 2.0 - cornerDepth / 2.0)
+            for ((ordinal, y) in ends.withIndex()) {
+                val centre = nativeVector(sign * (frame.outerX(y) + inset), y, z)
+                val rake = -sign * PI / 2.0 - atan((frame.width - frame.rearWidth) / (2.0 * frame.depth))
+                val edits = listOf(ChairTrimFit.Rotation(rake, "Z", centre, translationFirst = false))
+                val side = "apron.side.$sign.$ordinal"
+                addAll(setting("$side.ruby", zero, radius, radius * 1.1, "ruby", edits = edits))
+                addAll(rosette(side, zero, edits))
+            }
+        }
+    }
+
+    private fun rosette(role: String, centre: Vec3, edits: List<ChairTrimFit>): List<ChairTrimPart> {
+        val count = Math.toIntExact(ornament[o.rosettePetals])
+        val radius = ornament.metres(o.rosetteRadius)
+        val radii = ornament[o.rosetteRadii].chairVector()
+        return List(count) { index ->
+            val angle = 2.0 * PI * index / count
+            val offset = nativeVector(radius * sin(angle), 0.0, radius * cos(angle))
+            val at = centre.plusStored(offset)
+            val move = ChairTrimFit.Rotation(angle, "Y", at, translationFirst = true)
+            ellipsoid("$role.petal.$index", zero, radii, listOf(move) + edits)
+        }
+    }
+
+    private fun setting(role: String, centre: Vec3, width: Double, height: Double, material: String, teardrop: Boolean = false,
+        edits: List<ChairTrimFit> = emptyList()): List<ChairTrimPart> {
+        val jewel = stones.stone(role, centre, width, height, material, teardrop)
+        return listOf(
+            ChairTrimPart.Mesh(jewel.stone, edits),
+            ellipsoid("$role.support_cup", jewel.cupCentre, jewel.cupRadii, edits),
+            tube("$role.bezel", jewel.bezelPoints, jewel.bezelRadius, cyclic = true, bezier = true, edits = edits),
+        )
+    }
+
+    private fun leaf(role: String, start: Vec3, end: Vec3, width: Double, depth: Double, curl: Double,
+        edits: List<ChairTrimFit> = emptyList()) = ChairTrimPart.Mesh(
+        MinisterChairStockSurfaces.leaf(role, start, end, width, depth, curl, samplesLeaf, acrossLeaf), edits,
+    )
+
+    private fun ellipsoid(role: String, centre: Vec3, radii: Vec3, edits: List<ChairTrimFit>) =
+        ChairTrimPart.Mesh(MinisterChairStockSurfaces.ellipsoid(role, centre, radii, smallSides, smallRings), edits)
+
+    private fun tube(role: String, path: List<Vec3>, radius: Double, cyclic: Boolean, bezier: Boolean,
+        edits: List<ChairTrimFit> = emptyList()) = ChairTrimPart.Tube(role, path, radius, cyclic, bezier, tubes, edits)
+
+    private fun lathe(role: String, centre: Vec3, profile: List<ChairProfilePoint>, columns: Int): ChairFramePiece {
+        val vertices = ArrayList<Vec3>()
+        val coordinates = ArrayList<UV2>()
+        for ((radius, z) in profile) {
+            for (index in 0..columns) {
+                val theta = (index.toDouble() / columns - 0.5) * 2.0 * PI
+                vertices.add(centre.plusStored(nativeVector(radius * cos(theta), radius * sin(theta), z)))
+                coordinates.add(UV2(theta * radius, z))
+            }
+        }
+        val stride = columns + 1
+        val faces = buildList {
+            for (row in 0 until profile.lastIndex) {
+                for (column in 0 until columns) {
+                    val a = row * stride + column
+                    val b = a + stride
+                    add(listOf(a, a + 1, b + 1, b))
+                }
+            }
+            add((columns - 1 downTo 0).toList())
+            add(List(columns) { profile.lastIndex * stride + it })
+        }
+        return ChairFramePiece(role, vertices, faces, "gilt", 0.0, smooth = true,
+            metricUv = faces.flatMap { face -> face.map(coordinates::get) })
+    }
+
+    private fun LargeSequence<FiniteScalar>.pixel() = ChairReferencePixel(get(0).value, get(1).value)
+    private fun ConfigurationRecord.metres(key: SchemaField<Length>) = get(key).inMeters()
+}

@@ -1,0 +1,98 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+
+private const val chairBoard = "Storyboards/tenali-court-minister-chair/1.0.0/images"
+internal val ministerChairReferencePaths = listOf(
+    "Storyboards/tenali-court-royal-court-overview/1.0.0/images/imperial_court_reference_gap_aligned.png",
+    "$chairBoard/minister_chair_01_whole.png",
+    "$chairBoard/minister_chair_02_front_side.png",
+    "$chairBoard/minister_chair_03_rear_elevated.png",
+    "$chairBoard/minister_chair_04_sculpture_finish.png",
+    "$chairBoard/minister_chair_05_metric_contacts.png",
+    "$chairBoard/minister_chair_06_standing_interface.png",
+)
+
+/** Bind the admitted saved material and its immutable source parameter record independently. */
+class MinisterChairSurfaceBinding : ConfigurationSchema() {
+    val input = required("input_id", ministerText)
+    val component = required("component_id", ministerText)
+    val version = required("version", ministerText)
+    val output = required("source_output", ministerText)
+    val entity = required("entity_id", ministerText)
+    val digest = required("parameters_sha256", ministerText)
+    val region = required("region", ministerText)
+}
+
+class MinisterChairReference : ConfigurationSchema() {
+    val path = required("path", ministerText)
+    val digest = required("sha256", ministerText)
+}
+
+/** The one vertex-domain finish channel supplied by the existing seating-gilt material. */
+class MinisterChairRecessBinding : ConfigurationSchema() {
+    val attribute = required("attribute", ministerText)
+    val type = required("type", ministerText)
+    val domain = required("domain", ministerText)
+
+    init { metadata("minimum", "maximum", "default_missing_value", "gilding_value", "deep_recess_value", "policy") }
+}
+
+internal class MinisterChairInputFields(values: SchemaScope) {
+    private val materialType = RecordType(MinisterChairSurfaceBinding::class)
+    private val referenceType = RecordType(MinisterChairReference::class)
+    private val recessType = RecordType(MinisterChairRecessBinding::class)
+    private val surfaces = values.required("surface_bindings", ListType(materialType, minimum = 4L, maximum = 4L))
+
+    val referenceFields get() = referenceType.schema
+    val sources = values.required("sources", ListType(referenceType, minimum = 7L, maximum = 7L))
+    val namespace = values.required("entity_namespace", ministerText)
+    private val recess = values.required("gilt_recess_binding", recessType)
+
+    fun recessAttribute(values: Measurements): String {
+        val fields = recessType.schema
+        val row = values[recess].value
+        require(row[fields.type] == "FLOAT" && row[fields.domain] == "POINT")
+        return row[fields.attribute]
+    }
+
+    /** Resolve the native material names as well as the original producer, port and parameter digest. */
+    fun materialBindings(values: Measurements): LargeSequence<VerifiedMaterialBindingSpec> {
+        val fields = materialType.schema
+        val admitted = values.rows(surfaces)
+        val pairs = admitted.map { it.values[fields.input] to it.values[fields.region] }.toMap()
+        require(pairs == mapOf("gilt_material" to "gilt", "crimson_damask_material" to "crimson_damask",
+            "ruby_material" to "ruby", "emerald_material" to "emerald"))
+        val identity = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val parameters = MetadataKey.text("aurora_parameters_json")
+        return LargeSequence.inline(admitted.map { row ->
+            val output = DescriptorRowAccess.value(values, row.binding(fields.output))
+            VerifiedMaterialBindingSpec(ArtistValues.literal(row.values[fields.region]), VerifiedNamedMaterialLoadSpec(
+                inputId = DescriptorRowAccess.value(values, row.binding(fields.input)),
+                nativeName = output,
+                producerComponent = DescriptorRowAccess.value(values, row.binding(fields.component)),
+                producerVersion = DescriptorRowAccess.value(values, row.binding(fields.version)),
+                output = output,
+                entity = DescriptorRowAccess.value(values, row.binding(fields.entity)),
+                parameterDigest = DescriptorRowAccess.value(values, row.binding(fields.digest)),
+                entityProperty = identity,
+                parameterProperty = parameters,
+            ))
+        })
+    }
+}

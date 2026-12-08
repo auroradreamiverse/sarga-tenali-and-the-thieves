@@ -1,0 +1,193 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+internal val ministerXYZ = ListType(ministerMetres, minimum = 3L, maximum = 3L)
+internal val ministerSection = ListType(ministerMetres, minimum = 4L, maximum = 4L)
+
+class MinisterChairSeatGeometry : ConfigurationSchema() {
+    val centreY = required("centre_y_m", ministerMetres)
+    val profilePower = required("section_power", ministerScalar)
+    val segments = required("segments", ministerCount)
+    val samples = required("samples_per_interval", ministerCount)
+    val sections = required("sections", ListType(ministerSection, minimum = 2L))
+}
+
+class MinisterChairLegGeometry : ConfigurationSchema() {
+    val centreXz = required("centreline_offset_x_z_m", ListType(ministerXZ, minimum = 2L))
+    val centreY = required("centreline_outward_y_m", ListType(ministerMetres, minimum = 2L))
+    val widths = required("widths_m", ListType(ministerMetres, minimum = 2L))
+    val depths = required("depths_m", ListType(ministerMetres, minimum = 2L))
+    val segments = required("section_segments", ministerCount)
+    val leafWidth = required("leaf_width_m", ministerMetres)
+    val leafDepth = required("leaf_depth_m", ministerMetres)
+    val leafCurl = required("leaf_curl_m", ministerMetres)
+    val leafCount = required("leaf_count", ministerCount)
+    val leafRootX = required("leaf_root_x_offset_m", ministerMetres)
+    val leafRootZ = required("leaf_root_z_m", ministerMetres)
+    val leafSpacingX = required("leaf_spacing_x_m", ministerMetres)
+    val leafEndX = required("leaf_end_x_offset_m", ministerMetres)
+    val leafEndZ = required("leaf_end_z_offset_m", ministerMetres)
+    val leafDrop = required("leaf_drop_factors", ListType(ministerScalar, minimum = 1L))
+    val surfaceEmbed = required("surface_embed_m", ministerMetres)
+
+    init { metadata("depth_m", "groove_radius_m", "leaf_length_m", "leaf_root_y_offset_m", "leaf_end_y_offset_m") }
+}
+
+class MinisterChairPawGeometry : ConfigurationSchema() {
+    val heelRadii = required("heel_radii_xyz_m", ministerXYZ)
+    val heelZ = required("heel_centre_z_m", ministerMetres)
+    val toeX = required("toe_offsets_x_m", ListType(ministerMetres, minimum = 1L))
+    val toeY = required("toe_y_offset_m", ministerMetres)
+    val toeZ = required("toe_centre_z_m", ministerMetres)
+    val toeRadii = required("toe_radii_xyz_m", ministerXYZ)
+    val clawY = required("claw_y_offset_m", ministerMetres)
+    val clawZ = required("claw_z_m", ministerMetres)
+    val clawRadii = required("claw_radii_xyz_m", ministerXYZ)
+}
+
+internal class MinisterChairLegFields(values: SchemaScope) {
+    private val seatType = RecordType(MinisterChairSeatGeometry::class)
+    private val legType = RecordType(MinisterChairLegGeometry::class)
+    private val pawType = RecordType(MinisterChairPawGeometry::class)
+
+    val seatFields get() = seatType.schema
+    val legFields get() = legType.schema
+    val pawFields get() = pawType.schema
+    val seat = values.required("seat_geometry", seatType)
+    val leg = values.required("leg_geometry", legType)
+    val paw = values.required("paw_geometry", pawType)
+    val footPoints = values.required("foot_contact_centres_xy_m", ListType(ministerXZ, minimum = 4L, maximum = 4L))
+    val toeCount = values.required("paw_visible_toes_count", ministerCount)
+    val feetCount = values.required("feet_count", ministerCount)
+}
+
+/** A raised mesh follows the native support using the source's ray and inset. */
+internal data class ChairSurfaceFit(val piece: ChairFramePiece, val rayOriginY: Double, val distance: Double, val embed: Double)
+internal data class MinisterChairLeg(
+    val body: ChairFramePiece,
+    val paw: List<ChairFramePiece>,
+    val leaves: List<ChairSurfaceFit>,
+)
+
+/** Prepare the independent closed cushion, cast cabriole legs, heels and individual claws. */
+internal class MinisterChairLegPlan(
+    private val values: Measurements,
+    private val fields: MinisterChairLegFields,
+    frame: MinisterChairFrameFields,
+) {
+    private val resolution = values[frame.resolution].value
+    private val samples = Math.toIntExact(resolution[frame.resolutionFields.pathSamples])
+    private val segments = Math.toIntExact(resolution[frame.resolutionFields.smallSegments])
+    private val rings = Math.toIntExact(resolution[frame.resolutionFields.smallRings])
+    private val leafLengthSamples = Math.toIntExact(resolution[frame.resolutionFields.leafLengthSamples])
+    private val leafWidthSamples = Math.toIntExact(resolution[frame.resolutionFields.leafWidthSamples])
+    private val leg = values[fields.leg].value
+    private val paw = values[fields.paw].value
+
+    /** Use the six measured upholstery sections and true metric side and cap UVs. */
+    fun cushion(): ChairFramePiece {
+        val schema = fields.seatFields
+        val seat = values[fields.seat].value
+        val sections = seat[schema.sections].map { row ->
+            ChairLoftSection(row[0].inMeters(), row[1].inMeters(), row[2].inMeters(), row[3].inMeters())
+        }
+        return MinisterChairStockSurfaces.loft(
+            "upholstery.seat", nativeVector(0.0, seat.metres(schema.centreY), 0.0),
+            sections, seat[schema.profilePower].value, "crimson_damask", Math.toIntExact(seat[schema.segments]),
+            Math.toIntExact(seat[schema.samples]), { DescriptorRowAccess.check(values) }, metricUv = true,
+        )
+    }
+
+    /** Preserve each foot's measured contact position and the native construction order per leg. */
+    fun ordered(): List<MinisterChairLeg> {
+        val positions = values[fields.footPoints].value
+        require(positions.count == values[fields.feetCount].value)
+        val schema = fields.pawFields
+        val offsets = paw[schema.toeX].map { it.inMeters() }
+        require(offsets.size.toLong() == values[fields.toeCount].value)
+        return positions.mapIndexed { index, point ->
+            DescriptorRowAccess.check(values)
+            val x = point[0].inMeters()
+            val y = point[1].inMeters()
+            val parts = buildList {
+                fun part(role: String, dx: Double, dy: Double, z: SchemaField<Length>, radii: SchemaField<LargeSequence<Length>>) =
+                    MinisterChairStockSurfaces.ellipsoid(
+                        "foot.$index.$role", nativeVector(x + dx, y + dy, paw.metres(z)),
+                        paw[radii].chairVector(), segments, rings,
+                    )
+                add(part("heel", 0.0, 0.0, schema.heelZ, schema.heelRadii))
+                for ((toe, offset) in offsets.withIndex()) {
+                    add(part("toe.$toe", offset, paw.metres(schema.toeY), schema.toeZ, schema.toeRadii))
+                    add(part("claw.$toe", offset, paw.metres(schema.clawY), schema.clawZ, schema.clawRadii))
+                }
+            }
+            MinisterChairLeg(cabriole(index, x, y), parts, legLeaves(index, x, y))
+        }
+    }
+
+    /** Blend width and depth at the original ordinal, keeping four different outward sweeps. */
+    private fun cabriole(index: Int, x: Double, y: Double): ChairFramePiece {
+        val schema = fields.legFields
+        val xz = leg[schema.centreXz].map { ChairProfilePoint(it[0].inMeters(), it[1].inMeters()) }
+        val dy = leg[schema.centreY].map { it.inMeters() }
+        val widths = leg[schema.widths].map { it.inMeters() }
+        val depths = leg[schema.depths].map { it.inMeters() }
+        require(xz.size == dy.size && xz.size == widths.size && xz.size == depths.size)
+        val signX = if (x > 0) 1.0 else -1.0
+        val signY = if (y > 0) 1.0 else -1.0
+        val controls = xz.zip(dy).map { (point, offsetY) -> nativeVector(x + signX * point.x, y + signY * offsetY, point.z) }
+        val path = ministerChairPath(controls, samples) { DescriptorRowAccess.check(values) }
+        val sides = Math.toIntExact(leg[schema.segments])
+        require(sides >= 3)
+
+        val vertices = path.flatMapIndexed { row, point ->
+            val t = row.toDouble() / path.lastIndex * controls.lastIndex
+            val station = minOf(t.toInt(), controls.lastIndex - 1)
+            val fraction = t - station
+            val width = widths[station] * (1.0 - fraction) + widths[station + 1] * fraction
+            val depth = depths[station] * (1.0 - fraction) + depths[station + 1] * fraction
+            List(sides) { column ->
+                val angle = 2.0 * PI * column / sides
+                point.plusStored(nativeVector(width / 2.0 * cos(angle), depth / 2.0 * sin(angle), 0.0))
+            }
+        }
+        return ChairFramePiece("leg.$index.cabriole", vertices, cappedRings(path.size, sides), "gilt", 0.0, smooth = true)
+    }
+
+    /** Generate the relief leaves in local X/Z before fitting every vertex to that leg's surface. */
+    private fun legLeaves(index: Int, x: Double, y: Double): List<ChairSurfaceFit> {
+        val schema = fields.legFields
+        val count = Math.toIntExact(leg[schema.leafCount])
+        val factors = leg[schema.leafDrop].map { it.value }
+        require(factors.size == count)
+        val signX = if (x > 0) 1.0 else -1.0
+        return List(count) { leaf ->
+            val lateral = leaf - (count - 1) / 2.0
+            val start = nativeVector(x + signX * leg.metres(schema.leafRootX) + lateral * leg.metres(schema.leafSpacingX),
+                0.0, leg.metres(schema.leafRootZ))
+            val end = start.plusStored(nativeVector(lateral * leg.metres(schema.leafEndX), 0.0,
+                leg.metres(schema.leafEndZ) * factors[leaf]))
+            val piece = MinisterChairStockSurfaces.leaf("leg.$index.lotus_leaf.$leaf", start, end,
+                leg.metres(schema.leafWidth), leg.metres(schema.leafDepth), leg.metres(schema.leafCurl),
+                leafLengthSamples, leafWidthSamples)
+            ChairSurfaceFit(piece, y + 1.0, 2.0, leg.metres(schema.surfaceEmbed))
+        }
+    }
+}
+
+internal fun LargeSequence<Length>.chairVector() = Vec3(get(0).inMeters(), get(1).inMeters(), get(2).inMeters())
+private fun ConfigurationRecord.metres(field: SchemaField<Length>) = get(field).inMeters()

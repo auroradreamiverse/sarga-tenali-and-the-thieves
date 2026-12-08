@@ -1,0 +1,196 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
+
+class MinisterChairBraidMeasurements : ConfigurationSchema() {
+    val radius = required("strand_radius_m", ministerMetres)
+    val orbit = required("orbit_radius_m", ministerMetres)
+    val pitch = required("pitch_m", ministerMetres)
+    val inset = required("end_inset_m", ministerMetres)
+    val spacing = required("maximum_sample_spacing_m", ministerMetres)
+    val sides = required("section_segments", ministerCount)
+    val lateralSpacing = required("lateral_sample_spacing_m", ministerMetres)
+    val distance = required("projection_distance_m", ministerMetres)
+    val cosine = required("minimum_projection_cosine", ministerScalar)
+    val embed = required("embed_m", ministerMetres)
+    val minimumDepth = required("minimum_contact_depth_m", ministerMetres)
+    val maximumDepth = required("maximum_contact_depth_m", ministerMetres)
+    val tolerance = required("contact_solve_tolerance_m", ministerMetres)
+    val iterations = required("contact_solve_iterations", ministerCount)
+    val outside = required("support_surface_tolerance_m", ministerMetres)
+}
+
+class MinisterChairBackCord : ConfigurationSchema() {
+    val inset = required("cloth_contour_inset_m", ministerMetres)
+}
+
+class MinisterChairApronCord : ConfigurationSchema() {
+    val halfWidth = required("half_span_m", ministerMetres)
+    val height = required("z_m", ministerMetres)
+    val guideY = required("guide_y_m", ministerMetres)
+
+    init { metadata("source_policy") }
+}
+
+internal class MinisterChairBraidFields(values: SchemaScope) {
+    private val controlsType = RecordType(MinisterChairBraidMeasurements::class)
+    private val clothType = RecordType(MinisterChairBackCord::class)
+    private val railType = RecordType(MinisterChairApronCord::class)
+    val controls get() = controlsType.schema
+    val clothFields get() = clothType.schema
+    val railFields get() = railType.schema
+    val cloth = values.required("cord_geometry", clothType)
+    val rail = values.required("front_apron_gold_cord", railType)
+    val back = values.required("braid_support_spec", controlsType)
+    val apron = values.required("front_apron_braid_spec", controlsType)
+}
+
+internal data class ChairBraidContact(val lateral: Double, val lower: Double)
+internal data class ChairBraidSection(val guide: Vec3, val normal: Vec3, val side: Vec3, val orbitSide: Double,
+    val orbitDepth: Double, val probes: List<ChairBraidContact>)
+internal data class ChairBraid(
+    val mesh: ChairFramePiece,
+    val sections: List<ChairBraidSection>,
+    val arcLength: Double,
+    val sides: Int,
+    val radius: Double,
+    val distance: Double,
+    val cosine: Double,
+    val embed: Double,
+    val minimumDepth: Double,
+    val maximumDepth: Double,
+    val tolerance: Double,
+    val iterations: Long,
+    val outside: Double,
+)
+
+/** Preserve the source's guide stations, lateral probe order and both independent closed strands. */
+internal class MinisterChairBraidPlan(
+    private val values: Measurements,
+    private val fields: MinisterChairBraidFields,
+    private val frame: MinisterChairFramePlan,
+    frameFields: MinisterChairFrameFields,
+) {
+    private val plane = values[frameFields.back].value
+    private val planeFields = frameFields.backFields
+    private val frontDepth = values[frameFields.frontPaddingDepth].value.inMeters()
+
+    fun chairBack(front: Boolean): ChairBraid {
+        val sign = if (front) 1.0 else -1.0
+        val label = if (front) "front" else "rear"
+        val lift = plane.metres(if (front) planeFields.frontPaddingLift else planeFields.rearPaddingLift)
+        val depth = if (front) frontDepth else plane.metres(planeFields.rearPaddingDepth)
+        val contour = ministerChairInsetContour(frame.padding, values[fields.cloth].value.metres(fields.clothFields.inset))
+        val points = contour.map { (x, z) -> nativeVector(x, frame.projection.planeY(z) + lift + sign * depth / 2.0, z) }
+        val normal = nativeVector(0.0, sign, sign * frame.projection.rake).unitStored()
+        return braid("upholstery.back.$label.sewn_gold_cord", points, normal, values[fields.back].value)
+    }
+
+    fun apron(): ChairBraid {
+        val source = values[fields.rail].value
+        val f = fields.railFields
+        val span = source.metres(f.halfWidth)
+        val points = listOf(-span, span).map { x -> nativeVector(x, source.metres(f.guideY), source.metres(f.height)) }
+        return braid("apron.front.actual_top_gold_cord", points, nativeVector(0.0, 1.0, 0.0), values[fields.apron].value)
+    }
+
+    private fun braid(role: String, path: List<Vec3>, direction: Vec3, spec: ConfigurationRecord): ChairBraid {
+        val f = fields.controls
+        val radius = spec.metres(f.radius)
+        val orbit = spec.metres(f.orbit)
+        val pitch = spec.metres(f.pitch)
+        val spacing = spec.metres(f.spacing)
+        val lateral = spec.metres(f.lateralSpacing)
+        val columns = Math.toIntExact(spec[f.sides])
+        require(radius > 0.0 && pitch > 0.0 && lateral > 0.0 && spacing > 0.0 && columns >= 4 && columns % 4 == 0)
+        val guideNormals = List(path.size - 1) { direction.unitStored() }
+        val vertexNormals = vertexDirections(guideNormals)
+        val tangents = vertexDirections(path.zipWithNext { a, b -> b.minusStored(a).unitStored() })
+        val cumulative = DoubleArray(path.size)
+        for (index in 1 until path.size) cumulative[index] = cumulative[index - 1] + nativeChordLength(path[index - 1], path[index])
+        val start = spec.metres(f.inset)
+        val end = cumulative.last() - start
+        require(end > start)
+        val intervals = count((end - start) / spacing)
+        val arcs = (0..intervals).mapTo(sortedSetOf()) { start + (end - start) * it / intervals }
+        arcs.addAll(cumulative.filter { it > start && it < end })
+
+        var span = 0
+        val sections = arcs.map { arc ->
+            DescriptorRowAccess.check(values)
+            while (span < path.lastIndex - 1 && cumulative[span + 1] < arc) span++
+            val t = ((arc - cumulative[span]) / (cumulative[span + 1] - cumulative[span])).toFloat()
+            val guide = interpolate(path[span], path[span + 1], t)
+            val normal = interpolate(vertexNormals[span], vertexNormals[span + 1], t).unitStored()
+            val tangent = interpolate(tangents[span], tangents[span + 1], t).unitStored()
+            val side = normal.crossStored(tangent).unitStored()
+            val outward = tangent.crossStored(side).unitStored()
+            val phase = 2.0 * PI * arc / pitch
+            val sideOrbit = orbit * sin(phase)
+            val outerOrbit = orbit * cos(phase)
+            val extent = radius + orbit * abs(sin(phase))
+            val lanes = count(2.0 * extent / lateral).let { Math.addExact(it, it % 2) }
+            val candidates = (0..lanes).mapTo(sortedSetOf()) { -extent + 2.0 * extent * it / lanes }
+            for (sign in listOf(-1.0, 1.0)) {
+                for (column in 0 until columns) candidates.add(sign * sideOrbit + radius * cos(2.0 * PI * column / columns))
+            }
+            val probes = candidates.mapNotNull { sample ->
+                val lower = lowerEdge(sample, radius, sideOrbit, outerOrbit, columns)
+                lower?.let { ChairBraidContact(sample, it) }
+            }
+            require(probes.isNotEmpty())
+            ChairBraidSection(guide, outward, side, sideOrbit, outerOrbit, probes)
+        }
+        val firstStrand = cappedRings(sections.size, columns)
+        val shifted = sections.size * columns
+        val faces = firstStrand + firstStrand.map { face -> face.map { it + shifted } }
+        // The native plan writes the evaluated support positions before examining or orienting any face.
+        val points = List(2 * shifted) { index -> sections[index % shifted / columns].guide }
+        val mesh = ChairFramePiece(role, points, faces, "gilt", 0.0, smooth = true)
+        return ChairBraid(mesh, sections, end - start, columns, radius, spec.metres(f.distance), spec[f.cosine].value,
+            spec.metres(f.embed), spec.metres(f.minimumDepth), spec.metres(f.maximumDepth), spec.metres(f.tolerance),
+            spec[f.iterations], spec.metres(f.outside))
+    }
+
+    private fun lowerEdge(x: Double, radius: Double, orbitX: Double, orbitY: Double, columns: Int): Double? {
+        var minimum = Double.POSITIVE_INFINITY
+        for (sign in listOf(-1.0, 1.0)) {
+            val relative = x - sign * orbitX
+            if (abs(relative) > radius + 1e-12) continue
+            val angle = 2.0 * PI - acos((relative / radius).coerceIn(-1.0, 1.0))
+            val index = minOf(columns - 1, (angle * columns / (2.0 * PI)).toInt())
+            val a = 2.0 * PI * index / columns
+            val b = 2.0 * PI * (index + 1) / columns
+            val xa = radius * cos(a)
+            val xb = radius * cos(b)
+            val mix = ((relative - xa) / (xb - xa)).coerceIn(0.0, 1.0)
+            minimum = minOf(minimum, sign * orbitY + radius * ((1.0 - mix) * sin(a) + mix * sin(b)))
+        }
+        return minimum.takeIf { it.isFinite() }
+    }
+
+    private fun vertexDirections(segments: List<Vec3>) = listOf(segments.first()) +
+        segments.zipWithNext { a, b -> a.plusStored(b).unitStored() } + segments.last()
+    private fun interpolate(a: Vec3, b: Vec3, mix: Float) =
+        a.timesStored((1.0f - mix).toDouble()).plusStored(b.timesStored(mix.toDouble()))
+    private fun count(value: Double): Int {
+        val rounded = ceil(value)
+        require(rounded in 1.0..Int.MAX_VALUE.toDouble())
+        return rounded.toInt()
+    }
+    private fun ConfigurationRecord.metres(key: SchemaField<Length>) = get(key).inMeters()
+}

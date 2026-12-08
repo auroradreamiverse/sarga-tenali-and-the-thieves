@@ -1,0 +1,165 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/** An indexed piece of the original closed frame, prior to native surface finishing. */
+internal data class ChairFramePiece(
+    val role: String,
+    val vertices: List<Vec3>,
+    val faces: List<List<Int>>,
+    val material: String,
+    val bevel: Double,
+    val recess: Double? = null,
+    val rakeLift: Double? = null,
+    val smooth: Boolean = false,
+    val metricUv: List<UV2>? = null,
+    val railTaper: ChairRailTaper? = null,
+)
+
+internal data class ChairBackStock(
+    val casing: ChairFramePiece,
+    val opening: ChairFramePiece,
+    val frontPadding: ChairFramePiece,
+    val rearPadding: ChairFramePiece,
+)
+
+/**
+ * The minister chair's lower frame is a tapered closed stand with a continuous
+ * deck. The upper frame carries separately fitted cloth and a temporary
+ * Exact Boolean volume for its opening. Each piece keeps the source's native
+ * polygon order and reports its real physical bevel width.
+ */
+internal class MinisterChairFramePlan(
+    private val values: Measurements,
+    private val fields: MinisterChairFrameFields,
+) {
+    private val frame = values[fields.frame].value
+    private val back = values[fields.back].value
+    private val frameFields = fields.frameFields
+    private val backFields = fields.backFields
+
+    val projection = MinisterChairBackProjection(values, fields)
+    val width = frame.metres(frameFields.width)
+    val rearWidth = frame.metres(frameFields.rearWidth)
+    val depth = frame.metres(frameFields.depth)
+    val apronCastingSurface = ChairApronCastSurface(width / 2.0 - frame.metres(frameFields.cornerWidth),
+        depth / 2.0, frame.metres(frameFields.railFaceRecess))
+    val bottom = frame[frameFields.apronZRange][0].inMeters()
+    val top = frame[frameFields.apronZRange][1].inMeters()
+    val outline = values[fields.backOutline].value.map { ChairProfilePoint(it[0].inMeters(), it[1].inMeters()) }
+    val padding = values[fields.upholsteryOutline].value.map { ChairProfilePoint(it[0].inMeters(), it[1].inMeters()) }
+    private val cubeFaces = listOf(
+        listOf(0, 2, 3, 1), listOf(4, 5, 7, 6), listOf(0, 1, 5, 4),
+        listOf(2, 6, 7, 3), listOf(0, 4, 6, 2), listOf(1, 3, 7, 5),
+    )
+
+    /** Interpolate the actual half-width at each fore/aft position of the frame. */
+    fun outerX(y: Double) = rearWidth / 2.0 + (width - rearWidth) / 2.0 * ((y + depth / 2.0) / depth)
+
+    /** Separate the annulus, negative opening and cloth before creating any native relationships. */
+    fun backStock(): ChairBackStock {
+        val frameDepth = back.metres(backFields.depth)
+        val frameRadius = back.metres(backFields.edgeRound)
+        val paddingRadius = back.metres(backFields.padBevel)
+        val cutOutline = ministerChairInsetContour(padding, back.metres(backFields.frameOverlap)).drop(1).dropLast(1)
+        return ChairBackStock(
+            verticalPrism("back.closed_gilt_frame", outline, frameDepth, 0.0, "gilt", frameRadius, raked = true),
+            verticalPrism("construction.back_opening", cutOutline, frameDepth * 4.0, 0.0, "gilt", 0.0, raked = true),
+            verticalPrism("upholstery.back.front", padding, values[fields.frontPaddingDepth].value.inMeters(),
+                back.metres(backFields.frontPaddingLift), "crimson_damask", paddingRadius, raked = true),
+            verticalPrism("upholstery.back.rear", padding, back.metres(backFields.rearPaddingDepth),
+                back.metres(backFields.rearPaddingLift), "crimson_damask", paddingRadius, raked = true),
+        )
+    }
+
+    /** Create stock in the source order, preserving the front/rear rail's recessed face and the visible side joins. */
+    fun lowerStock(deckEdgeInset: Double): List<ChairFramePiece> = buildList {
+        val radius = frame.metres(frameFields.bevel)
+        val cornerWidth = frame.metres(frameFields.cornerWidth)
+        val cornerDepth = frame.metres(frameFields.cornerDepth)
+        val railDepth = frame.metres(frameFields.railDepth)
+        val join = frame.metres(frameFields.railJoinEmbed)
+        val faceRecess = frame.metres(frameFields.railFaceRecess)
+        val oxidizedFace = frame[frameFields.groundRecess].value
+
+        for (side in listOf(-1, 1)) {
+            val ends = listOf(-depth / 2.0 + cornerDepth / 2.0, depth / 2.0 - cornerDepth / 2.0)
+            for ((index, y) in ends.withIndex()) {
+                val positions = listOf(y - cornerDepth / 2.0, y + cornerDepth / 2.0)
+                val corners = taperedBox(positions, listOf(cornerWidth, 0.0), side)
+                add(ChairFramePiece("frame.corner.$side.$index", corners, cubeFaces, "gilt", radius))
+            }
+            if (side == -1) {
+                for ((name, y) in listOf("front" to depth / 2.0, "rear" to -depth / 2.0)) {
+                    val half = (if (name == "front") width else rearWidth) / 2.0 - cornerWidth + join
+                    val profile = listOf(ChairProfilePoint(-half, bottom), ChairProfilePoint(half, bottom),
+                        ChairProfilePoint(half, top), ChairProfilePoint(-half, top))
+                    val centre = y - Math.copySign(railDepth / 2.0 + faceRecess, y)
+                    add(verticalPrism("frame.apron.$name", profile, railDepth, centre, "gilt", radius)
+                        .copy(recess = oxidizedFace))
+                }
+            }
+
+            val endsWithJoin = listOf(-depth / 2.0 + cornerDepth - join, depth / 2.0 - cornerDepth + join)
+            val rail = taperedBox(endsWithJoin, listOf(railDepth, 0.0), side, faceRecess)
+            add(ChairFramePiece("frame.apron.side.$side", rail, cubeFaces, "gilt", radius, recess = oxidizedFace))
+        }
+
+        // The deck starts from the same outer edge line and sits at its measured top offset.
+        val inset = deckEdgeInset
+        val deckProfile = listOf(
+            ChairProfilePoint(-outerX(-depth / 2.0) + inset, -depth / 2.0 + inset),
+            ChairProfilePoint(outerX(-depth / 2.0) - inset, -depth / 2.0 + inset),
+            ChairProfilePoint(outerX(depth / 2.0) - inset, depth / 2.0 - inset),
+            ChairProfilePoint(-outerX(depth / 2.0) + inset, depth / 2.0 - inset),
+        )
+        val thickness = frame.metres(frameFields.deckThickness)
+        val centre = (top + frame.metres(frameFields.deckTopLift) - thickness / 2.0).toFloat()
+        val deck = listOf(-thickness / 2.0, thickness / 2.0).flatMap { half ->
+            deckProfile.map { point -> nativeVector(point.x, point.z, (centre + half.toFloat()).toDouble()) }
+        }
+        add(ChairFramePiece("frame.actual_seat_deck", deck, prismFaces(deckProfile.size), "gilt", radius))
+    }
+
+    /** Emit each corner or side rail across two measured fore/aft stations. */
+    private fun taperedBox(positions: List<Double>, insets: List<Double>, side: Int, faceRecess: Double = 0.0) =
+        listOf(bottom, top).flatMap { z ->
+            positions.flatMap { y ->
+                insets.map { inset -> nativeVector(side * (outerX(y) - faceRecess - inset), y, z) }
+            }
+        }
+
+    /** Preserve the original X/Z prism normal and postpone the rake until after the initial UV projection. */
+    private fun verticalPrism(
+        role: String,
+        profile: List<ChairProfilePoint>,
+        depth: Double,
+        y: Double,
+        material: String,
+        radius: Double,
+        raked: Boolean = false,
+    ): ChairFramePiece {
+        val centre = if (raked) 0.0f else y.toFloat()
+        val vertices = listOf(-depth / 2.0, depth / 2.0).flatMap { layer ->
+            profile.map { point -> nativeVector(point.x, (centre - layer.toFloat()).toDouble(), point.z) }
+        }
+        return ChairFramePiece(role, vertices, prismFaces(profile.size), material, radius, rakeLift = y.takeIf { raked })
+    }
+
+    /** Keep the cap and side loops from the bpy prism before BMesh orients the faces. */
+    private fun prismFaces(count: Int): List<List<Int>> = buildList {
+        add((count - 1 downTo 0).toList())
+        add((count until 2 * count).toList())
+        for (index in 0 until count) {
+            val next = (index + 1) % count
+            add(listOf(index, next, next + count, index + count))
+        }
+    }
+
+    private fun ConfigurationRecord.metres(field: SchemaField<Length>) = get(field).inMeters()
+}

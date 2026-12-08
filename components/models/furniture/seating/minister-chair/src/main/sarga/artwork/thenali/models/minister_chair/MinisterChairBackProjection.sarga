@@ -1,0 +1,139 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
+
+internal data class ChairProfilePoint(val x: Double, val z: Double)
+internal data class ChairReferencePixel(val x: Double, val y: Double)
+
+/**
+ * The bpy author works in the chair's local X/Z plane and uses the raked back
+ * to project source landmarks onto the cast surface. Keep that projection
+ * distinct from the fixed-Y projection used on apron jewellery.
+ */
+internal class MinisterChairBackProjection(values: Measurements, fields: MinisterChairFrameFields) {
+    private val back = values[fields.back].value
+    private val camera = values[fields.camera].value
+    private val rise = values[fields.overviewRise].value
+    val riseHeight = rise[fields.riseFields.rise].inMeters()
+    val transitionStart = rise[fields.riseFields.transitionStart].inMeters()
+    val transitionEnd = rise[fields.riseFields.transitionEnd].inMeters()
+
+    val baseY = back[fields.backFields.baseY].inMeters()
+    val baseZ = back[fields.backFields.baseZ].inMeters()
+    val halfDepth = back[fields.backFields.depth].inMeters() / 2.0
+    private val principalX = camera[fields.cameraFields.principalX].value
+    private val principalY = camera[fields.cameraFields.principalY].value
+    private val pixelsPerMetre = camera[fields.cameraFields.pixelsPerMetre].value
+    private val cameraAngle = camera[fields.cameraFields.downAngle].inRadians()
+    private val downSine = sin(cameraAngle)
+    private val downCosine = cos(cameraAngle)
+    val rake = tan(values[fields.backRake].value.inRadians())
+
+    init {
+        require(pixelsPerMetre > 0.0 && transitionEnd > transitionStart)
+        require(downCosine + rake * downSine != 0.0 && downCosine != 0.0)
+    }
+
+    /** Return the unlifted centre plane at the supplied local height. */
+    fun planeY(z: Double) = baseY - rake * (z - baseZ)
+
+    /** Project onto the front face of the backstock with a measured relief lift. */
+    fun backPoint(pixel: ChairReferencePixel, lift: Double = 0.0): Vec3 {
+        val z = ((principalY - pixel.y) / pixelsPerMetre + (baseY + rake * baseZ + halfDepth) * downSine) /
+            (downCosine + rake * downSine)
+        return nativeVector((principalX - pixel.x) / pixelsPerMetre, planeY(z) + halfDepth + lift, z)
+    }
+
+    /** Project an apron landmark at the explicitly placed front surface. */
+    fun frontPoint(pixel: ChairReferencePixel, y: Double): Vec3 = nativeVector(
+        (principalX - pixel.x) / pixelsPerMetre, y,
+        ((principalY - pixel.y) / pixelsPerMetre + y * downSine) / downCosine,
+    )
+
+    /** Project the skin using the same ordered arithmetic as the embedded image-height source. */
+    fun castingPoint(pixel: ChairReferencePixel, depth: Double, embed: Double, apron: ChairApronCastSurface?): Vec3 {
+        val x = (principalX - pixel.x) / pixelsPerMetre
+        val screen = (principalY - pixel.y) / pixelsPerMetre
+        if (apron != null) {
+            val y = apron.supportAt(x) - embed + depth
+            return nativeVector(x, y, (screen + y * downSine) / downCosine)
+        }
+
+        val intercept = baseY + rake * baseZ + halfDepth - embed
+        val z = (screen + (intercept + depth) * downSine) / (downCosine + rake * downSine)
+        return nativeVector(x, planeY(z) + halfDepth - embed + depth, z)
+    }
+
+    /** Reflect a rear casting around the rake at each point's original height. */
+    fun reflect(point: Vec3): Vec3 = nativeVector(point.x, 2.0 * planeY(point.z) - point.y, point.z)
+
+    /** Follow the overview lift and its cubic transition in the original order of native stores. */
+    fun raise(point: Vec3): Vec3 {
+        val t = ((point.z - transitionStart) / (transitionEnd - transitionStart)).coerceIn(0.0, 1.0)
+        val delta = riseHeight * t * t * (3.0 - 2.0 * t)
+        return nativeVector(point.x, point.y - rake * delta, point.z + delta)
+    }
+
+    /** Write the final back cloth coordinates in metres along the inclined plane. */
+    fun clothUv(point: Vec3) = ChairProfilePoint(point.x, point.z * sqrt(1.0 + rake * rake))
+}
+
+/**
+ * Offset the measured polygon and start at its low left seam. The midpoint
+ * at each end is a real guide point for the closed cloth braid. The Boolean
+ * opening uses only the ordered interior vertices.
+ */
+internal fun ministerChairInsetContour(outline: List<ChairProfilePoint>, distance: Double): List<ChairProfilePoint> {
+    require(outline.size >= 3)
+    val area2 = outline.indices.sumOf { index ->
+        val a = outline[index]
+        val b = outline[(index + 1) % outline.size]
+        a.x * b.z - b.x * a.z
+    }
+    val orientation = if (area2 > 0.0) 1.0 else -1.0
+    val inset = outline.indices.map { index ->
+        val original = outline[index]
+        val previous = outline[(index + outline.lastIndex) % outline.size]
+        val following = outline[(index + 1) % outline.size]
+        val here = nativeVector(original.x, 0.0, original.z)
+        val before = nativeVector(previous.x, 0.0, previous.z)
+        val after = nativeVector(following.x, 0.0, following.z)
+
+        // Blender stores the normalization and native Vector operations as floats.
+        val a = nativeDirection(here - before)
+        val b = nativeDirection(after - here)
+        val n1 = nativeVector(-orientation * a.z, 0.0, orientation * a.x)
+        val n2 = nativeVector(-orientation * b.z, 0.0, orientation * b.x)
+        val normalSum = nativeVector(n1.x + n2.x, 0.0, n1.z + n2.z)
+        val scaled = nativeVector(normalSum.x * distance.toFloat(), 0.0, normalSum.z * distance.toFloat())
+        val divisor = maxOf(0.15, 1.0 + (n1.x.toFloat() * n2.x.toFloat() + n1.z.toFloat() * n2.z.toFloat()))
+        val offset = nativeVector(scaled.x / divisor.toFloat(), 0.0, scaled.z / divisor.toFloat())
+        val point = nativeVector(here.x + offset.x, 0.0, here.z + offset.z)
+        ChairProfilePoint(point.x, point.z)
+    }
+    val bottom = inset.minOf { it.z }
+    val start = inset.indices.filter { abs(inset[it].z - bottom) < 0.005 }.minBy { inset[it].x }
+    val rotated = inset.drop(start) + inset.take(start)
+    val first = rotated.first()
+    val last = rotated.last()
+    val seam = ChairProfilePoint((first.x + last.x) / 2.0, (first.z + last.z) / 2.0)
+    return listOf(seam) + rotated + seam
+}
+
+/** Preserve the Blender Vector storage boundary before an authored operation reads a point again. */
+internal fun nativeVector(x: Double, y: Double, z: Double) =
+    Vec3.preservingSignedZero(x.toFloat().toDouble(), y.toFloat().toDouble(), z.toFloat().toDouble())
+
+private fun nativeDirection(value: Vec3): Vec3 {
+    val vector = nativeVector(value.x, value.y, value.z)
+    val length = hypot(vector.x, vector.z).toFloat()
+    require(length > 0.0f)
+    return nativeVector(vector.x / length, 0.0, vector.z / length)
+}

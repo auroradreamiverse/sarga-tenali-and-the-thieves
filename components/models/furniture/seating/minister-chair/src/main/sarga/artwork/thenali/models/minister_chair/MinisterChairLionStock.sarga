@@ -1,0 +1,228 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** A separate ellipsoid enters the native anatomical volume join and carries its authored Euler rotation. */
+class MinisterChairAnatomicalVolume : ConfigurationSchema() {
+    val name = required("name", ministerText)
+    val centre = required("centre", ministerXYZ)
+    val radii = required("radii", ministerXYZ)
+    val rotation = required("rotation_xyz_deg", ListType(ministerDegrees, minimum = 3L, maximum = 3L))
+}
+
+class MinisterChairAnatomicalSkin : ConfigurationSchema() {
+    private val volumeType = RecordType(MinisterChairAnatomicalVolume::class)
+    internal val volumeFields get() = volumeType.schema
+    val volumes = required("volumes", ListType(volumeType, minimum = 1L))
+    val voxel = required("voxel_m", ministerMetres)
+    val smoothing = required("smooth_factor", ministerScalar)
+    val smoothingIterations = required("smooth_iterations", ministerCount)
+    val noseBottomWidth = required("nose_bottom_width_fraction", ministerScalar)
+
+    init { metadata("minimum_boolean_removed_volume_m3", "source_policy", "construction_policy") }
+}
+
+class MinisterChairAnatomicalLift : ConfigurationSchema() {
+    val centre = required("centre_xz_m", ministerXZ)
+    val sigma = required("sigma_xz_m", ministerXZ)
+    val lift = required("lift_m", ministerMetres)
+}
+
+/** The measured independent closed mane mantle under the fitted curls. */
+class MinisterChairManeMantle : ConfigurationSchema() {
+    private val liftType = RecordType(MinisterChairAnatomicalLift::class)
+    internal val liftFields get() = liftType.schema
+    val rings = required("cranial_rings_xradius_z_frontdepth_m", ListType(ministerXYZ, minimum = 3L))
+    val samples = required("ring_samples_per_interval", ministerCount)
+    val sides = required("circumference_segments", ministerCount)
+    val rearDepth = required("rear_depth_m", ministerMetres)
+    val edgePower = required("field_edge_power", ministerScalar)
+    val lifts = required("smooth_anatomical_fields", ListType(liftType))
+
+    init { metadata("source_policy") }
+}
+
+/** Per-lock measuring guides, widths and groove count, with stable source suffixes. */
+class MinisterChairManeLock : ConfigurationSchema() {
+    val path = required("path_xyz_m", ListType(ministerXYZ, minimum = 2L))
+    val widths = required("widths_m", ListType(ministerMetres, minimum = 2L))
+    val depth = required("depth_m", ministerMetres)
+    val grooves = required("groove_count", ministerCount)
+    val suffix = required("entity_suffix", IntegerType(0L))
+}
+
+class MinisterChairManeControls : ConfigurationSchema() {
+    private val lockType = RecordType(MinisterChairManeLock::class)
+    internal val lockFields get() = lockType.schema
+    val locks = required("locks", ListType(lockType, minimum = 1L))
+    val across = required("cross_section_samples", ministerCount)
+    val embed = required("embed_m", ministerMetres)
+    val freeTip = required("free_tip_lift_m", ministerMetres)
+    val grooveDepth = required("groove_depth_m", ministerMetres)
+    val patinaGain = required("groove_recess_gain", ministerScalar)
+    val tipDepth = required("minimum_tip_depth_fraction", ministerScalar)
+    val transition = required("guide_transition_fraction", ministerScalar)
+    val rootProjection = required("maximum_root_projection_m", ministerMetres)
+    val capProjection = required("maximum_root_cap_projection_m", ministerMetres)
+    val frontEmbed = required("root_front_embed_m", ministerMetres)
+    val backEmbed = required("root_back_embed_m", ministerMetres)
+
+    init { metadata("source_policy", "source_shape_refinement", "closed_mouth_refinement", "clear_face_profile") }
+}
+
+internal class MinisterChairLionFields(values: SchemaScope) {
+    private val skinType = RecordType(MinisterChairAnatomicalSkin::class)
+    private val mantleType = RecordType(MinisterChairManeMantle::class)
+    private val maneType = RecordType(MinisterChairManeControls::class)
+    val skinFields get() = skinType.schema
+    val mantleFields get() = mantleType.schema
+    val maneFields get() = maneType.schema
+
+    val skin = values.required("anatomical_skin", skinType)
+    val mantle = values.scope("flowing_mane").required("mantle", mantleType)
+    val mane = values.required("measured_curl_sculpture", maneType)
+}
+
+internal data class ChairAnatomicalMember(val mesh: ChairFramePiece, val centre: Vec3, val rotation: Vec3)
+internal data class ChairHeadStock(
+    val role: String,
+    val volumes: List<ChairAnatomicalMember>,
+    val voxelSize: Double,
+    val smoothing: Double,
+    val smoothingIterations: Long,
+    val noseWidth: Double,
+)
+internal data class ChairManeLock(
+    val role: String, val ordinal: Int, val path: List<Vec3>, val widths: List<Double>, val depth: Double, val grooves: Long,
+)
+internal data class ChairManeSettings(
+    val across: Int,
+    val embed: Double,
+    val freeTip: Double,
+    val grooveDepth: Double,
+    val patinaGain: Double,
+    val tipDepth: Double,
+    val transition: Double,
+    val rootProjection: Double,
+    val capProjection: Double,
+    val frontEmbed: Double,
+    val rearEmbed: Double,
+)
+
+/** Prepare the independent cranial stock, flowing mantle and measured curls from the source measurements. */
+internal class MinisterChairLionStock(private val values: Measurements, private val fields: MinisterChairLionFields) {
+    fun head(arm: MinisterChairArm): ChairHeadStock {
+        val skin = values[fields.skin].value
+        val schema = fields.skinFields
+        val volume = schema.volumeFields
+        val role = "${arm.lionPrefix}.closed_head"
+        val members = skin[schema.volumes].mapIndexed { index, row ->
+            val centre = arm.headCentre.plusStored(row[volume.centre].chairVector().stored())
+            val shape = MinisterChairStockSurfaces.ellipsoid("$role.volume_$index", centre, row[volume.radii].chairVector(), 64, 40)
+            val rotation = row[volume.rotation]
+            ChairAnatomicalMember(shape, centre, Vec3(rotation[0].inRadians(), rotation[1].inRadians(), rotation[2].inRadians()))
+        }
+        return ChairHeadStock(role, members, skin[schema.voxel].inMeters(), skin[schema.smoothing].value,
+            skin[schema.smoothingIterations], skin[schema.noseBottomWidth].value)
+    }
+
+    /** Follow the same radial order and single pole topology as the original continuous mantle. */
+    fun mantle(arm: MinisterChairArm): ChairFramePiece {
+        val sculpt = values[fields.mantle].value
+        val schema = fields.mantleFields
+        val stations = sculpt[schema.rings].map { row -> nativeVector(row[0].inMeters(), row[2].inMeters(), row[1].inMeters()) }
+        val rings = ministerChairPath(stations, Math.toIntExact(sculpt[schema.samples])) { DescriptorRowAccess.check(values) }
+        val sides = Math.toIntExact(sculpt[schema.sides])
+        require(sides >= 3)
+        val rear = sculpt[schema.rearDepth].inMeters()
+        val edgePower = sculpt[schema.edgePower].value
+        val liftSchema = schema.liftFields
+        val lifts = sculpt[schema.lifts].map { row ->
+            val centre = row[liftSchema.centre]
+            val sigma = row[liftSchema.sigma]
+            ChairAnatomicalDisplacement(centre[0].inMeters(), centre[1].inMeters(),
+                sigma[0].inMeters(), sigma[1].inMeters(), row[liftSchema.lift].inMeters())
+        }
+        val centre = arm.headCentre
+        val vertices = buildList {
+            add(centre.plusStored(nativeVector(0.0, 0.0, rings.first().z)))
+            for (row in 1 until rings.lastIndex) {
+                DescriptorRowAccess.check(values)
+                val ring = rings[row]
+                for (column in 0 until sides) {
+                    val angle = 2.0 * PI * column / sides
+                    val x = ring.x * cos(angle)
+                    val lobe = sin(angle)
+                    var y = (if (lobe >= 0.0) ring.y else rear) * lobe
+                    if (lobe > 0.0) {
+                        for (lift in lifts) {
+                            val dx = (x - lift.centreX) / lift.sigmaX
+                            val dz = (ring.z - lift.centreZ) / lift.sigmaZ
+                            y += lift.height * exp(-0.5 * (dx * dx + dz * dz)) * lobe.pow(edgePower)
+                        }
+                    }
+                    add(centre.plusStored(nativeVector(x, y, ring.z)))
+                }
+            }
+            add(centre.plusStored(nativeVector(0.0, 0.0, rings.last().z)))
+        }
+        val full = rings.size - 2
+        val top = vertices.lastIndex
+        val faces = buildList {
+            for (column in 0 until sides) add(listOf(0, 1 + (column + 1) % sides, 1 + column))
+            for (row in 0 until full - 1) {
+                for (column in 0 until sides) {
+                    val a = 1 + row * sides + column
+                    val b = 1 + row * sides + (column + 1) % sides
+                    add(listOf(a, b, b + sides, a + sides))
+                }
+            }
+            val ring = 1 + (full - 1) * sides
+            for (column in 0 until sides) add(listOf(ring + column, ring + (column + 1) % sides, top))
+        }
+        return ChairFramePiece("${arm.lionPrefix}.flowing_mane_mantle", vertices, faces, "gilt", 0.0, smooth = true)
+    }
+
+    /** Keep the noncontiguous source entity suffixes independent from the measured lock ordinal. */
+    fun locks(arm: MinisterChairArm): List<ChairManeLock> {
+        val controls = values[fields.mane].value
+        val schema = fields.maneFields
+        val lock = schema.lockFields
+        return controls[schema.locks].mapIndexed { index, row ->
+            val path = row[lock.path].map { arm.headCentre.plusStored(it.chairVector().stored()) }
+            val widths = row[lock.widths].map { it.inMeters() }
+            require(path.size == widths.size)
+            ChairManeLock("${arm.lionPrefix}.mane.measured.${row[lock.suffix]}", index, path, widths,
+                row[lock.depth].inMeters(), row[lock.grooves])
+        }
+    }
+
+    fun maneSettings(): ChairManeSettings {
+        val controls = values[fields.mane].value
+        val schema = fields.maneFields
+        return ChairManeSettings(
+            Math.toIntExact(controls[schema.across]), controls[schema.embed].inMeters(), controls[schema.freeTip].inMeters(),
+            controls[schema.grooveDepth].inMeters(), controls[schema.patinaGain].value, controls[schema.tipDepth].value,
+            controls[schema.transition].value, controls[schema.rootProjection].inMeters(), controls[schema.capProjection].inMeters(),
+            controls[schema.frontEmbed].inMeters(), controls[schema.backEmbed].inMeters(),
+        )
+    }
+
+    fun anatomicalFieldCount() = values[fields.mantle].value[fields.mantleFields.lifts].count
+}
+
+private data class ChairAnatomicalDisplacement(
+    val centreX: Double, val centreZ: Double, val sigmaX: Double, val sigmaZ: Double, val height: Double,
+)

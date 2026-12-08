@@ -1,0 +1,265 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Fit the complete root cap and all measured guide stations to the real head and mantle. */
+internal class MinisterChairNativeMane(
+    private val plan: BlenderScriptPlan.Builder,
+    private val origin: BlenderScriptOrigin,
+    coordinates: NativeCoordinatePolicy,
+    private val attribute: String,
+) {
+    private val n = MinisterChairNativeMesh(plan, origin, coordinates)
+
+    fun build(targets: List<BlenderScriptRef<BlenderScriptValue.Object>>, lock: ChairManeLock, settings: ChairManeSettings,
+        centre: Vec3) = with(n) {
+        require(targets.size == 3 && lock.path.size == lock.widths.size && settings.transition > 0.0 && settings.across > 0)
+        val head = targets[0]
+        val mantle = targets[1]
+        val body = targets[2]
+        val stock = mesh(body)
+        val guides = fittedGuides(listOf(head, mantle), lock, settings, centre)
+        val sideFrames = stationFrames(guides.path, lock.path.lastIndex)
+        val stations = stationControls(lock, settings)
+        val columns = columnControls(lock, settings)
+        populate(stock, guides, sideFrames, stations, columns, lock, settings, final = false)
+        initialUv(stock, nativeChart = true)
+
+        populate(stock, guides, sideFrames, stations, columns, lock, settings, final = true)
+        val cap = capCoordinates(stock, lock.path.size, settings.across + 1)
+        close(stock)
+        property(body, "actual_root_cap_coordinates_json", ref(builtin(BlenderScriptApiBuiltin.JsonDumps, ref(cap))))
+        property(body, "actual_original_root_cap_point_count", integer(2L * (settings.across + 1L)))
+        property(body, "actual_root_support_entity", ref(item(guides.support, text("aurora_entity_id"))))
+        property(body, "actual_complete_root_cap_fitted", bool(true))
+        paint(stock, stations, columns, lock.path.size, settings.across + 1)
+    }
+
+    private data class FittedGuides(val path: BlenderScriptRef<*>, val support: BlenderScriptRef<*>)
+
+    /** Prefer the forward hit, preserving source priority when both supports intersect at the same Y. */
+    private fun fittedGuides(supports: List<BlenderScriptRef<BlenderScriptValue.Object>>, lock: ChairManeLock,
+        settings: ChairManeSettings, centre: Vec3): FittedGuides = with(n) {
+        val path = builtin(BlenderScriptApiBuiltin.List)
+        val state = row(ref(supports.first()), number(0.0), number(0.0))
+        val direction = vector(nativeVector(0.0, -1.0, 0.0))
+        val requests = asList(tuple(*lock.path.mapIndexed { index, requested ->
+            val t = index.toDouble() / lock.path.lastIndex
+            val progress = minOf(1.0, t / settings.transition)
+            val ease = progress * progress * (3.0 - 2.0 * progress)
+            tuple(number(requested.x), number(requested.y), number(requested.z), number(ease),
+                number(settings.freeTip * sin(PI * t)), bool(index == 0))
+        }.toTypedArray()))
+
+        plan.forEachApi(origin, requests) { request ->
+            val x = pick(request, 0L)
+            val y = pick(request, 1L)
+            val z = pick(request, 2L)
+            val isRoot = pick(request, 5L)
+            val wanted = vector(ref(x), ref(y), ref(z))
+            val rayStart = vector(ref(x), number(centre.y + 1.0), ref(z))
+            // [success, support object, contact point, numerical comparison].
+            val selected = row(bool(false), ref(supports.first()), ref(wanted), number(0.0))
+            for (support in supports) {
+                val hit = call(support, "ray_cast", ref(rayStart), ref(direction), keywords = mapOf("distance" to number(2.0)))
+                whenApi(origin, pick(hit, 0L)) {
+                    val point = pick(hit, 1L)
+                    val depth = read(point, "y")
+                    val newDepth = call(depth, "__gt__", ref(pick(selected, 3L)))
+                    val better = call(call(pick(selected, 0L), "__eq__", bool(false)), "__or__", ref(newDepth))
+                    whenApi(origin, better) { keep(selected, support, point, depth) }
+                }
+            }
+
+            val hit = pick(selected, 0L)
+            val rootMiss = call(call(hit, "__eq__", bool(false)), "__and__", ref(isRoot))
+            whenApi(origin, rootMiss) {
+                // A missing root ray may use only the nearest point within the source's measured allowance.
+                for (support in supports) {
+                    val nearest = call(support, "closest_point_on_mesh", ref(wanted))
+                    whenApi(origin, pick(nearest, 0L)) {
+                        val point = pick(nearest, 1L)
+                        val length = read(call(point, "__sub__", ref(wanted)), "length")
+                        val closer = call(length, "__lt__", ref(pick(selected, 3L)))
+                        val better = call(call(pick(selected, 0L), "__eq__", bool(false)), "__or__", ref(closer))
+                        whenApi(origin, better) { keep(selected, support, point, length) }
+                    }
+                }
+                requireApi(origin, pick(selected, 0L), "The minister's mane root missed the two measured supports")
+                requireApi(origin, arithmetic(pick(selected, 3L), "__le__", settings.rootProjection),
+                    "The measured minister mane root exceeds its local projection")
+                val point = pick(selected, 2L)
+                write(wanted, "x", ref(read(point, "x")))
+                write(wanted, "z", ref(read(point, "z")))
+            }
+
+            whenApi(origin, pick(selected, 0L)) {
+                val point = pick(selected, 2L)
+                put(state, 2L, ref(read(point, "y")))
+                whenApi(origin, isRoot) {
+                    put(state, 0L, ref(pick(selected, 1L)))
+                    put(state, 1L, ref(read(point, "y")))
+                }
+            }
+
+            // After the root, a missed ray carries forward the last admitted surface depth.
+            val contact = pick(state, 1L)
+            val gap = call(read(wanted, "y"), "__sub__", ref(contact))
+            val extra = call(gap, "__mul__", ref(pick(request, 3L)))
+            val measured = call(contact, "__add__", ref(extra))
+            val onSkin = builtin(BlenderScriptApiBuiltin.Max, ref(pick(state, 2L)), ref(measured))
+            val perched = call(arithmetic(onSkin, "__sub__", settings.embed), "__add__", ref(pick(request, 4L)))
+            call(path, "append", ref(vector(ref(read(wanted, "x")), ref(perched), ref(read(wanted, "z")))))
+        }
+        FittedGuides(path, pick(state, 0L))
+    }
+
+    private fun keep(table: BlenderScriptRef<*>, support: BlenderScriptRef<*>, point: BlenderScriptRef<*>, measure: BlenderScriptRef<*>) =
+        with(n) {
+            put(table, 0L, bool(true))
+            put(table, 1L, ref(support))
+            put(table, 2L, ref(point))
+            put(table, 3L, ref(measure))
+        }
+
+    private fun stationFrames(path: BlenderScriptRef<*>, last: Int): BlenderScriptRef<*> = with(n) {
+        val frames = builtin(BlenderScriptApiBuiltin.List)
+        val indices = builtin(BlenderScriptApiBuiltin.Range, integer(last + 1L))
+        val outward = vector(nativeVector(0.0, 1.0, 0.0))
+        plan.forEachApi(origin, indices) { station ->
+            val next = builtin(BlenderScriptApiBuiltin.Min, ref(call(station, "__add__", integer(1L))), integer(last.toLong()))
+            val previous = builtin(BlenderScriptApiBuiltin.Max, ref(call(station, "__sub__", integer(1L))), integer(0L))
+            val direction = call(item(path, ref(next)), "__sub__", ref(item(path, ref(previous))))
+            val tangent = call(direction, "normalized")
+            val side = call(call(tangent, "cross", ref(outward)), "normalized")
+            val normal = call(call(side, "cross", ref(tangent)), "normalized")
+            call(frames, "append", tuple(ref(side), ref(normal)))
+        }
+        frames
+    }
+
+    private fun stationControls(lock: ChairManeLock, settings: ChairManeSettings): BlenderScriptRef<*> = with(n) {
+        asList(tuple(*lock.widths.mapIndexed { index, width ->
+            val t = index.toDouble() / lock.widths.lastIndex
+            val sine = sin(PI * t)
+            val thickness = lock.depth * (settings.tipDepth + (1.0 - settings.tipDepth) * sine.pow(0.55))
+            tuple(number(width), number(thickness), number(sine), number(sine.pow(0.35)))
+        }.toTypedArray()))
+    }
+
+    private fun columnControls(lock: ChairManeLock, settings: ChairManeSettings): BlenderScriptRef<*> = with(n) {
+        asList(tuple(*(0..settings.across).map { index ->
+            val u = -1.0 + 2.0 * index / settings.across
+            val groove = cos(PI * lock.grooves * u)
+            tuple(number(u), number(0.15 + 0.85 * sqrt(maxOf(0.0, 1.0 - u * u))),
+                number(settings.grooveDepth * groove * (1.0 - u * u)),
+                number(settings.patinaGain * maxOf(0.0, -groove).pow(4) * (1.0 - u * u)), number(1.0 - 0.85 * abs(u)))
+        }.toTypedArray()))
+    }
+
+    /** Recreate the preliminary swept lock before applying its final measured cross sections. */
+    private fun populate(mesh: BlenderScriptRef<*>, guides: FittedGuides, frames: BlenderScriptRef<*>,
+        stations: BlenderScriptRef<*>, columns: BlenderScriptRef<*>, lock: ChairManeLock, settings: ChairManeSettings,
+        final: Boolean) = with(n) {
+        val stride = settings.across + 1L
+        val half = stride * lock.path.size
+        val signs = row(number(-1.0), number(1.0))
+        val capDepths = row(number(settings.rearEmbed), number(settings.frontEmbed))
+        plan.forEachApi(origin, read(mesh, "vertices")) { vertex ->
+            val index = read(vertex, "index")
+            val isFront = call(index, "__lt__", integer(half))
+            val sideSign = item(signs, ref(isFront))
+            val local = call(index, "__mod__", integer(half))
+            val station = call(local, "__floordiv__", integer(stride))
+            val column = call(local, "__mod__", integer(stride))
+            val widthSample = item(stations, ref(station))
+            val section = item(columns, ref(column))
+            val axes = item(frames, ref(station))
+            val d = if (final) {
+                val thickness = call(pick(widthSample, 1L), "__mul__", ref(pick(section, 1L)))
+                val signed = call(thickness, "__mul__", ref(sideSign))
+                val groove = call(pick(section, 2L), "__mul__", ref(pick(widthSample, 2L)))
+                call(signed, "__add__", ref(call(groove, "__mul__", ref(isFront))))
+            } else {
+                val depth = arithmetic(sideSign, "__mul__", lock.depth)
+                call(depth, "__mul__", ref(pick(section, 4L)))
+            }
+            val across = call(pick(axes, 0L), "__mul__", ref(pick(widthSample, 0L)))
+            val signedAcross = arithmetic(call(across, "__mul__", ref(pick(section, 0L))), "__truediv__", 2.0)
+            val centre = call(item(guides.path, ref(station)), "__add__", ref(signedAcross))
+            val offNormal = call(pick(axes, 1L), "__mul__", ref(d))
+            val contact = call(centre, "__add__", ref(offNormal))
+            write(vertex, "co", ref(contact))
+            if (final) {
+                whenApi(origin, call(station, "__eq__", integer(0L))) {
+                    val nearest = call(guides.support, "closest_point_on_mesh", ref(contact))
+                    requireApi(origin, pick(nearest, 0L), "The actual minister curl cap missed its root support")
+                    val location = pick(nearest, 1L)
+                    val displacement = read(call(location, "__sub__", ref(contact)), "length")
+                    requireApi(origin, arithmetic(displacement, "__le__", settings.capProjection),
+                        "The measured minister curl cap exceeds its local projection")
+                    val normal = call(pick(nearest, 2L), "normalized")
+                    val inward = call(normal, "__mul__", ref(item(capDepths, ref(isFront))))
+                    write(vertex, "co", ref(call(location, "__sub__", ref(inward))))
+                }
+            }
+        }
+        call(mesh, "update")
+    }
+
+    private fun capCoordinates(mesh: BlenderScriptRef<*>, rows: Int, stride: Int) = with(n) {
+        val vertices = read(mesh, "vertices")
+        val cap = builtin(BlenderScriptApiBuiltin.List)
+        val half = rows.toLong() * stride
+        for (start in listOf(0L, half)) {
+            for (index in start until start + stride) {
+                val point = read(item(vertices, integer(index)), "co")
+                call(cap, "append", ref(asList(point)))
+            }
+        }
+        cap
+    }
+
+    /** Restore the source groove patina using the actual final vertex ordinals. */
+    private fun paint(mesh: BlenderScriptRef<*>, stations: BlenderScriptRef<*>, columns: BlenderScriptRef<*>,
+        rows: Int, stride: Int) = with(n) {
+        val half = rows.toLong() * stride
+        val colour = read(region(mesh, attribute), "data")
+        plan.forEachApi(origin, read(mesh, "vertices")) { vertex ->
+            val index = read(vertex, "index")
+            val selected = item(colour, ref(index))
+            write(selected, "value", number(0.0))
+            whenApi(origin, call(index, "__lt__", integer(half))) {
+                val station = call(index, "__floordiv__", integer(stride.toLong()))
+                val column = call(index, "__mod__", integer(stride.toLong()))
+                val angular = pick(item(columns, ref(column)), 3L)
+                val depth = pick(item(stations, ref(station)), 3L)
+                write(selected, "value", ref(call(angular, "__mul__", ref(depth))))
+            }
+        }
+    }
+
+    private fun row(vararg values: BlenderScriptApiValue) =
+        n.asList(n.tuple(*values))
+    private fun put(record: BlenderScriptRef<*>, index: Long,
+        value: BlenderScriptApiValue) =
+        plan.writeApi(origin, BlenderScriptApiTarget.Item(record, n.integer(index)), value)
+    private fun pick(record: BlenderScriptRef<*>, index: Long) = n.item(record, n.integer(index))
+    private fun property(owner: BlenderScriptRef<*>, key: String,
+        value: BlenderScriptApiValue) =
+        plan.writeApi(origin, BlenderScriptApiTarget.Item(owner, n.text(key)), value)
+}

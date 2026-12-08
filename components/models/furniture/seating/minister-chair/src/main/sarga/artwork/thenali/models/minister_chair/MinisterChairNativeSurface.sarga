@@ -1,0 +1,199 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.cos
+
+/** Operate on evaluated actual triangles and preserve Blender's stored-point tolerances. */
+internal class MinisterChairNativeSurface(
+    private val n: MinisterChairNativeMesh,
+    private val plan: BlenderScriptPlan.Builder,
+    private val origin: BlenderScriptOrigin,
+) {
+    /** Use the selected object's evaluated world triangles, including its already applied bevels and recesses. */
+    fun tree(target: BlenderScriptRef<BlenderScriptValue.Object>): BlenderScriptRef<*> = with(n) {
+        val result = row(BlenderScriptApiValue.None)
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        val viewLayer = read(context, "view_layer")
+        val sceneObjects = read(read(read(context, "scene"), "collection"), "objects")
+        val visible = call(read(viewLayer, "objects"), "__contains__", ref(read(target, "name")))
+        plan.withApiScope(origin, builtin(BlenderScriptApiBuiltin.CleanupStack)) { cleanup ->
+            whenApi(origin, call(visible, "__eq__", bool(false))) {
+                call(sceneObjects, "link", ref(target))
+                call(cleanup, "callback", ref(read(sceneObjects, "unlink")), ref(target))
+            }
+            call(viewLayer, "update")
+            val graph = call(context, "evaluated_depsgraph_get")
+            val evaluated = call(target, "evaluated_get", ref(graph))
+            val mesh = call(evaluated, "to_mesh")
+            call(cleanup, "callback", ref(read(evaluated, "to_mesh_clear")))
+            call(mesh, "calc_loop_triangles")
+            val matrix = read(target, "matrix_world")
+            val points = builtin(BlenderScriptApiBuiltin.List)
+            forEachApi(origin, read(mesh, "vertices")) { vertex ->
+                call(points, "append", ref(call(matrix, "__matmul__", ref(read(vertex, "co")))))
+            }
+            val triangles = builtin(BlenderScriptApiBuiltin.List)
+            forEachApi(origin, read(mesh, "loop_triangles")) { triangle ->
+                call(triangles, "append", ref(builtin(BlenderScriptApiBuiltin.Tuple, ref(read(triangle, "vertices")))))
+            }
+            val constructor = BlenderScriptApiTarget.Qualified(BlenderScriptApiModule.Mathutils,
+                listOf(BlenderScriptApiName("BVHTree"), BlenderScriptApiName("FromPolygons")), listOf(BlenderScriptApiName("bvhtree")))
+            val tree = callApi(origin, constructor,
+                args(listOf(ref(points), ref(triangles)), mapOf("all_triangles" to bool(true), "epsilon" to number(0.0))))
+            put(result, 0, ref(tree))
+        }
+        pick(result, 0)
+    }
+
+    /** Project from the authored outward side of the real shell. */
+    fun ray(tree: BlenderScriptRef<*>, guide: BlenderScriptRef<*>, outward: BlenderScriptRef<*>, length: Double): BlenderScriptRef<*> =
+        with(n) {
+            val normal = call(outward, "normalized")
+            val start = add(guide, arithmetic(normal, "__mul__", length / 2.0))
+            val hit = call(tree, "ray_cast", ref(start), ref(arithmetic(normal, "__neg__")), number(length))
+            plan.requireApi(origin, pick(hit, 0), "The minister chair guide missed its actual surface")
+            hit
+        }
+
+    private data class Distance(
+        val delta: BlenderScriptRef<*>,
+        val normal: BlenderScriptRef<*>,
+        val sign: BlenderScriptRef<*>,
+        val length: BlenderScriptRef<*>,
+        val signed: BlenderScriptRef<*>,
+    )
+
+    private fun distance(tree: BlenderScriptRef<*>, point: BlenderScriptRef<*>): Distance = with(n) {
+        val nearest = call(tree, "find_nearest", ref(point))
+        plan.requireApi(origin, pick(nearest, 0), "The actual minister chair surface has no nearby triangle")
+        val delta = subtract(point, pick(nearest, 0))
+        val normal = pick(nearest, 1)
+        val negative = arithmetic(call(delta, "dot", ref(normal)), "__lt__", 0.0)
+        val sign = item(row(number(1.0), number(-1.0)), ref(negative))
+        val length = pick(nearest, 3)
+        Distance(delta, normal, sign, length, call(sign, "__mul__", ref(length)))
+    }
+
+    fun signedDistance(tree: BlenderScriptRef<*>, point: BlenderScriptRef<*>): BlenderScriptRef<*> = distance(tree, point).signed
+
+    /** Follow the signed-distance iterations, then search representable neighbours at a stalled crease. */
+    fun offset(
+        tree: BlenderScriptRef<*>,
+        initial: BlenderScriptRef<*>,
+        desired: BlenderScriptRef<*>,
+        tolerance: Double,
+        iterations: Long,
+    ): BlenderScriptRef<*> = with(n) {
+        require(tolerance > 0.0 && iterations >= 0L)
+        val result = row(ref(call(initial, "copy")), bool(false))
+        val range = builtin(BlenderScriptApiBuiltin.Range, integer(iterations))
+        plan.forEachApi(origin, range) { _ ->
+            whenApi(origin, call(pick(result, 1), "__eq__", bool(false))) {
+                val point = pick(result, 0)
+                val data = distance(tree, point)
+                val error = subtract(desired, data.signed)
+                val within = arithmetic(arithmetic(error, "__abs__"), "__le__", tolerance)
+                whenApi(origin, within) { put(result, 1, bool(true)) }
+                whenApi(origin, call(within, "__eq__", bool(false))) {
+                    val gradient = row(ref(call(data.normal, "normalized")))
+                    whenApi(origin, arithmetic(data.length, "__gt__", tolerance)) {
+                        val unit = call(data.delta, "normalized")
+                        put(gradient, 0, ref(call(unit, "__mul__", ref(data.sign))))
+                    }
+                    val update = call(pick(gradient, 0), "__mul__", ref(error))
+                    put(result, 0, ref(add(point, update)))
+                }
+            }
+        }
+
+        plan.whenApi(origin, call(pick(result, 1), "__eq__", bool(false))) {
+            val initialError = err(tree, desired, pick(result, 0))
+            val best = row(ref(initialError))
+            val offsets = asList(tuple(*(-1..1).flatMap { x ->
+                (-1..1).flatMap { y -> (-1..1).map { z -> tuple(integer(x.toLong()), integer(y.toLong()), integer(z.toLong())) } }
+            }.toTypedArray()))
+            val levels = builtin(BlenderScriptApiBuiltin.Range, integer(1L), integer(4L))
+            forEachApi(origin, levels) { level ->
+                whenApi(origin, call(pick(result, 1), "__eq__", bool(false))) {
+                    val base = call(pick(result, 0), "copy")
+                    val spacing = listOf("x", "y", "z").map { axis ->
+                        val step = floatSpacing(read(base, axis))
+                        val clamped = builtin(BlenderScriptApiBuiltin.Max, ref(step), number(tolerance / 2.0))
+                        call(clamped, "__mul__", ref(level))
+                    }
+                    forEachApi(origin, offsets) { offset ->
+                        whenApi(origin, call(pick(result, 1), "__eq__", bool(false))) {
+                            val displacement = vector(*spacing.mapIndexed { index, step ->
+                                ref(call(step, "__mul__", ref(pick(offset, index))))
+                            }.toTypedArray())
+                            val trial = add(base, displacement)
+                            val error = err(tree, desired, trial)
+                            whenApi(origin, call(error, "__lt__", ref(pick(best, 0)))) {
+                                put(best, 0, ref(error))
+                                put(result, 0, ref(trial))
+                            }
+                            whenApi(origin, arithmetic(error, "__le__", tolerance)) {
+                                put(result, 0, ref(trial))
+                                put(result, 1, bool(true))
+                            }
+                        }
+                    }
+                }
+            }
+            requireApi(origin, arithmetic(pick(best, 0), "__le__", tolerance),
+                "The measured minister chair surface offset did not converge at Blender mesh precision")
+        }
+        pick(result, 0)
+    }
+
+    private fun err(tree: BlenderScriptRef<*>, wanted: BlenderScriptRef<*>, point: BlenderScriptRef<*>) =
+        n.arithmetic(subtract(wanted, distance(tree, point).signed), "__abs__")
+
+    /** Compute the same spacing as ldexp(1, frexp(value).exponent - 24), including zero. */
+    private fun floatSpacing(value: BlenderScriptRef<*>) = with(n) {
+        val ratio = call(value, "as_integer_ratio")
+        val num = call(arithmetic(pick(ratio, 0), "__abs__"), "bit_length")
+        val den = call(pick(ratio, 1), "bit_length")
+        val exponent = call(subtract(num, den), "__sub__", integer(23L))
+        call(pick(row(number(2.0)), 0), "__pow__", ref(exponent))
+    }
+
+    /** Fit the closed leaf radially around its real turned core using the measured shell inset. */
+    fun fitFinial(target: BlenderScriptRef<BlenderScriptValue.Object>, tree: BlenderScriptRef<*>, leaf: ChairFinialLeaf) = with(n) {
+        val mesh = mesh(target)
+        val speed = hypot(leaf.radii.x * sin(leaf.theta), leaf.radii.z * cos(leaf.theta))
+        require(speed > 0.0)
+        val centre = vector(leaf.centre)
+        points(mesh) { point ->
+            val t = arithmetic(arithmetic(read(point, "x"), "__truediv__", speed), "__add__", leaf.theta)
+            val x = arithmetic(builtin(BlenderScriptApiBuiltin.Cos, ref(t)), "__rmul__", leaf.radii.x)
+            val y = arithmetic(builtin(BlenderScriptApiBuiltin.Sin, ref(t)), "__rmul__", leaf.radii.z)
+            val guide = add(centre, vector(ref(x), ref(y), ref(arithmetic(read(point, "z"), "__add__", leaf.height))))
+            val outward = vector(ref(x), ref(y), number(0.0))
+            val hit = ray(tree, guide, outward, leaf.distance)
+            val normal = call(pick(hit, 1), "normalized")
+            val signed = arithmetic(arithmetic(read(point, "y"), "__neg__"), "__add__", -leaf.embed)
+            val start = add(pick(hit, 0), call(normal, "__mul__", ref(signed)))
+            val fitted = offset(tree, start, signed, leaf.tolerance, leaf.iterations)
+            for (axis in listOf("x", "y", "z")) write(point, axis, ref(read(fitted, axis)))
+        }
+        close(mesh)
+    }
+
+    fun add(a: BlenderScriptRef<*>, b: BlenderScriptRef<*>) = n.call(a, "__add__", n.ref(b))
+    fun subtract(a: BlenderScriptRef<*>, b: BlenderScriptRef<*>) = n.call(a, "__sub__", n.ref(b))
+    fun pick(row: BlenderScriptRef<*>, index: Int) = n.item(row, n.integer(index.toLong()))
+    fun row(vararg values: BlenderScriptApiValue) = n.asList(n.tuple(*values))
+    fun put(row: BlenderScriptRef<*>, index: Int, value: BlenderScriptApiValue) =
+        plan.writeApi(origin, BlenderScriptApiTarget.Item(row, n.integer(index.toLong())), value)
+}

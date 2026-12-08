@@ -1,0 +1,144 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+
+class MinisterChairArmGeometry : ConfigurationSchema() {
+    val centresX = required("centres_x_m", ListType(ministerMetres, minimum = 2L, maximum = 2L))
+    val headY = required("head_centre_y_m", ministerMetres)
+    val headZ = required("head_centre_z_m", ministerMetres)
+    val neckPath = required("neck_path_xoffset_y_z_m", ListType(ministerXYZ, minimum = 2L))
+    val neckWidths = required("neck_widths_m", ListType(ministerMetres, minimum = 2L))
+    val neckDepth = required("neck_depth_m", ministerMetres)
+    val recess = required("neck_recess_value", ministerScalar)
+    val fluteOffsets = required("neck_flute_offsets_m", ListType(ministerMetres, minimum = 1L))
+    val fluteWidth = required("neck_flute_width_m", ministerMetres)
+    val fluteDepth = required("neck_flute_depth_m", ministerMetres)
+    val fluteEndInset = required("flute_path_end_inset_m", ministerMetres)
+    val surfaceEmbed = required("surface_embed_m", ministerMetres)
+    val railSections = required("rail_sections_y_z_m", ListType(ministerXZ, minimum = 2L))
+    val railHeight = required("rail_height_m", ministerMetres)
+    val railWidth = required("rail_width_m", ministerMetres)
+    val railPadThickness = required("rail_pad_thickness_m", ministerMetres)
+    val railPadRootEmbed = required("rail_pad_root_embed_m", ministerMetres)
+    val rearX = required("rear_rail_x_m", ministerMetres)
+    val railPower = required("rail_section_power", ministerScalar)
+    val railSegments = required("rail_segments", ministerCount)
+    val railSamples = required("rail_samples_per_interval", ministerCount)
+
+    init { metadata("source_rail_refinement") }
+}
+
+internal class MinisterChairArmFields(values: SchemaScope) {
+    private val armType = RecordType(MinisterChairArmGeometry::class)
+    val armFields get() = armType.schema
+    val arm = values.required("arm_geometry", armType)
+    val heads = values.required("arm_lion_heads_count", ministerCount)
+}
+
+internal data class MinisterChairArm(
+    val ordinal: Int,
+    val headCentre: Vec3,
+    val neck: ChairFramePiece,
+    val flutes: List<ChairSurfaceFit>,
+    val rail: ChairFramePiece,
+    val pad: ChairFramePiece,
+) {
+    val lionPrefix = "arm.$ordinal.lion"
+}
+
+internal data class ChairRailTaper(val startY: Double, val endY: Double, val startX: Double, val endX: Double)
+
+/** Plan both arm castings independently from the measured controls and cloth section. */
+internal class MinisterChairArmStock(
+    private val values: Measurements,
+    private val fields: MinisterChairArmFields,
+    frame: MinisterChairFrameFields,
+) {
+    private val source = values[fields.arm].value
+    private val arm = fields.armFields
+    private val resolution = values[frame.resolution].value
+    private val samples = Math.toIntExact(resolution[frame.resolutionFields.pathSamples])
+    private val widthSamples = Math.toIntExact(resolution[frame.resolutionFields.leafWidthSamples])
+
+    fun ordered(): List<MinisterChairArm> {
+        val xPositions = source[arm.centresX]
+        require(xPositions.count == values[fields.heads].value)
+        val front = nativeVector(0.0, 1.0, 0.0)
+        val measuredWidths = source[arm.neckWidths].map { it.inMeters() }
+
+        return xPositions.mapIndexed { index, position ->
+            DescriptorRowAccess.check(values)
+            val x = position.inMeters()
+            val sign = if (x > 0) 1.0 else -1.0
+            val prefix = "arm.$index.lion"
+            val centre = nativeVector(x, metres(arm.headY), metres(arm.headZ))
+            val neckControls = source[arm.neckPath].map { row ->
+                Vec3(x + sign * row[0].inMeters(), row[1].inMeters(), row[2].inMeters())
+            }
+            val neck = sweep("$prefix.closed_neck", neckControls, measuredWidths, front, metres(arm.neckDepth), "gilt")
+                .copy(recess = source[arm.recess].value)
+
+            // Set flute relief in the source X/Z plane. Each flute is fitted
+            // against the real closed neck along the original negative-Y ray.
+            val fluteInset = metres(arm.fluteEndInset)
+            val fluteWidths = List(neckControls.size) { metres(arm.fluteWidth) }
+            val flutes = source[arm.fluteOffsets].mapIndexed { flute, offset ->
+                val controls = neckControls.mapIndexed { pointIndex, point ->
+                    val inset = when (pointIndex) {
+                        0 -> fluteInset
+                        neckControls.lastIndex -> -fluteInset
+                        else -> 0.0
+                    }
+                    Vec3(point.x + offset.inMeters(), 0.0, point.z + inset)
+                }
+                val piece = sweep("$prefix.neck_flute.$flute", controls, fluteWidths, front, metres(arm.fluteDepth), "gilt")
+                ChairSurfaceFit(piece, 2.0, 4.0, metres(arm.surfaceEmbed))
+            }
+
+            val (rail, pad) = railAndPad(index, x, sign)
+            MinisterChairArm(index, centre, neck, flutes, rail, pad)
+        }
+    }
+
+    /** Loft in the measured Y/Z sections, then translate each station onto its lateral taper. */
+    private fun railAndPad(index: Int, x: Double, sign: Double): Pair<ChairFramePiece, ChairFramePiece> {
+        val sections = source[arm.railSections].map { row -> row[0].inMeters() to row[1].inMeters() }
+        val rear = metres(arm.rearX)
+        val start = sections.first().first
+        val end = sections.last().first
+        require(end > start)
+        val guides = sections.map { (y, z) -> Vec3(sign * (rear + (abs(x) - rear) * (y - start) / (end - start)), y, z) }
+        val width = metres(arm.railWidth)
+        val halfHeight = metres(arm.railHeight) / 2.0
+        val level = guides.asReversed().map { ChairLoftSection(it.y, width / 2.0, it.z - halfHeight, it.z + halfHeight) }
+
+        val stock = MinisterChairStockSurfaces.loft("arm.$index.rail", nativeVector(0.0, 0.0, 0.0), level,
+            source[arm.railPower].value, "gilt", Math.toIntExact(source[arm.railSegments]),
+            Math.toIntExact(source[arm.railSamples]), { DescriptorRowAccess.check(values) })
+        val rail = stock.copy(railTaper = ChairRailTaper(start, end, guides.first().x, guides.last().x))
+        val embed = metres(arm.railPadRootEmbed)
+        val top = guides.map { Vec3(it.x, it.y, it.z + halfHeight - embed) }
+        val pad = sweep("upholstery.arm.$index", top, List(top.size) { width * 0.72 },
+            nativeVector(1.0, 0.0, 0.0), metres(arm.railPadThickness) / 2.0, "crimson_damask")
+        return rail to pad
+    }
+
+    private fun sweep(role: String, controls: List<Vec3>, widths: List<Double>, normal: Vec3,
+        depth: Double, material: String): ChairFramePiece {
+        val path = ministerChairPath(controls, samples) { DescriptorRowAccess.check(values) }
+        return MinisterChairStockSurfaces.sweep(role, path, ministerChairPathWidths(path.size, widths),
+            normal, depth, widthSamples, material)
+    }
+
+    private fun metres(key: SchemaField<Length>) = source[key].inMeters()
+}

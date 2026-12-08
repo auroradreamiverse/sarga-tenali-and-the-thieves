@@ -1,0 +1,187 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Sew the two real strands over the evaluated geometry and retain the original metric UVs. */
+internal class MinisterChairNativeBraid(
+    private val plan: BlenderScriptPlan.Builder,
+    private val origin: BlenderScriptOrigin,
+    coordinates: NativeCoordinatePolicy,
+) {
+    private val n = MinisterChairNativeMesh(plan, origin, coordinates)
+    private val surface = MinisterChairNativeSurface(n, plan, origin)
+
+    fun build(target: BlenderScriptRef<BlenderScriptValue.Object>, support: BlenderScriptRef<BlenderScriptValue.Object>,
+        braid: ChairBraid) = with(n) {
+        val tree = surface.tree(support)
+        val sections = fittedSections(tree, braid)
+        val data = mesh(target)
+        val chart = populate(data, sections, braid)
+        initialUv(data, nativeChart = false)
+        assignUv(data, chart, braid)
+        val outside = actualOutside(surface.tree(target), sections)
+        plan.requireApi(origin, arithmetic(outside, "__lt__", braid.outside), "The sewn minister chair braid lost its supporting surface")
+        fun property(key: String, value: aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue) =
+            plan.writeApi(origin, BlenderScriptApiTarget.Item(target, text(key)), value)
+        property("cloth_surface_entity_id", ref(item(support, text("aurora_entity_id"))))
+        property("actual_braid_support_section_count", integer(braid.sections.size.toLong()))
+        property("actual_braid_guide_arc_length_m", number(braid.arcLength))
+        property("actual_braid_closed_strand_count", integer(2L))
+        property("actual_braid_support_maximum_outside_m", ref(outside))
+        property("actual_braid_metric_uv", bool(true))
+    }
+
+    /** Solve the section as one physical cross section over the same outward triangle. */
+    private fun fittedSections(tree: BlenderScriptRef<*>, braid: ChairBraid): BlenderScriptRef<*> = with(n) {
+        val rows = asList(tuple(*braid.sections.map { section ->
+            fun xyz(point: aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3) =
+                tuple(number(point.x), number(point.y), number(point.z))
+            tuple(xyz(section.guide), xyz(section.normal), xyz(section.side), number(section.orbitSide), number(section.orbitDepth),
+                tuple(*section.probes.map { hit -> tuple(number(hit.lateral), number(hit.lower)) }.toTypedArray()))
+        }.toTypedArray()))
+        val fitted = builtin(BlenderScriptApiBuiltin.List)
+        val desired = surface.pick(surface.row(number(-braid.embed)), 0)
+        plan.forEachApi(origin, rows) { row ->
+            // The chosen height belongs to the lower edge of either strand at this station.
+            val guide = nativeVector(surface.pick(row, 0))
+            val normal = nativeVector(surface.pick(row, 1))
+            val side = nativeVector(surface.pick(row, 2))
+            val best = surface.row(bool(false), number(0.0), ref(guide), ref(guide), ref(normal))
+            forEachApi(origin, surface.pick(row, 5)) { probe ->
+                val x = surface.pick(probe, 0)
+                val lower = surface.pick(probe, 1)
+                val lateral = surface.add(guide, call(side, "__mul__", ref(x)))
+                // The source's already constructed normal is used directly for each lateral ray.
+                val start = surface.add(lateral, arithmetic(normal, "__mul__", braid.distance / 2.0))
+                val ray = call(tree, "ray_cast", ref(start), ref(arithmetic(normal, "__neg__")), number(braid.distance))
+                val point = surface.pick(ray, 0)
+                requireApi(origin, point, "A minister chair braid station missed the real cloth or rail")
+                val supportNormal = surface.pick(ray, 1)
+                val cosine = call(normal, "dot", ref(supportNormal))
+                requireApi(origin, arithmetic(cosine, "__gt__", braid.cosine), "A braid station did not meet its measured projection cosine")
+                val height = call(surface.subtract(point, guide), "dot", ref(normal))
+                val inset = call(surface.pick(surface.row(number(braid.embed)), 0), "__truediv__", ref(cosine))
+                val candidate = surface.subtract(surface.subtract(height, lower), inset)
+                val first = call(surface.pick(best, 0), "__eq__", bool(false))
+                val higher = call(candidate, "__gt__", ref(surface.pick(best, 1)))
+                whenApi(origin, call(first, "__or__", ref(higher))) {
+                    val supportHeight = surface.add(candidate, lower)
+                    val witness = surface.add(lateral, call(normal, "__mul__", ref(supportHeight)))
+                    surface.put(best, 0, bool(true))
+                    surface.put(best, 1, ref(candidate))
+                    surface.put(best, 2, ref(witness))
+                    surface.put(best, 3, ref(call(point, "copy")))
+                    surface.put(best, 4, ref(call(supportNormal, "copy")))
+                }
+            }
+            requireApi(origin, surface.pick(best, 0), "The minister chair braid section has no physical support witness")
+            val contact = surface.subtract(surface.pick(best, 3), arithmetic(surface.pick(best, 4), "__mul__", braid.embed))
+            val resolved = surface.offset(tree, contact, desired, braid.tolerance, braid.iterations)
+            val signed = surface.signedDistance(tree, resolved)
+            val near = arithmetic(signed, "__le__", -braid.minimumDepth)
+            val far = arithmetic(signed, "__ge__", -braid.maximumDepth)
+            requireApi(origin, call(near, "__and__", ref(far)), "The minister chair braid section lost its actual embedded contact depth")
+            val moved = surface.add(guide, surface.subtract(resolved, surface.pick(best, 2)))
+            call(fitted, "append", tuple(ref(moved), ref(normal), ref(side), ref(surface.pick(row, 3)),
+                ref(surface.pick(row, 4)), ref(surface.pick(best, 1)), ref(resolved)))
+        }
+        fitted
+    }
+
+    /** Populate both closed vertex rings and measure the original cross and meridian distances. */
+    private fun populate(data: BlenderScriptRef<*>, sections: BlenderScriptRef<*>, braid: ChairBraid): BlenderScriptRef<*> = with(n) {
+        val vertices = read(data, "vertices")
+        val coords = builtin(BlenderScriptApiBuiltin.List)
+        val rows = builtin(BlenderScriptApiBuiltin.Range, integer(braid.sections.size.toLong()))
+        for ((strand, sign) in listOf(-1.0, 1.0).withIndex()) {
+            val meridian = asList(tuple(*Array(braid.sides) { number(0.0) }))
+            val column = braid.sides.toLong()
+            val base = strand * braid.sections.size.toLong() * column
+            plan.forEachApi(origin, rows) { row ->
+                val section = item(sections, ref(row))
+                val offset = call(call(row, "__mul__", integer(column)), "__add__", integer(base))
+                val side = surface.pick(section, 2)
+                val normal = surface.pick(section, 1)
+                val lateral = arithmetic(surface.pick(section, 3), "__rmul__", sign)
+                val height = surface.add(surface.pick(section, 5), arithmetic(surface.pick(section, 4), "__rmul__", sign))
+                val centre = surface.add(surface.add(surface.pick(section, 0), call(side, "__mul__", ref(lateral))),
+                    call(normal, "__mul__", ref(height)))
+                val cross = surface.row(number(0.0))
+                for (index in 0 until braid.sides) {
+                    val theta = 2.0 * PI * index / braid.sides
+                    val point = surface.add(surface.add(centre, arithmetic(side, "__mul__", braid.radius * cos(theta))),
+                        arithmetic(normal, "__mul__", braid.radius * sin(theta)))
+                    val ordinal = call(offset, "__add__", integer(index.toLong()))
+                    val vertex = item(vertices, ref(ordinal))
+                    write(vertex, "co", ref(point))
+                    if (index > 0) {
+                        val previous = read(item(vertices, ref(call(ordinal, "__sub__", integer(1L)))), "co")
+                        val distance = chord(point, previous)
+                        surface.put(cross, 0, ref(surface.add(surface.pick(cross, 0), distance)))
+                    }
+                    whenApi(origin, call(row, "__gt__", integer(0L))) {
+                        val previous = read(item(vertices, ref(call(ordinal, "__sub__", integer(column)))), "co")
+                        surface.put(meridian, index, ref(surface.add(surface.pick(meridian, index), chord(point, previous))))
+                    }
+                    call(coords, "append", tuple(ref(surface.pick(cross, 0)), ref(surface.pick(meridian, index))))
+                }
+            }
+        }
+        call(data, "update")
+        coords
+    }
+
+    private fun assignUv(data: BlenderScriptRef<*>, chart: BlenderScriptRef<*>, braid: ChairBraid) = with(n) {
+        val layers = read(data, "uv_layers")
+        val layer = call(layers, "new", keywords = mapOf("name" to text("metric UV metres")))
+        val uv = read(layer, "data")
+        val loops = read(data, "loops")
+        val sides = integer(braid.sides.toLong())
+        val seamU = braid.sides * 2.0 * braid.radius * sin(PI / braid.sides)
+        plan.forEachApi(origin, read(data, "polygons")) { polygon ->
+            val seam = surface.row(bool(false), bool(false))
+            forEachApi(origin, read(polygon, "vertices")) { vertex ->
+                val column = call(vertex, "__mod__", sides)
+                whenApi(origin, call(column, "__eq__", integer(0L))) { surface.put(seam, 0, bool(true)) }
+                whenApi(origin, call(column, "__eq__", integer(braid.sides - 1L))) { surface.put(seam, 1, bool(true)) }
+            }
+            val wrap = call(surface.pick(seam, 0), "__and__", ref(surface.pick(seam, 1)))
+            forEachApi(origin, read(polygon, "loop_indices")) { loop ->
+                val vert = read(item(loops, ref(loop)), "vertex_index")
+                val entry = item(uv, ref(loop))
+                val point = item(chart, ref(vert))
+                write(entry, "uv", ref(point))
+                val column = call(vert, "__mod__", sides)
+                whenApi(origin, call(wrap, "__and__", ref(call(column, "__eq__", integer(0L))))) {
+                    write(entry, "uv", tuple(number(seamU), ref(surface.pick(point, 1))))
+                }
+            }
+        }
+    }
+
+    private fun actualOutside(tree: BlenderScriptRef<*>, sections: BlenderScriptRef<*>): BlenderScriptRef<*> = with(n) {
+        val worst = surface.row(number(0.0))
+        plan.forEachApi(origin, sections) { section ->
+            val contact = surface.pick(section, 6)
+            val nearest = call(tree, "find_nearest", ref(contact))
+            val location = surface.pick(nearest, 0)
+            requireApi(origin, location, "The woven minister chair cord has no surface at its support witness")
+            val outward = call(surface.subtract(contact, location), "dot", ref(surface.pick(nearest, 1)))
+            val maximum = builtin(BlenderScriptApiBuiltin.Max, ref(surface.pick(worst, 0)), ref(outward))
+            surface.put(worst, 0, ref(maximum))
+        }
+        surface.pick(worst, 0)
+    }
+
+    private fun chord(a: BlenderScriptRef<*>, b: BlenderScriptRef<*>) = n.read(surface.subtract(a, b), "length")
+    private fun nativeVector(row: BlenderScriptRef<*>) = n.vector(*(0..2).map { n.ref(surface.pick(row, it)) }.toTypedArray())
+}

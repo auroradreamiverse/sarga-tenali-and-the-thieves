@@ -1,0 +1,131 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Preserve the five original measured facet stations, the two poles and the setting dimensions. */
+class MinisterChairJewelGeometry : ConfigurationSchema() {
+    val segments = required("segments", ministerCount)
+    val bezel = required("bezel_radius_m", ministerMetres)
+    val cupDepth = required("cup_depth_m", ministerMetres)
+    val depthRatio = required("depth_ratio_to_width", ministerScalar)
+    val minimumDepth = required("minimum_depth_m", ministerMetres)
+    val rings = required("rings_radius_y_fraction",
+        ListType(ListType(ministerScalar, minimum = 2L, maximum = 2L), minimum = 2L))
+    val taper = required("teardrop_taper_ratio", ministerScalar)
+    val frontPole = required("front_pole_y_fraction", ministerScalar)
+}
+
+/** The jewel widths and diameters declared for the minister's crest, stiles and apron. */
+class MinisterChairJewelSizes : ConfigurationSchema() {
+    val crestRuby = required("crest_ruby_width_height_depth_m", ListType(ministerMetres, minimum = 3L, maximum = 3L))
+    val crestEmerald = required("crest_emerald_diameter_m", ministerMetres)
+    val stileRuby = required("stile_ruby_diameter_m", ministerMetres)
+    val cornerRuby = required("corner_ruby_diameter_m", ministerMetres)
+
+    init { metadata("corner_block_rubies_rule", "gold_bezel_wall_m", "gold_bezel_relief_m") }
+}
+
+/** Source points in the approved orthographic reference, in authored order. */
+class MinisterChairJewelLandmarks : ConfigurationSchema() {
+    val crestRuby = required("crest_ruby", ministerPixel)
+    val emeralds = required("emeralds", ListType(ministerPixel))
+    val stileRubies = required("stile_rubies", ListType(ministerPixel))
+    val cornerRubies = required("corner_rubies", ListType(ministerPixel, minimum = 2L, maximum = 2L))
+}
+
+internal class MinisterChairJewelFields(values: SchemaScope) {
+    private val geometryType = RecordType(MinisterChairJewelGeometry::class)
+    private val sizesType = RecordType(MinisterChairJewelSizes::class)
+    private val landmarkType = RecordType(MinisterChairJewelLandmarks::class)
+    val geometryFields get() = geometryType.schema
+    val sizeFields get() = sizesType.schema
+    val landmarkFields get() = landmarkType.schema
+    val geometry = values.required("jewel_geometry", geometryType)
+    val sizes = values.required("jewellery", sizesType)
+    val landmarks = values.required("source_jewel_landmarks_px", landmarkType)
+}
+
+/** The closed faceted body, its separate gilded cup and the closed Bézier bezel guide. */
+internal data class MinisterChairJewel(
+    val stone: ChairFramePiece,
+    val cupCentre: Vec3,
+    val cupRadii: Vec3,
+    val bezelPoints: List<Vec3>,
+    val bezelRadius: Double,
+)
+
+/**
+ * Shape the stone and the setting from the same measured source cross section.
+ * The teardrop alters only the X radius against the normalized height, leaving
+ * the ring and pole topology unchanged.
+ */
+internal class MinisterChairJewels(values: Measurements, fields: MinisterChairJewelFields) {
+    private val geometry = values[fields.geometry].value
+    private val shape = fields.geometryFields
+    private val sides = Math.toIntExact(geometry[shape.segments])
+    private val rings = geometry[shape.rings].map { row -> row[0].value to row[1].value }
+    private val bezel = geometry[shape.bezel].inMeters()
+    private val cup = geometry[shape.cupDepth].inMeters()
+    private val depthRatio = geometry[shape.depthRatio].value
+    private val minimumDepth = geometry[shape.minimumDepth].inMeters()
+    private val taper = geometry[shape.taper].value
+    private val pole = geometry[shape.frontPole].value
+
+    /** Build the source ring strips in order, then close each of the two pole fans. */
+    fun stone(role: String, centre: Vec3, width: Double, height: Double, material: String, teardrop: Boolean = false): MinisterChairJewel {
+        require(sides >= 3 && width > 0.0 && height > 0.0)
+        val depth = maxOf(minimumDepth, width * depthRatio)
+        val profile = List(sides) { index ->
+            val theta = 2.0 * PI * index / sides
+            val z = cos(theta)
+            val x = sin(theta) * if (teardrop) 1.0 - taper * z else 1.0
+            x to z
+        }
+
+        val vertices = buildList {
+            add(centrePlus(centre, 0.0, -depth, 0.0))
+            for ((radius, offset) in rings) {
+                for ((x, z) in profile) add(centrePlus(centre, radius * width * x / 2.0, offset * depth, radius * height * z / 2.0))
+            }
+            add(centrePlus(centre, 0.0, pole * depth, 0.0))
+        }
+        val facets = buildList {
+            for (index in 0 until sides) add(listOf(0, 1 + (index + 1) % sides, 1 + index))
+            for (ring in 0 until rings.lastIndex) {
+                for (index in 0 until sides) {
+                    val a = 1 + ring * sides + index
+                    val b = 1 + ring * sides + (index + 1) % sides
+                    add(listOf(a, b, b + sides, a + sides))
+                }
+            }
+            val lastRing = 1 + rings.lastIndex * sides
+            for (index in 0 until sides) add(listOf(lastRing + index, lastRing + (index + 1) % sides, vertices.lastIndex))
+        }
+
+        // The gilded cup and bezel remain independently owned despite sharing the stone's centre.
+        val setting = profile.map { (x, z) ->
+            centrePlus(centre, (width / 2.0 + bezel) * x, depth * 0.2, (height / 2.0 + bezel) * z)
+        }
+        return MinisterChairJewel(
+            ChairFramePiece("$role.stone", vertices, facets, material, 0.0),
+            centrePlus(centre, 0.0, -cup * 0.65, 0.0),
+            Vec3(width / 2.0 + bezel, cup, height / 2.0 + bezel),
+            setting,
+            bezel,
+        )
+    }
+
+    /** Source addition stores the offset and its translated result as separate Blender vectors. */
+    private fun centrePlus(centre: Vec3, x: Double, y: Double, z: Double): Vec3 {
+        val offset = nativeVector(x, y, z)
+        return nativeVector(centre.x + offset.x, centre.y + offset.y, centre.z + offset.z)
+    }
+}
