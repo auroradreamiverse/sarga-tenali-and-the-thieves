@@ -10,9 +10,11 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Sou
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupBindings
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupCallInput
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupFields
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupInterface
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupOutputSlot
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.groupBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.operation.ShaderGraphBuilder
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldDomain
@@ -130,27 +132,35 @@ private fun compare(fields: PreparedBlenderFields, operation: ScalarMathOperatio
     fields.arithmetic(ArithmeticFieldSpec.Scalar(operation,
         listOf(ArithmeticOperand.Exact(ShaderValue.Link(left)), ArithmeticOperand.Exact(ShaderValue.Link(right)))))
 
-/** Apply the authored charcoal and gold finish to the copied fields without changing the saved floor material. */
-internal fun stageStoneFinish(
+/** Prepare the exact copied surface call before entering the synchronous material graph. */
+internal suspend fun prepareStageStoneFields(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    source: SurfaceGroupCallInput.Recipe,
+): SurfaceGroupFields {
+    val coordinates = fields.coordinates(CoordinateSpec.ObjectShadedCurrent)
+    return appearance.callSurfaceGroup(SurfaceGroupCallSpec(source,
+        SurfaceGroupBindings(LargeSequence.of(groupBinding(floorCoordinates, coordinates),
+            groupBinding(edge, ArtistValues.scalar(0.0)), groupBinding(bedding, ArtistValues.scalar(0.0)))),
+        stoneOutputs, name = ArtistValues.literal("Actual saved stone fields, unchanged metric coordinates")))
+}
+
+/** Apply the authored charcoal and gold finish to the copied fields while retaining one group occurrence. */
+internal fun ShaderGraphBuilder.stageStoneFinish(
     appearance: BlenderArtwork.Appearance,
     fields: PreparedBlenderFields,
     values: Measurements,
     schema: StageSurfaceMeasurements,
-    source: SurfaceGroupCallInput.Recipe,
+    sourceFields: SurfaceGroupFields,
     coatWeight: Double,
 ): StageSurfaceLinks {
-    val chart = CoordinateSpec.ObjectShadedCurrent
-    val coordinates = fields.coordinates(chart)
-    val sourceFields = appearance.callSurfaceGroup(SurfaceGroupCallSpec(source,
-        SurfaceGroupBindings(LargeSequence.of(groupBinding(floorCoordinates, coordinates),
-            groupBinding(edge, ArtistValues.scalar(0.0)), groupBinding(bedding, ArtistValues.scalar(0.0)))),
-        stoneOutputs, name = ArtistValues.literal("Actual saved stone fields, unchanged metric coordinates")))
-
-    val vein = fields.named(fields.power(sourceFields.output(veinMask), values[schema.veinExponent]),
+    val sourceColour = importField(sourceFields.output(floorColour))
+    val sourceVein = importField(sourceFields.output(veinMask))
+    val vein = fields.named(fields.power(sourceVein, values[schema.veinExponent]),
         ArtistValues.literal("Stage finish vein coverage"))
-    val dark = fields.multiplyColourChannels(sourceFields.output(floorColour), stageColour(values[schema.groundGain].value))
+    val dark = fields.multiplyColourChannels(sourceColour, stageColour(values[schema.groundGain].value))
     val luminance = fields.named(fields.luminance(dark), ArtistValues.literal("Stage charcoal ground luminance"))
-    val selector = stageRiserSelector(fields, chart, values, schema)
+    val selector = stageRiserSelector(fields, CoordinateSpec.ObjectShadedCurrent, values, schema)
 
     val pivot = values[schema.riserPivot]
     val centred = fields.subtract(luminance, pivot)
@@ -161,13 +171,13 @@ internal fun stageStoneFinish(
     val tinted = fields.multiplyColourChannels(selected, stageColour(values[schema.groundTint].value))
     val colour = fields.mixColour(vein, tinted, stageColour(values[schema.veinColour].value))
     val metallic = fields.multiply(vein, values[schema.veinMetallic])
-    val roughness = fields.add(sourceFields.output(floorRoughness), values[schema.stoneRoughness])
+    val roughness = fields.add(importField(sourceFields.output(floorRoughness)), values[schema.stoneRoughness])
     val finished = fields.multiplyAdd(fields.input(selector), values[schema.riserRoughness], fields.input(roughness))
     val coat = fields.multiplyAdd(fields.input(selector),
         ArtistValues.scalar(values[schema.riserCoat].value.value - coatWeight), ArtistValues.scalar(coatWeight))
 
     val context = DescriptorRowAccess.context(values)
     val oneMetre = ArtistValues.literal(Length.meters(1.0), Types.length, requireNotNull(context.registry), context)
-    val normal = appearance.bumpNormal(BumpSpec(sourceFields.output(floorHeight), values[schema.normalStrength], oneMetre))
+    val normal = appearance.bumpNormal(BumpSpec(importField(sourceFields.output(floorHeight)), values[schema.normalStrength], oneMetre))
     return StageSurfaceLinks(ShaderValue.Link(colour), ShaderValue.Link(metallic), ShaderValue.Link(finished), ShaderValue.Link(coat), normal)
 }

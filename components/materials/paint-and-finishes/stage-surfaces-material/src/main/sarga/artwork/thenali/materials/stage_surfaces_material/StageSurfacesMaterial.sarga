@@ -7,6 +7,7 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captu
 import aurora.dreamiverse.sarga.authoring.blender.core.component.model.EntityRoleMember
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.contracts.core.identity.model.InstanceId
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.ArtworkInputSource
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.ArtworkSourceAuthority
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
@@ -56,7 +57,7 @@ internal const val stageSurfacesVersion = "1.0.0"
 private const val stageMaterialEntity = "tenali.stage.material"
 private const val stoneName = "stage_stone"
 private const val fieldName = "Stage-owned saved stone fields"
-private val surfaces = listOf("crimson_silk", "crimson_lacquer", "emerald", "ruby", "pearl", stoneName)
+private val stageSurfaceNames = listOf("crimson_silk", "crimson_lacquer", "emerald", "ruby", "pearl", stoneName)
 
 /**
  * Build the six saved stage materials in their source order. The stone output
@@ -74,7 +75,7 @@ class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(S
             property("aurora_component_id", NativeMetadataType.Text, constant(stageSurfacesId)),
         ),
     ))
-    private val materialRoles = surfaces.associateWith { name ->
+    private val materialRoles = stageSurfaceNames.associateWith { name ->
         val entity = "$stageMaterialEntity.$name"
         role(name, roleRow(constant(entity), constant(name), roleProperties(*buildList {
             add(property("aurora_entity_id", NativeMetadataType.Text, constant(entity)))
@@ -84,7 +85,7 @@ class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(S
             if (name == stoneName) add(region)
         }.toTypedArray())))
     }
-    private val outputs = surfaces.associateWith { name ->
+    private val outputs = stageSurfaceNames.associateWith { name ->
         val material = materialRoles.getValue(name)
         if (name != stoneName) materialOutput(name, material) else {
             val contract = PortContract(PortCategory.ASSET, FoundationParameterContracts.registered(BlenderAssetTypes.materials))
@@ -107,6 +108,7 @@ class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(S
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
         val values = measurements
+        val preparedFields = fields
         val paint = input(paintInput)
         val stone = input(stoneInput)
         val paintGroup = paint.single()
@@ -145,7 +147,7 @@ class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(S
         val group = NativeAddress(owner.modelId.value, owner, NativeId("stone-material-bsdf"),
             NativeId(values[schema.stoneFieldEntity].value), NativeKind.NODE_GROUP)
         val artifact = (stoneBound.authority as ArtworkSourceAuthority.CapturedArtifact).captured
-        val projection = projectStageStone(fields, stoneMaterial, group, artifact.contentDigest.value)
+        val projection = projectStageStone(preparedFields, stoneMaterial, group, artifact.contentDigest.value)
         val privateGroup = realizeSurfaceGroup(projection, stoneFields)
         val stoneCall = SurfaceGroupCallInput.Recipe(projection, SourceGroupSelection(privateGroup.address))
         val paintCall = TextureInput(paintInput, paintGroup.address)
@@ -157,15 +159,20 @@ class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(S
         for (row in values.rows(schema.surfaces)) {
             val surface = row.values
             val name = surface[keys.name]
-            require(name in surfaces && built.add(name) && surface[keys.entity] == "$stageMaterialEntity.$name")
+            require(name in stageSurfaceNames && built.add(name) && surface[keys.entity] == "$stageMaterialEntity.$name")
             val role = materialRoles.getValue(name)
+            val savedStoneFields = if (name == stoneName) {
+                prepareStageStoneFields(appearance, preparedFields, stoneCall)
+            } else null
 
             val recipe = appearance.graph(role, ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
                 val links = when (name) {
                     "crimson_silk", "crimson_lacquer" ->
-                        stageBrocadeFinish(appearance, this@artistBuild.fields, values, schema, surface, paintCall,
+                        stageBrocadeFinish(appearance, preparedFields, values, schema, surface, paintCall,
                             lacquer = name == "crimson_lacquer")
-                    stoneName -> stageStoneFinish(appearance, this@artistBuild.fields, values, schema, stoneCall, surface[keys.coat].value)
+                    stoneName -> stageStoneFinish(
+                        appearance, preparedFields, values, schema, checkNotNull(savedStoneFields), surface[keys.coat].value,
+                    )
                     else -> StageSurfaceLinks()
                 }
                 stageSurfaceRecipe(appearance, values, keys, surface, links)
@@ -177,7 +184,7 @@ class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(S
                 sources,
             )))
         }
-        check(built == surfaces.toSet())
+        check(built == stageSurfaceNames.toSet())
     }
 
     /** Require the same bound producer, version and selected saved output as the source builder. */
