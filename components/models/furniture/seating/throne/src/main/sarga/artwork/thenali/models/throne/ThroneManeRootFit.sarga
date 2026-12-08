@@ -1,0 +1,148 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+
+/** Root-cap projection bounds come from the approved fitted skin and remain separate from guide lift. */
+class ThroneManeRootFitGeometry : ConfigurationSchema() {
+    val embed = required("inside_surface_embed_m", throneMetres)
+    val separation = required("minimum_opposing_skin_separation_m", throneMetres)
+    val travel = required("maximum_vertex_projection_m", throneMetres)
+    val outside = required("maximum_signed_outside_m", throneMetres)
+    val iterations = required("iterations", IntegerType(1L))
+
+    init { metadata("policy") }
+}
+
+internal class ThroneManeRootFitFields(values: SchemaScope) {
+    private val type = RecordType(ThroneManeRootFitGeometry::class)
+    val geometry = values.required("front_mane_root_cap_fit", type)
+    val keys get() = type.schema
+}
+
+/**
+ * Fit both actual root-cap skins into the nearest closed head surface after
+ * pose and deformation. Free tips are outside this operation. Preserve the
+ * source's normal-dependent depth and require opposing cap separation.
+ */
+internal class ThroneManeRootFit(
+    private val construction: ThroneConstructionAccess,
+    fields: ThroneManeRootFitFields,
+) {
+    private val art get() = construction.art
+    private val source = construction.measurements[fields.geometry].value
+    private val keys = fields.keys
+    private val embed = source.get(keys.embed).inMeters()
+    private val separation = source.get(keys.separation).inMeters()
+    private val travel = source.get(keys.travel).inMeters()
+    private val outside = source.get(keys.outside).inMeters()
+    private val iterations = source.get(keys.iterations)
+
+    suspend fun apply(head: ArtworkObject, locks: List<ThroneFrontManeRoot>) {
+        require(locks.isNotEmpty())
+        art.details.editOwnedGeometry(SpecList.inline(listOf(head) + locks.map { it.part }),
+            OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+                require(coordinates == NativeCoordinatePolicy.Metres)
+                val native = ThroneNativeApi(plan, origin)
+                ThroneFaceNative(native).updateView()
+                val surface = plan.snapshotSurface(origin, meshes.first(), world = true)
+                with(native) {
+                    for ((index, lock) in locks.withIndex()) fit(surface, meshes[index + 1], lock.columns)
+                }
+            })
+    }
+
+    /** Read both cap skins before editing either one, matching the source's paired outward frame. */
+    private fun ThroneNativeApi.fit(surface: BlenderScriptRef<*>, hair: ThroneBlenderObjectRef, columns: Int) {
+        val data = mesh(hair)
+        val vertices = read(data, "vertices")
+        val count = call(vertices, "__len__")
+        val half = call(count, "__floordiv__", integer(2L))
+        val world = read(hair, "matrix_world")
+        val inverse = call(world, "inverted")
+        val front = list()
+        val back = list()
+        val range = builtin(BlenderScriptApiBuiltin.Range, integer(columns.toLong()))
+        plan.forEachApi(origin, range) { column ->
+            val other = call(half, "__add__", ref(column))
+            val near = read(item(vertices, ref(column)), "co")
+            val far = read(item(vertices, ref(other)), "co")
+            call(front, "append", ref(call(world, "__matmul__", ref(near))))
+            call(back, "append", ref(call(world, "__matmul__", ref(far))))
+        }
+        val maximum = list(number(0.0))
+        val changed = list(integer(0L))
+        for (outer in listOf(true, false)) {
+            plan.forEachApi(origin, range) { column ->
+                val u = item(front, ref(column))
+                val v = item(back, ref(column))
+                val original = if (outer) u else v
+                val relative = call(u, "__sub__", ref(v))
+                val normal = call(relative, "normalized")
+                val point = fitPoint(surface, original, normal, outer)
+                val delta = call(point, "__sub__", ref(original))
+                val displacement = read(delta, "length")
+                requireApi(origin, call(displacement, "__le__", number(travel)), "Mane root correction exceeds the measured local travel")
+                val limit = builtin(BlenderScriptApiBuiltin.Max, ref(item(maximum, 0)), ref(displacement))
+                set(maximum, integer(0L), ref(limit))
+                whenApi(origin, call(displacement, "__gt__", number(1e-8))) {
+                    set(changed, integer(0L), ref(call(item(changed, 0), "__add__", integer(1L))))
+                }
+                val ordinal = if (outer) column else call(half, "__add__", ref(column))
+                val local = call(inverse, "__matmul__", ref(point))
+                write(item(vertices, ref(ordinal)), "co", ref(local))
+            }
+        }
+        call(data, "update")
+        plan.forEachApi(origin, range) { column ->
+            val other = call(half, "__add__", ref(column))
+            val near = read(item(vertices, ref(column)), "co")
+            val far = read(item(vertices, ref(other)), "co")
+            val extent = read(call(near, "__sub__", ref(far)), "length")
+            requireApi(origin, call(extent, "__ge__", number(separation)), "Mane root cap skins must remain physically separate")
+        }
+        set(hair, text("actual_root_cap_vertices_fitted"), ref(item(changed, 0)))
+        set(hair, text("actual_root_cap_maximum_projection_m"), ref(item(maximum, 0)))
+    }
+
+    private fun ThroneNativeApi.fitPoint(surface: BlenderScriptRef<*>, original: BlenderScriptRef<*>, outward: BlenderScriptRef<*>,
+        outer: Boolean): BlenderScriptRef<*> {
+        val state = list(ref(call(original, "copy")), bool(true))
+        val steps = builtin(BlenderScriptApiBuiltin.Range, integer(iterations))
+        plan.forEachApi(origin, steps) {
+            whenApi(origin, item(state, 1)) {
+                val point = item(state, 0)
+                val hit = call(surface, "find_nearest", ref(point))
+                val location = item(hit, 0)
+                requireApi(origin, location, "The closed head returned no root-cap surface")
+                val normal = call(item(hit, 1), "normalized")
+                val delta = call(point, "__sub__", ref(location))
+                val signed = call(delta, "dot", ref(normal))
+                val alignment = call(call(normal, "dot", ref(outward)), "__ge__", number(0.0))
+                val same = call(alignment, "__eq__", bool(outer))
+                val depth = item(list(number(2.0 * embed), number(embed)), ref(same))
+                val offset = call(signed, "__add__", ref(depth))
+                val move = call(signed, "__gt__", ref(call(depth, "__neg__")))
+                whenApi(origin, move) {
+                    val shift = call(normal, "__mul__", ref(offset))
+                    set(state, integer(0L), ref(call(point, "__sub__", ref(shift))))
+                }
+                set(state, integer(1L), ref(move))
+            }
+        }
+        val point = item(state, 0)
+        val hit = call(surface, "find_nearest", ref(point))
+        requireApi(origin, item(hit, 0), "The closed head returned no final root-cap surface")
+        val delta = call(point, "__sub__", ref(item(hit, 0)))
+        val distance = call(delta, "dot", ref(item(hit, 1)))
+        plan.requireApi(origin, call(distance, "__le__", number(outside)), "Mane root cap must fit inside the actual local head wall")
+        return point
+    }
+}

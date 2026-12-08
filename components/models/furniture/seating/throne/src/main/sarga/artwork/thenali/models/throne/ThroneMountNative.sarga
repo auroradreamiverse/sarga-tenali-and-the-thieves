@@ -1,0 +1,135 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/** Native contact stays attached to the exact winning object and its measured world-space point. */
+internal data class ThroneMountContact(val support: BlenderScriptRef<*>, val position: BlenderScriptRef<*>)
+internal data class ThroneFirstSupport(val point: BlenderScriptRef<*>, val z: BlenderScriptRef<*>)
+
+/**
+ * The source mount algorithm uses the actual transformed object surfaces.
+ * Strict comparison retains the first equal contact in the supplied native
+ * order. Settings and cast parts remain independent editable objects.
+ */
+internal class ThroneMountNative(private val native: ThroneNativeApi) {
+    fun worldRay(support: BlenderScriptRef<*>, from: BlenderScriptRef<*>, direction: BlenderScriptRef<*>, distance: Double) =
+        with(native) {
+            val matrix = read(support, "matrix_world")
+            val inverse = call(matrix, "inverted")
+            val localOrigin = call(inverse, "__matmul__", ref(from))
+            val localDirection = call(call(inverse, "to_3x3"), "__matmul__", ref(direction))
+            call(support, "ray_cast", ref(localOrigin), ref(localDirection), keywords = mapOf("distance" to number(distance)))
+        }
+
+    fun front(supports: BlenderScriptRef<*>, x: Double, z: BlenderScriptRef<*>, name: String): ThroneMountContact =
+        with(native) {
+            val from = vector(number(x), number(8.0), ref(z))
+            val direction = vector(Vec3(0.0, -1.0, 0.0))
+            nearest(supports, from, direction, 20.0, name, frontmost = true)
+        }
+
+    fun nearest(supports: BlenderScriptRef<*>, from: BlenderScriptRef<*>, direction: BlenderScriptRef<*>,
+        range: Double, name: String, frontmost: Boolean): ThroneMountContact = with(native) {
+        val best = list(bool(false), number(if (frontmost) -Double.MAX_VALUE else Double.MAX_VALUE),
+            BlenderScriptApiValue.None, BlenderScriptApiValue.None)
+        plan.forEachApi(origin, supports) { support ->
+            val ray = worldRay(support, from, direction, range)
+            whenApi(origin, item(ray, 0)) {
+                val matrix = read(support, "matrix_world")
+                val point = call(matrix, "__matmul__", ref(item(ray, 1)))
+                val score = if (frontmost) item(point, 1) else read(call(from, "__sub__", ref(point)), "length")
+                val better = call(score, if (frontmost) "__gt__" else "__lt__", ref(item(best, 1)))
+                whenApi(origin, better) {
+                    set(best, integer(0L), bool(true))
+                    set(best, integer(1L), ref(score))
+                    set(best, integer(2L), ref(support))
+                    set(best, integer(3L), ref(point))
+                }
+            }
+        }
+        plan.requireApi(origin, item(best, 0), "No actual support beneath throne mount '$name'")
+        ThroneMountContact(item(best, 2), item(best, 3))
+    }
+
+    /** Test one vertical search at a time and retain the first real forehead contact. */
+    fun firstDownward(head: BlenderScriptRef<*>, x: Double, baseZ: BlenderScriptRef<*>, step: Double, maximum: Double,
+        rayY: Double, distance: Double, name: String): ThroneFirstSupport = with(native) {
+        require(step > 0.0 && maximum >= 0.0)
+        val count = (maximum / step).toLong() + 1L
+        val samples = builtin(BlenderScriptApiBuiltin.Range, integer(count))
+        val direction = vector(Vec3(0.0, -1.0, 0.0))
+        val best = list(bool(false), BlenderScriptApiValue.None, ref(baseZ))
+        plan.forEachApi(origin, samples) { index ->
+            whenApi(origin, call(item(best, 0), "__eq__", bool(false))) {
+                val station = call(index, "__truediv__", integer(1L))
+                val lower = call(station, "__mul__", number(step))
+                val z = call(baseZ, "__sub__", ref(lower))
+                val from = vector(number(x), number(rayY), ref(z))
+                val ray = worldRay(head, from, direction, distance)
+                whenApi(origin, item(ray, 0)) {
+                    val matrix = read(head, "matrix_world")
+                    val contact = call(matrix, "__matmul__", ref(item(ray, 1)))
+                    set(best, integer(0L), bool(true))
+                    set(best, integer(1L), ref(contact))
+                    set(best, integer(2L), ref(z))
+                }
+            }
+        }
+        plan.requireApi(origin, item(best, 0), "The current forehead must support throne mount '$name'")
+        ThroneFirstSupport(item(best, 1), item(best, 2))
+    }
+
+    /** Use the exact source's tangent, inward normal and unchanged upward axis. */
+    fun frame(parts: List<ThroneBlenderObjectRef>, centre: BlenderScriptRef<*>, tangent: Vec3, normal: Vec3) = with(native) {
+        val u = vector(tangent)
+        val n = vector(normal)
+        val v = vector(Vec3(0.0, 0.0, 1.0))
+        val depth = call(n, "__neg__")
+        val rows = (0..2).map { index ->
+            tuple(ref(item(u, index)), ref(item(depth, index)), ref(item(v, index)), ref(item(centre, index)))
+        } + tuple(number(0.0), number(0.0), number(0.0), number(1.0))
+        val matrix = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix"),
+            arguments(listOf(tuple(*rows.toTypedArray()))))
+        for (part in parts) {
+            val pose = call(matrix, "__matmul__", ref(read(part, "matrix_world")))
+            write(part, "matrix_world", ref(pose))
+        }
+    }
+
+    /** Translate the mesh data of a flat mount and reproject its native metric UV in placed coordinates. */
+    fun placeCup(cup: ThroneBlenderObjectRef, point: BlenderScriptRef<*>) = with(native) {
+        translate(cup, point, meshOnly = true)
+    }
+
+    /** Crown ornaments are authored in placed data coordinates, including the bezel spline. */
+    fun translate(part: ThroneBlenderObjectRef, point: BlenderScriptRef<*>, meshOnly: Boolean = false) = with(native) {
+        val matrix = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation"), arguments(listOf(ref(point))))
+        val data = mesh(part)
+        call(data, "transform", ref(matrix))
+        if (meshOnly) {
+            call(data, "update")
+            initialMetricUv(data, existing = true)
+        } else {
+            plan.whenApi(origin, call(read(part, "type"), "__eq__", text("MESH"))) {
+                call(data, "update")
+                initialMetricUv(data, existing = true)
+            }
+        }
+    }
+
+    fun record(part: ThroneBlenderObjectRef, contact: ThroneMountContact, pixel: Pair<Double, Double>?, outline: String?) = with(native) {
+        val entity = item(contact.support, text("aurora_entity_id"))
+        val world = builtin(BlenderScriptApiBuiltin.List, ref(contact.position))
+        set(part, text("mounted_to_real_entity"), ref(entity))
+        set(part, text("actual_mount_contact_xyz_m"), ref(world))
+        if (pixel != null) {
+            val position = list(number(pixel.first), number(pixel.second))
+            set(part, text("approved_source_target_px"), ref(position))
+        }
+        if (outline != null) set(part, text("actual_stone_outline"), text(outline))
+    }
+}

@@ -1,0 +1,191 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+
+internal val throneFaceXZ = ListType(throneMetres, minimum = 2L, maximum = 2L)
+
+/** Every head uses an explicitly measured registration for its eyes, nostrils and mouth. */
+class ThroneFaceRegistrationGeometry : ConfigurationSchema() {
+    val eyeZ = required("eye_z_offset_m", throneMetres)
+    val nostrilZ = required("nostril_z_offset_m", throneMetres)
+    val mouthZ = required("mouth_z_offset_m", throneMetres)
+    val earZ = required("ear_z_offset_m", throneMetres)
+    val nostrilXScale = required("nostril_x_scale", throneNumber)
+    val eyeXScale = required("eye_x_scale", throneNumber)
+    val noseWidth = required("nose_width_factor", throneNumber)
+    val unionSolver = required("cranial_union_solver", StringType(1L))
+    val socketWidth = required("eye_socket_width_factor", throneNumber)
+    val noseX = required("nose_x_offset_m", throneMetres)
+    val socketHeight = required("eye_socket_height_factor", throneNumber)
+    val mouthX = required("mouth_x_offset_m", throneMetres)
+    val mouthWidth = required("mouth_width_factor", throneNumber)
+    val mouthHeight = required("mouth_height_factor", throneNumber)
+    val oralFinish = required("oral_finish_kind", StringType(1L))
+    val lipDrop = required("upper_lip_drop_m", throneMetres)
+    val muzzle = required("muzzle_lower_extension_m", throneMetres)
+}
+
+/** The two arm heads have independent optional offsets on top of the original shared arm registration. */
+class ThroneArmFaceAdjustment : ConfigurationSchema() {
+    val noseX = optional("nose_x_offset_m", throneMetres)
+    val eyeXScale = optional("eye_x_scale", throneNumber)
+    val mouthX = optional("mouth_x_offset_m", throneMetres)
+}
+
+class ThroneMouthCutterGeometry : ConfigurationSchema() {
+    val centre = required("centre", throneMetreTriple)
+    val radii = required("radii", throneMetreTriple)
+}
+
+class ThroneNasalGeometry : ConfigurationSchema() {
+    val centre = required("centre", throneMetreTriple)
+    val radii = required("radii", throneMetreTriple)
+    val bottomWidth = required("bottom_width_fraction", throneNumber)
+    val solver = required("union_solver", StringType(1L))
+    val overlap = required("minimum_overlap_volume_m3", throneNumber)
+
+    init { metadata("policy") }
+}
+
+class ThroneEyeGeometry : ConfigurationSchema() {
+    val xz = required("source_xz_m", throneFaceXZ)
+    val socket = required("socket_radii_m", throneMetreTriple)
+    val socketY = required("socket_front_offset_m", throneMetres)
+    val socketZ = required("socket_centre_z_offset_m", throneMetres)
+    val globe = required("globe_radii_m", throneMetreTriple)
+    val globeRecess = required("globe_recess_m", throneMetres)
+    val pupilCutter = required("pupil_cut_radii_m", throneMetreTriple)
+    val pupilFront = required("pupil_cut_offset_m", throneMetres)
+    val pupil = required("pupil_radii_m", throneMetreTriple)
+    val pupilRecess = required("pupil_recess_m", throneMetres)
+}
+
+class ThroneNostrilGeometry : ConfigurationSchema() {
+    val xz = required("source_xz_m", throneFaceXZ)
+    val cutter = required("cut_radii_m", throneMetreTriple)
+    val cutterFront = required("cut_front_offset_m", throneMetres)
+    val insert = required("insert_radii_m", throneMetreTriple)
+    val insertRecess = required("insert_recess_m", throneMetres)
+}
+
+class ThroneWhiskerGeometry : ConfigurationSchema() {
+    val positive = required("positive_x_z_m", ListType(throneFaceXZ, minimum = 1L))
+    val radii = required("cut_radii_m", throneMetreTriple)
+    val offset = required("front_offset_m", throneMetres)
+    val registration = required("registration_key", StringType(1L))
+
+    init { metadata("policy") }
+}
+
+class ThroneBrowGeometry : ConfigurationSchema() {
+    val guides = required("prototype_path_xz_m", ListType(throneFaceXZ, minimum = 2L))
+    val radius = required("radius_m", throneMetres)
+    val factors = required("radius_factors", ListType(throneNumber, minimum = 2L))
+    val embed = required("surface_embed_m", throneMetres)
+    val normalLift = required("normal_y_lift_m", throneMetres)
+    val overlap = required("minimum_union_overlap_m3", throneNumber)
+    val weld = required("tube_seam_weld_tolerance_m", throneMetres)
+
+    init { metadata("policy") }
+}
+
+/** Positive removal and protected-ray tolerances constrain the actual anatomical Boolean operation. */
+class ThroneFaceCsgGeometry : ConfigurationSchema() {
+    val solver = required("difference_solver", StringType(1L))
+    val removal = required("minimum_actual_removed_volume_m3", throneNumber)
+    val roundoff = required("maximum_volume_roundoff_m3", throneNumber)
+    val margin = required("protected_ray_xz_margin_m", throneMetres)
+    val retreat = required("maximum_protected_front_reduction_m", throneMetres)
+
+    init { metadata("policy") }
+}
+
+internal data class ThroneRegisteredFace(
+    val skin: ThroneLionRegistration,
+    val earZ: Double,
+    val nostrilScale: Double,
+    val eyeScale: Double,
+    val noseWidth: Double,
+    val unionSolver: String,
+    val socketWidth: Double,
+    val socketHeight: Double,
+    val mouthWidth: Double,
+    val mouthHeight: Double,
+    val oralFinish: String,
+    val lipDrop: Double,
+)
+
+internal class ThroneLionFaceFields(values: SchemaScope) {
+    val source = values.scope("source_sculpture_geometry")
+    private val reg = RecordType(ThroneFaceRegistrationGeometry::class)
+    private val byUse = source.scope("feature_registration_by_use")
+    private val registrations = listOf("central", "side", "arm").associateWith { byUse.required(it, reg) }
+    private val adjust = RecordType(ThroneArmFaceAdjustment::class)
+    private val bySign = source.scope("arm_registration_overrides_by_sign")
+    private val arms = listOf(-1, 1).associateWith { bySign.required(it.toString(), adjust) }
+    private val armType = source.required("head_only_registration_kind", StringType(1L))
+    private val mouthType = RecordType(ThroneMouthCutterGeometry::class)
+    val mouth = source.required("mouth_cut", mouthType)
+    val mouthKeys get() = mouthType.schema
+    private val noseType = RecordType(ThroneNasalGeometry::class)
+    val nose = values.required("feline_nose_geometry", noseType)
+    val noseKeys get() = noseType.schema
+    private val eyeType = RecordType(ThroneEyeGeometry::class)
+    val eyes = source.required("eye_features", ListType(eyeType, minimum = 1L))
+    val eyeKeys get() = eyeType.schema
+    private val nostrilType = RecordType(ThroneNostrilGeometry::class)
+    val nostrils = source.required("nostril_features", ListType(nostrilType, minimum = 1L))
+    val nostrilKeys get() = nostrilType.schema
+    private val whiskerType = RecordType(ThroneWhiskerGeometry::class)
+    val whiskers = values.required("feline_whisker_incisions", whiskerType)
+    val whiskerKeys get() = whiskerType.schema
+    private val browType = RecordType(ThroneBrowGeometry::class)
+    val brow = values.required("anatomical_brow_ridges", browType)
+    val browKeys get() = browType.schema
+    private val csgType = RecordType(ThroneFaceCsgGeometry::class)
+    val csg = values.required("anatomical_csg_contract", csgType)
+    val csgKeys get() = csgType.schema
+
+    private val reconstruction = values.scope("cranial_reconstruction_geometry")
+    private val retained = reconstruction.scope("source_face_retention")
+    val protectedX = retained.required("x_samples_m", ListType(throneMetres, minimum = 1L))
+    val protectedZ = retained.required("z_samples_m", ListType(throneMetres, minimum = 1L))
+    val unionLoss = retained.required("maximum_actual_union_volume_loss_m3", throneNumber)
+    val retentionMaximum = retained.required("maximum_actual_reduction_m", throneMetres)
+    private val eyeShape = values.scope("anatomical_eye_shape")
+    val socketEdge = eyeShape.required("socket_edge_factor", throneNumber)
+    val globeEdge = eyeShape.required("globe_edge_factor", throneNumber)
+    val cavityY = source.required("cavity_region_y_tolerance_m", throneMetres)
+    val cavityLimit = source.required("cavity_region_ellipse_tolerance", throneNumber)
+    val cavityGain = source.required("cavity_region_recess_gain", throneNumber)
+
+    init {
+        source.metadata("policy")
+        retained.metadata("policy")
+    }
+
+    /** Apply only the supplied arm-side overrides, leaving every other measured control at its selected value. */
+    fun registration(values: Measurements, anatomy: ConfigurationRecord, anatomyKeys: ThroneLionAnatomy, arm: Int?): ThroneRegisteredFace {
+        val key = if (arm == null) anatomy.get(anatomyKeys.registration) else values[armType].value
+        val row = values[registrations.getValue(key)].value
+        val overlay = arm?.let { values[arms.getValue(it)].value }
+        val fields = reg.schema
+        val changes = adjust.schema
+        val mouthX = overlay?.getOrNull(changes.mouthX)?.inMeters() ?: row.get(fields.mouthX).inMeters()
+        val noseX = overlay?.getOrNull(changes.noseX)?.inMeters() ?: row.get(fields.noseX).inMeters()
+        val eyeScale = overlay?.getOrNull(changes.eyeXScale)?.value ?: row.get(fields.eyeXScale).value
+        return ThroneRegisteredFace(
+            ThroneLionRegistration(mouthX, row.get(fields.mouthZ).inMeters(), noseX,
+                row.get(fields.nostrilZ).inMeters(), row.get(fields.eyeZ).inMeters(), row.get(fields.muzzle).inMeters()),
+            row.get(fields.earZ).inMeters(), row.get(fields.nostrilXScale).value, eyeScale, row.get(fields.noseWidth).value,
+            row.get(fields.unionSolver), row.get(fields.socketWidth).value, row.get(fields.socketHeight).value,
+            row.get(fields.mouthWidth).value, row.get(fields.mouthHeight).value, row.get(fields.oralFinish), row.get(fields.lipDrop).inMeters(),
+        )
+    }
+}

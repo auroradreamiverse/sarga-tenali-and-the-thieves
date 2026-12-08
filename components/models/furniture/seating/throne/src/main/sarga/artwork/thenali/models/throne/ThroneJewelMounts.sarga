@@ -1,0 +1,318 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.tan
+
+private data class ThroneJewelAt(
+    val name: String, val x: Double, val z: Double, val radii: Vec3, val material: String, val dressed: Boolean,
+    val plain: Boolean, val small: Boolean, val collar: Boolean, val pixel: Pair<Double, Double>?,
+    val outline: String, val support: String?,
+)
+private data class ThroneSideGemAt(val name: String, val side: String, val along: Double, val z: Double,
+    val radii: Vec3, val material: String)
+private data class ThroneFrontGemWork(val spec: ThroneJewelAt, val cup: ArtworkObject, val parts: List<ArtworkObject>)
+private data class ThroneSideGemWork(val spec: ThroneSideGemAt, val cup: ArtworkObject, val parts: List<ArtworkObject>)
+
+/**
+ * The visible mount owns a cup and a separately editable stone and bezel.
+ * Solve the original image-coordinate projection on the current accepted
+ * model surfaces. Side and rear jewels instead project along their actual
+ * apron normals and retain the contact with the exact selected support.
+ */
+internal class ThroneJewelMounts(
+    private val construction: ThroneConstructionAccess,
+    private val ornament: ThroneOrnamentStock,
+    private val fields: ThroneMountFields,
+    private val rear: ThroneRearFields,
+    sourceView: ThroneCastingFields,
+    private val frame: ThroneFrameStock,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+    frontSource: String,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val xOrigin = values[sourceView.principal].value[0L].value
+    private val yOrigin = values[sourceView.principal].value[1L].value
+    private val ppm = values[sourceView.pixelsPerMetre].value.value
+    private val tilt = Math.toRadians(values[sourceView.tilt].value.value)
+    private val cameraZ = values[sourceView.targetZ].value.inMeters()
+    private val yDepth = tan(tilt)
+    private val projectedScale = ppm * cos(tilt)
+    private val tolerance = values[fields.pixelsTolerance].value.value
+    private val attempts = values[fields.mountIterations].value
+    private val main = values[rear.jewel].value
+    private val small = values[fields.smallJewel].value
+    private val collar = values[fields.collar].value
+    private val mainDepth = values[fields.depth].value.inMeters()
+    private val mainOversize = values[fields.oversize].value.inMeters()
+    private val embed = values[fields.embed].value.inMeters()
+    private val smallMount = values[fields.smallMount].value
+    private val smallDepth = smallMount.get(fields.smallKeys.depth).inMeters()
+    private val smallOversize = smallMount.get(fields.smallKeys.oversize).inMeters()
+    private val plainTube = values[fields.browTube].value.inMeters()
+    private val leafSamples = resolution.get(resolutionKeys.leafSamples)
+    private val leafAcross = resolution.get(resolutionKeys.leafAcross)
+    private val locations = frontLocations()
+    private val secondary = secondaryLocations()
+
+    init { require(frontSource == values[fields.sourceDigest].value) }
+
+    fun members(): List<ThroneOrnamentMember> = buildList {
+        for (row in locations.filter { it.plain }) add(ThroneOrnamentMember(requireNotNull(row.support), "gilt"))
+        for (row in locations) {
+            add(ThroneOrnamentMember("${row.name}.support_cup", "gilt"))
+            if (row.plain) {
+                add(ThroneOrnamentMember("${row.name}.stone", row.material))
+                add(ThroneOrnamentMember("${row.name}.bezel", "gilt", curve = true))
+            } else {
+                addAll(ornament.jewelMembers(row.name, row.material, dressing(row), fields.jewelKeys, row.dressed))
+            }
+        }
+        for (row in secondary) {
+            add(ThroneOrnamentMember("${row.name}.support_cup", "gilt"))
+            addAll(ornament.jewelMembers(row.name, row.material, main, rear.jewelKeys, true))
+        }
+        add(ThroneOrnamentMember("carving.apron.central_pendant.connector", "gilt"))
+        add(ThroneOrnamentMember("carving.apron.central_pendant.drop", "gilt"))
+        for (sign in listOf(-1, 1)) add(ThroneOrnamentMember("carving.apron.central_pendant.side.$sign", "gilt"))
+    }
+
+    /** Root the two plain-brow crest leaves on the posed lion heads before searching any jewel support. */
+    suspend fun brows(lions: Map<String, ThroneSculptedLion>) {
+        val depth = values[fields.browDepth].value.inMeters()
+        val profile = ThronePetal(0.0, values[fields.browLength].value.inMeters(), values[fields.browWidth].value.inMeters(),
+            depth, values[fields.browCurl].value.inMeters())
+        val weld = values[fields.browWeld].value
+        for (row in locations.filter { it.plain }) {
+            val sign = row.name.substringAfterLast('.').toInt()
+            val head = lions.getValue("arm_head.$sign").head
+            val role = requireNotNull(row.support)
+            val leaf = stock.leaf(role, throneOrigin, Vec3(0.0, 0.0, 1.0), profile, leafSamples, leafAcross)
+            art.topology.finishClosed(leaf, ClosedMeshFinish(weld, weld, 1e-12))
+            native(listOf(head, leaf)) { refs ->
+                val owner = refs[0]
+                val target = refs[1]
+                val (_, high) = vertexExtent(mesh(owner))
+                val z = call(item(high, 2), "__sub__", number(values[fields.browBelow].value.inMeters()))
+                val contact = ThroneMountNative(this).firstDownward(owner, row.x, z, values[fields.browStep].value.inMeters(),
+                    values[fields.browSearch].value.inMeters(), 2.0, 4.0, role)
+                val point = contact.point
+                val y = call(item(point, 1), "__sub__", number(values[fields.browEmbed].value.inMeters()))
+                val centre = vector(number(row.x), ref(y), ref(item(point, 2)))
+                ThroneMountNative(this).frame(listOf(target), centre, Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0))
+                set(target, text("actual_brow_crest_head_entity"), ref(item(owner, text("aurora_entity_id"))))
+                set(target, text("actual_brow_crest_root_contact_xyz_m"), ref(builtin(BlenderScriptApiBuiltin.List, ref(point))))
+            }
+        }
+    }
+
+    /**
+     * Bind exactly the already constructed mesh candidates. Resolve all fifty-two
+     * contacts in the known native order, using the explicit support override
+     * on source rows that name one particular part.
+     */
+    suspend fun front(inventory: List<ThroneOrnamentMember>) {
+        val supports = supports(inventory)
+        val work = ArrayList<ThroneFrontGemWork>()
+        for (row in locations) {
+            DescriptorRowAccess.check(values)
+            val depth = if (row.small) smallDepth else mainDepth
+            val oversize = if (row.small) smallOversize else mainOversize
+            val radius = Vec3(row.radii.x + oversize, depth, row.radii.z + oversize)
+            val cup = stock.ellipsoid("${row.name}.support_cup", throneOrigin, radius, stock.round)
+            val parts = if (row.plain) plain(row) else ornament.jewel(row.name, throneOrigin, row.radii, row.material,
+                dressing(row), fields.jewelKeys, row.dressed)
+            work.add(ThroneFrontGemWork(row, cup, parts))
+        }
+
+        val indexed = supports.withIndex().associate { it.value.first to it.index }
+        native(supports.map { it.second } + work.flatMap { listOf(it.cup) + it.parts }) { refs ->
+            val candidates = list(*refs.take(supports.size).map(::ref).toTypedArray())
+            val operations = ThroneMountNative(this)
+            var cursor = supports.size
+            for ((row, _, parts) in work) {
+                val cup = refs[cursor++]
+                val group = refs.subList(cursor, cursor + parts.size)
+                cursor += parts.size
+                val allowed = row.support?.let { list(ref(refs[indexed.getValue(it)])) } ?: candidates
+                frontMount(operations, allowed, row, cup, group)
+            }
+        }
+    }
+
+    /** The eight secondary jewels preserve the original closest side/rear contact and outward frame. */
+    suspend fun secondary(inventory: List<ThroneOrnamentMember>) {
+        val supports = supports(inventory)
+        val tasks = ArrayList<ThroneSideGemWork>()
+        for (row in secondary) {
+            val cup = stock.ellipsoid("${row.name}.support_cup", throneOrigin,
+                Vec3(row.radii.x + mainOversize, mainDepth, row.radii.z + mainOversize), stock.round)
+            val centre = Vec3(0.0, -mainDepth - row.radii.y + embed, 0.0)
+            val parts = ornament.jewel(row.name, centre, row.radii, row.material, main, rear.jewelKeys, dressed = true)
+            tasks.add(ThroneSideGemWork(row, cup, parts))
+        }
+        native(supports.map { it.second } + tasks.flatMap { listOf(it.cup) + it.parts }) { refs ->
+            val operations = ThroneMountNative(this)
+            val candidates = list(*refs.take(supports.size).map(::ref).toTypedArray())
+            var cursor = supports.size
+            for ((row, _, parts) in tasks) {
+                val normal = when (row.side) {
+                    "rear" -> Vec3(0.0, -1.0, 0.0)
+                    "left" -> Vec3(-1.0, 0.0, 0.0)
+                    "right" -> Vec3(1.0, 0.0, 0.0)
+                    else -> error("Unknown authored apron mount side '${row.side}'")
+                }
+                val sign = normal.x
+                val anchor = if (row.side == "rear") Vec3(row.along, -frame.depth / 2.0, row.z)
+                    else Vec3(sign * frame.width / 2.0, row.along, row.z)
+                val start = vector(anchor.plusNative(normal.scaleNative(4.0)))
+                val ray = vector(normal.scaleNative(-1.0))
+                val hit = operations.nearest(candidates, start, ray, 8.0, row.name, frontmost = false)
+                val members = refs.subList(cursor, cursor + parts.size + 1)
+                cursor += parts.size + 1
+                val tangent = Vec3(0.0, 0.0, 1.0).crossNative(normal)
+                operations.frame(members, hit.position, tangent, normal)
+                for (member in members) operations.record(member, hit, null, null)
+            }
+        }
+    }
+
+    /** Locate the pendant from the current real centre ruby before replacing that ruby with its final facets. */
+    suspend fun pendant() {
+        val row = values[fields.pendant].value
+        val keys = fields.pendantKeys
+        val base = "carving.apron.central_pendant"
+        val stem = stock.ellipsoid("$base.connector", throneOrigin, vector(row.get(keys.connector)))
+        val main = ThronePetal(0.0, row.get(keys.length).inMeters(), row.get(keys.width).inMeters(),
+            row.get(keys.depth).inMeters(), row.get(keys.curl).inMeters())
+        val pendant = stock.leaf("$base.drop", vector(row.get(keys.root)), Vec3(0.0, 0.0, -1.0), main, leafSamples, leafAcross)
+        val profile = ThronePetal(0.0, row.get(keys.sideLength).inMeters(), row.get(keys.sideWidth).inMeters(),
+            row.get(keys.sideDepth).inMeters(), row.get(keys.curl).inMeters())
+        val axis = row.get(keys.sideAxis)
+        val sides = listOf(-1, 1).map { sign ->
+            stock.leaf("$base.side.$sign", throneOrigin, Vec3(sign * axis[0L].value, 0.0, axis[1L].value),
+                profile, leafSamples, leafAcross)
+        }
+        val stone = stock.owned("jewel.apron.centre_ruby.stone")
+        native(listOf(stone, stem, pendant) + sides) { refs ->
+            val ruby = refs.first()
+            val (lo, hi) = vertexExtent(mesh(ruby))
+            val position = (0..2).map { axis ->
+                val sum = call(item(lo, axis), "__add__", ref(item(hi, axis)))
+                call(sum, "__truediv__", number(2.0))
+            }
+            val local = vector(ref(position[0]), ref(position[1]), ref(position[2]))
+            val world = call(read(ruby, "matrix_world"), "__matmul__", ref(local))
+            val z = call(item(world, 2), "__sub__", number(row.get(keys.drop).inMeters()))
+            val contact = vector(ref(item(world, 0)), ref(item(world, 1)), ref(z))
+            ThroneMountNative(this).frame(refs.drop(1), contact, Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0))
+        }
+    }
+
+    private fun ThroneNativeApi.frontMount(operations: ThroneMountNative, candidates: BlenderScriptRef<*>, row: ThroneJewelAt,
+        cup: ThroneBlenderObjectRef, group: List<ThroneBlenderObjectRef>) {
+        val depth = if (row.small) smallDepth else mainDepth
+        val search = list(number(row.z), BlenderScriptApiValue.None, BlenderScriptApiValue.None, number(0.0), bool(true))
+        val iterations = builtin(BlenderScriptApiBuiltin.Range, integer(attempts))
+        plan.forEachApi(origin, iterations) {
+            whenApi(origin, item(search, 4)) {
+                val z = item(search, 0)
+                val closest = operations.front(candidates, row.x, z, row.name)
+                val face = item(closest.position, 1)
+                val near = call(call(call(face, "__add__", number(depth)), "__add__", number(row.radii.y)), "__sub__", number(embed))
+                set(search, integer(1L), ref(closest.support))
+                set(search, integer(2L), ref(closest.position))
+                set(search, integer(3L), ref(near))
+                if (row.pixel == null) {
+                    set(search, integer(4L), bool(false))
+                } else {
+                    val wanted = cameraZ + (yOrigin - row.pixel.second) / projectedScale
+                    val projected = call(call(near, "__mul__", number(yDepth)), "__add__", number(wanted))
+                    val gap = call(call(projected, "__sub__", ref(z)), "__abs__")
+                    val errors = call(gap, "__mul__", number(ppm))
+                    val converged = call(errors, "__lt__", number(tolerance))
+                    whenApi(origin, converged) { set(search, integer(4L), bool(false)) }
+                    whenApi(origin, call(converged, "__eq__", bool(false))) { set(search, integer(0L), ref(projected)) }
+                }
+            }
+        }
+        val hit = ThroneMountContact(item(search, 1), item(search, 2))
+        val z = item(search, 0)
+        val local = vector(number(row.x), ref(item(hit.position, 1)), ref(z))
+        operations.placeCup(cup, local)
+        val centre = vector(number(row.x), ref(item(search, 3)), ref(z))
+        operations.frame(group, centre, Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0))
+        for ((ordinal, member) in group.withIndex()) operations.record(member, hit, row.pixel, if (ordinal == 0) row.outline else null)
+    }
+
+    private suspend fun plain(row: ThroneJewelAt): List<ArtworkObject> {
+        val radii = row.radii
+        val stone = stock.ellipsoid("${row.name}.stone", throneOrigin, radii, stock.round, stock.smallRings, row.material)
+        val orbit = (0L until stock.round).map {
+            val theta = 2.0 * PI * it / stock.round
+            Vec3((radii.x + plainTube) * cos(theta), radii.y * 0.2, (radii.z + plainTube) * sin(theta))
+        }
+        val ring = stock.tube("${row.name}.bezel", orbit, plainTube, cyclic = true, smooth = false)
+        return listOf(stone, ring)
+    }
+
+    private fun frontLocations(): List<ThroneJewelAt> {
+        val k = fields.frontKeys
+        return values[fields.front].value.map { row ->
+            val id = row.get(k.id)
+            val declared = vector(row.get(k.centre))
+            val pixel = row.getOrNull(k.pixel)?.let { it[0L].value to it[1L].value }
+            val x = pixel?.let { (xOrigin - it.first) / ppm } ?: declared.x
+            ThroneJewelAt("jewel.$id", x, declared.z, vector(row.get(k.radii)), row.get(k.material), row.get(k.ornament),
+                row.getOrNull(k.style) == "plain_brow", row.getOrNull(k.bezel) == "small", id.contains(".neck_"),
+                pixel, row.getOrNull(k.outline) ?: "ellipse", row.getOrNull(k.support))
+        }
+    }
+
+    private fun secondaryLocations(): List<ThroneSideGemAt> {
+        val k = fields.secondaryKeys
+        return values[fields.secondary].value.map { row ->
+            ThroneSideGemAt("secondary_apron.${row.get(k.id)}", row.get(k.side), row.get(k.along).inMeters(), row.get(k.z).inMeters(),
+                vector(row.get(k.radii)), row.get(k.material))
+        }
+    }
+
+    private fun supports(inventory: List<ThroneOrnamentMember>) = stock.ownedInOrder(inventory.asSequence()
+        .filterNot { it.temporary || it.curve || it.role.startsWith("jewel.") || it.role.startsWith("rear.rib_gem") ||
+            it.role.startsWith("rear.central_ruby") || it.role.startsWith("secondary_apron.") }
+        .map { it.role }.toSet())
+
+    private fun dressing(row: ThroneJewelAt) = when {
+        row.small -> small
+        row.collar -> collar
+        else -> main
+    }
+
+    private suspend fun native(objects: List<ArtworkObject>, write: ThroneNativeApi.(List<ThroneBlenderObjectRef>) -> Unit) {
+        art.details.editOwnedGeometry(SpecList.inline(objects), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = ThroneNativeApi(plan, origin)
+            ThroneFaceNative(native).updateView()
+            native.write(meshes)
+        })
+    }
+
+    private fun vector(value: LargeSequence<Length>) = Vec3(value[0L].inMeters(), value[1L].inMeters(), value[2L].inMeters())
+}

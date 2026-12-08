@@ -1,0 +1,154 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+
+/** Try Blender's exact authored tessellation methods in the declared order. */
+class ThroneAnatomyTriangulationMethod : ConfigurationSchema() {
+    val quad = required("quad_method", StringType(1L))
+    val ngon = required("ngon_method", StringType(1L))
+}
+
+/** The tolerances bound native volume integration over the same unmoved set of coordinates. */
+class ThroneAnatomyTopologyGeometry : ConfigurationSchema() {
+    val enabled = required("triangulate_before_nonlinear_deformation", BooleanType())
+    val absolute = required("maximum_triangulation_volume_difference_m3", throneNumber)
+    val relative = required("maximum_triangulation_relative_volume_difference", throneNumber)
+    val preserveVertices = required("require_identical_vertex_positions", BooleanType())
+    val validate = required("validate_final_mesh", BooleanType())
+    private val method = RecordType(ThroneAnatomyTriangulationMethod::class)
+    val methods = required("triangulation_methods", ListType(method, minimum = 1L))
+    val methodKeys get() = method.schema
+
+    init { metadata("policy", "triangulation_numerics", "late_cleanup_policy") }
+}
+
+internal class ThroneAnatomyTopologyFields(values: SchemaScope) {
+    private val type = RecordType(ThroneAnatomyTopologyGeometry::class)
+    val topology = values.required("anatomical_topology_contract", type)
+    val keys get() = type.schema
+}
+
+/**
+ * Tessellate before a nonlinear field changes the head, keeping the complete
+ * vertex multiset and positive closed volume. Each trial starts from the same
+ * owned mesh. Only the first accepted method writes triangles back to it.
+ */
+internal class ThroneAnatomyTriangulation(source: ConfigurationRecord, keys: ThroneAnatomyTopologyGeometry) {
+    private val limit = source.get(keys.absolute).value
+    private val relative = source.get(keys.relative).value
+    private val methods = source.get(keys.methods).map { it.get(keys.methodKeys.quad) to it.get(keys.methodKeys.ngon) }
+
+    init {
+        require(source.get(keys.enabled) && source.get(keys.preserveVertices) && source.get(keys.validate))
+        require(limit >= 0.0 && relative >= 0.0)
+    }
+
+    fun apply(native: ThroneNativeApi, target: BlenderScriptRef<*>, stage: String) = with(native) {
+        val data = mesh(target)
+        val before = orientSolid(target)
+        val originalVertices = sortedPositions(read(data, "vertices"))
+        val allowed = builtin(BlenderScriptApiBuiltin.Max, number(limit), ref(call(before, "__mul__", number(relative))))
+        val accepted = list(bool(false), text(""), text(""))
+        val attempts = list()
+        for ((quad, ngon) in methods) {
+            plan.whenApi(origin, call(item(accepted, 0), "__eq__", bool(false))) {
+                withApiBMesh(origin) { body ->
+                    call(body, "from_mesh", ref(data))
+                    val faces = builtin(BlenderScriptApiBuiltin.List, ref(read(body, "faces")))
+                    callApi(origin, qualified(BlenderScriptApiModule.Bmesh, "ops", "triangulate"),
+                        arguments(listOf(ref(body)), mapOf("faces" to ref(faces), "quad_method" to text(quad), "ngon_method" to text(ngon))))
+
+                    val invalid = list(integer(0L))
+                    forEachApi(origin, read(body, "edges")) { edge ->
+                        val manifold = read(edge, "is_manifold")
+                        whenApi(origin, call(manifold, "__eq__", bool(false))) {
+                            val count = call(item(invalid, 0), "__add__", integer(1L))
+                            set(invalid, integer(0L), ref(count))
+                        }
+                    }
+                    val closed = call(item(invalid, 0), "__eq__", integer(0L))
+                    val after = call(body, "calc_volume", keywords = mapOf("signed" to bool(true)))
+                    val difference = call(call(before, "__sub__", ref(after)), "__abs__")
+                    val same = call(sortedPositions(read(body, "verts")), "__eq__", ref(originalVertices))
+                    call(attempts, "append", dictionary(
+                        "quad_method" to text(quad),
+                        "ngon_method" to text(ngon),
+                        "closed" to ref(closed),
+                        "nonmanifold_edges" to ref(item(invalid, 0)),
+                        "signed_volume_m3" to ref(after),
+                        "volume_difference_m3" to ref(difference),
+                        "all_vertex_coordinates_preserved" to ref(same),
+                    ))
+                    val positive = call(after, "__gt__", number(0.0))
+                    val bounded = call(difference, "__le__", ref(allowed))
+                    val topology = call(closed, "__and__", ref(positive))
+                    val geometry = call(same, "__and__", ref(bounded))
+                    whenApi(origin, call(topology, "__and__", ref(geometry))) {
+                        call(body, "to_mesh", ref(data))
+                        call(data, "update")
+                        set(accepted, integer(0L), bool(true))
+                        set(accepted, integer(1L), text(quad))
+                        set(accepted, integer(2L), text(ngon))
+                    }
+                }
+            }
+        }
+        plan.requireApi(origin, item(accepted, 0), "No authored tessellation retained closed positive volume and all original vertices")
+
+        val finalVolume = orientSolid(target)
+        val finalVertices = sortedPositions(read(data, "vertices"))
+        plan.requireApi(origin, call(finalVertices, "__eq__", ref(originalVertices)), "Tessellation changed authored vertex coordinates")
+        val difference = call(call(finalVolume, "__sub__", ref(before)), "__abs__")
+        plan.requireApi(origin, call(difference, "__le__", ref(allowed)), "Tessellation changed the measured anatomical volume")
+        set(target, text("actual_last_predeformation_triangulation_stage"), text(stage))
+        set(target, text("actual_triangulation_preserved_all_vertex_coordinates"), bool(true))
+        set(target, text("actual_triangulation_volume_difference_m3"), ref(difference))
+        appendHistory(target, dictionary(
+            "stage" to text(stage),
+            "attempts" to ref(attempts),
+            "accepted_quad_method" to ref(item(accepted, 1)),
+            "accepted_ngon_method" to ref(item(accepted, 2)),
+        ))
+    }
+
+    /** Normalize ordering only for the comparison, retaining coordinate multiplicity and signed values. */
+    private fun ThroneNativeApi.sortedPositions(vertices: BlenderScriptRef<*>): BlenderScriptRef<*> {
+        val positions = list()
+        plan.forEachApi(origin, vertices) { vertex ->
+            val point = builtin(BlenderScriptApiBuiltin.Tuple, ref(read(vertex, "co")))
+            call(positions, "append", ref(point))
+        }
+        call(positions, "sort")
+        return positions
+    }
+
+    private fun ThroneNativeApi.dictionary(vararg entries: Pair<String, BlenderScriptApiValue>) =
+        BlenderScriptApiValue.Dictionary(entries.map { (key, value) -> text(key) to value })
+
+    /** Append the native evidence record to the exact prior authored JSON array. */
+    private fun ThroneNativeApi.appendHistory(target: BlenderScriptRef<*>, record: BlenderScriptApiValue) {
+        val key = text("actual_triangulation_evidence_json")
+        val history = call(target, "get", key, text("[]"))
+        val encoded = plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.JsonDumps),
+            arguments(listOf(record), mapOf("sort_keys" to bool(true))))
+        val prefix = item(history, BlenderScriptApiValue.Slice(stop = -1L))
+        val joined = list(ref(prefix))
+        val hasRecords = call(call(history, "__len__"), "__gt__", integer(2L))
+        plan.whenApi(origin, hasRecords) {
+            set(joined, integer(0L), ref(call(prefix, "__add__", text(", "))))
+        }
+        val added = call(item(joined, 0), "__add__", ref(encoded))
+        set(target, key, ref(call(added, "__add__", text("]"))))
+    }
+}

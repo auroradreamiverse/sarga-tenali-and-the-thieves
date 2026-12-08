@@ -1,0 +1,206 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+
+/**
+ * Apply the fluting law to the unwelded front skin, project each stored
+ * point with Blender's evaluated BVH, then solve its signed depth. The
+ * rectangular index and original UVs are used until all geometry is fitted.
+ */
+internal class ThroneNativeFootFitting(
+    private val plan: BlenderScriptPlan.Builder,
+    private val origin: BlenderScriptOrigin,
+    private val controls: ThroneFootFittingControls,
+) {
+    private val native = ThroneNativeApi(plan, origin)
+    private val columns = Math.incrementExact(controls.across)
+    private val half = Math.multiplyExact(Math.incrementExact(controls.samples), columns)
+
+    fun fit(surface: BlenderScriptRef<*>, target: BlenderScriptRef<*>, theta: Double, z: Double) = with(native) {
+        val speed = hypot(controls.radiusX * sin(theta), controls.radiusY * cos(theta))
+        require(speed > 0.0 && controls.tolerance > 0.0 && controls.projectionDistance > 0.0)
+        val data = mesh(target)
+        val vertices = read(data, "vertices")
+        val count = call(vertices, "__len__")
+        plan.requireApi(origin, call(count, "__eq__", integer(Math.multiplyExact(2L, half))),
+            "The throne foot petal must retain its unwelded rectangular skin")
+        val maximum = list(number(0.0))
+        val centre = vector(controls.centre)
+
+        plan.forEachApi(origin, vertices) { vertex ->
+            val index = read(vertex, "index")
+            val local = read(vertex, "co")
+            val y = list(ref(read(local, "y")))
+            whenApi(origin, call(index, "__lt__", integer(half))) {
+                val flute = flute(index)
+                val carved = call(item(y, 0), "__sub__", ref(flute))
+                set(y, integer(0L), ref(carved))
+                val magnitude = call(flute, "__abs__")
+                val largest = builtin(BlenderScriptApiBuiltin.Max, ref(item(maximum, 0)), ref(magnitude))
+                set(maximum, integer(0L), ref(largest))
+            }
+
+            val delta = call(read(local, "x"), "__truediv__", number(speed))
+            val longitude = call(delta, "__add__", number(theta))
+            val c = builtin(BlenderScriptApiBuiltin.Cos, ref(longitude))
+            val s = builtin(BlenderScriptApiBuiltin.Sin, ref(longitude))
+            val xGuide = call(c, "__rmul__", number(controls.radiusX))
+            val yGuide = call(s, "__rmul__", number(controls.radiusY))
+            val zGuide = call(read(local, "z"), "__add__", number(z))
+            val guide = call(centre, "__add__", ref(vector(ref(xGuide), ref(yGuide), ref(zGuide))))
+            val xNormal = call(c, "__truediv__", number(controls.radiusX))
+            val yNormal = call(s, "__truediv__", number(controls.radiusY))
+            val normal = call(vector(ref(xNormal), ref(yNormal), number(0.0)), "normalized")
+            val reach = call(normal, "__mul__", number(controls.projectionDistance))
+            val start = call(guide, "__add__", ref(call(reach, "__truediv__", number(2.0))))
+            val inward = call(normal, "__neg__")
+            val ray = call(surface, "ray_cast", ref(start), ref(inward), number(controls.projectionDistance))
+            val hit = item(ray, 0)
+            requireApi(origin, hit, "The throne foot carving missed its evaluated lathe")
+            val hitNormal = call(item(ray, 1), "normalized")
+            val signedDepth = call(call(item(y, 0), "__neg__"), "__add__", number(-controls.embed))
+            val initial = call(hit, "__add__", ref(call(hitNormal, "__mul__", ref(signedDepth))))
+            write(vertex, "co", ref(offset(surface, initial, signedDepth)))
+        }
+
+        call(data, "update")
+        set(target, text("actual_surface_fitted_relief"), bool(true))
+        set(target, text("actual_surface_embed_m"), number(controls.embed))
+        set(target, text("actual_fluting_grid_samples"), ref(list(integer(controls.samples), integer(controls.across))))
+        set(target, text("actual_fluting_depth_m"), ref(item(maximum, 0)))
+        set(target, text("actual_downward_fluted_lotus_relief"), bool(true))
+    }
+
+    /** The front skin's flute disappears at both tips and both transverse edges. */
+    private fun flute(index: BlenderScriptRef<*>): BlenderScriptRef<*> = with(native) {
+        val row = call(call(index, "__mod__", integer(half)), "__floordiv__", integer(columns))
+        val t = call(row, "__truediv__", integer(controls.samples))
+        val col = call(index, "__mod__", integer(columns))
+        val fraction = call(call(col, "__mul__", integer(2L)), "__truediv__", integer(controls.across))
+        val u = call(fraction, "__add__", number(-1.0))
+        val argument = call(u, "__rmul__", number(PI * controls.count))
+        val ridge = builtin(BlenderScriptApiBuiltin.Cos, ref(argument))
+        val u2 = call(u, "__mul__", ref(u))
+        val edge = call(call(u2, "__neg__"), "__add__", number(1.0))
+        val sine = builtin(BlenderScriptApiBuiltin.Sin, ref(call(t, "__rmul__", number(PI))))
+        val taper = call(sine, "__pow__", number(.65))
+        val scaled = call(ridge, "__rmul__", number(controls.depth))
+        call(call(scaled, "__mul__", ref(edge)), "__mul__", ref(taper))
+    }
+
+    private data class DistanceSample(val error: BlenderScriptRef<*>, val delta: BlenderScriptRef<*>,
+        val normal: BlenderScriptRef<*>, val sign: BlenderScriptRef<*>, val distance: BlenderScriptRef<*>)
+
+    /** Measure signed depth along the actual nearest surface and its outward normal. */
+    private fun sample(surface: BlenderScriptRef<*>, point: BlenderScriptRef<*>, target: BlenderScriptRef<*>): DistanceSample = with(native) {
+        val nearest = call(surface, "find_nearest", ref(point))
+        val location = item(nearest, 0)
+        plan.requireApi(origin, location, "The throne foot surface returned no nearest point")
+        val normal = item(nearest, 1)
+        val distance = item(nearest, 3)
+        val delta = call(point, "__sub__", ref(location))
+        val inside = call(call(delta, "dot", ref(normal)), "__lt__", number(0.0))
+        val sign = item(list(number(1.0), number(-1.0)), ref(inside))
+        val signed = call(sign, "__mul__", ref(distance))
+        DistanceSample(call(target, "__sub__", ref(signed)), delta, normal, sign, distance)
+    }
+
+    /**
+     * First take the source's nearest-distance iterations. At a crease the
+     * opposing triangles can stall at adjacent Float32 positions. Search the
+     * same ordered representable neighbourhood, with the original tolerance.
+     */
+    private fun offset(surface: BlenderScriptRef<*>, initial: BlenderScriptRef<*>, target: BlenderScriptRef<*>): BlenderScriptRef<*> =
+        with(native) {
+            val state = list(ref(initial), bool(false))
+            val iterations = builtin(BlenderScriptApiBuiltin.Range, integer(controls.iterations))
+            plan.forEachApi(origin, iterations) {
+                whenApi(origin, call(item(state, 1), "__eq__", bool(false))) {
+                    val point = item(state, 0)
+                    val current = sample(surface, point, target)
+                    val error = call(current.error, "__abs__")
+                    val converged = call(error, "__le__", number(controls.tolerance))
+                    set(state, integer(1L), ref(converged))
+                    whenApi(origin, call(converged, "__eq__", bool(false))) {
+                        val gradient = list(ref(call(current.normal, "normalized")))
+                        whenApi(origin, call(current.distance, "__gt__", number(controls.tolerance))) {
+                            val unit = call(current.delta, "normalized")
+                            set(gradient, integer(0L), ref(call(unit, "__mul__", ref(current.sign))))
+                        }
+                        val step = call(item(gradient, 0), "__mul__", ref(current.error))
+                        set(state, integer(0L), ref(call(point, "__add__", ref(step))))
+                    }
+                }
+            }
+
+            plan.whenApi(origin, call(item(state, 1), "__eq__", bool(false))) {
+                val residual = call(sample(surface, item(state, 0), target).error, "__abs__")
+                val best = list(ref(residual))
+                val levels = builtin(BlenderScriptApiBuiltin.Range, integer(1L), integer(4L))
+                forEachApi(origin, levels) { level ->
+                    whenApi(origin, call(item(state, 1), "__eq__", bool(false))) {
+                        val base = call(item(state, 0), "copy")
+                        val x = neighbours(step(read(base, "x"), level))
+                        val y = neighbours(step(read(base, "y"), level))
+                        val z = neighbours(step(read(base, "z"), level))
+                        forEachApi(origin, x) { dx ->
+                            forEachApi(origin, y) { dy ->
+                                forEachApi(origin, z) { dz ->
+                                    whenApi(origin, call(item(state, 1), "__eq__", bool(false))) {
+                                        val trial = call(base, "__add__", ref(vector(ref(dx), ref(dy), ref(dz))))
+                                        val error = call(sample(surface, trial, target).error, "__abs__")
+                                        whenApi(origin, call(error, "__lt__", ref(item(best, 0)))) {
+                                            set(state, integer(0L), ref(trial))
+                                            set(best, integer(0L), ref(error))
+                                        }
+                                        whenApi(origin, call(error, "__le__", number(controls.tolerance))) {
+                                            set(state, integer(0L), ref(trial))
+                                            set(state, integer(1L), bool(true))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                requireApi(origin, call(item(best, 0), "__le__", number(controls.tolerance)),
+                    "The throne foot signed relief offset did not converge within its measured tolerance")
+            }
+            item(state, 0)
+        }
+
+    private fun neighbours(step: BlenderScriptRef<*>) = with(native) {
+        list(ref(call(step, "__neg__")), number(0.0), ref(step))
+    }
+
+    /**
+     * Find the same power of two as frexp for a stored Float32 coordinate.
+     * The bounded exponent range includes normal and subnormal values.
+     */
+    private fun step(component: BlenderScriptRef<*>, level: BlenderScriptRef<*>): BlenderScriptRef<*> = with(native) {
+        val magnitude = call(component, "__abs__")
+        val power = list(number(1.0))
+        plan.whenApi(origin, call(magnitude, "__gt__", number(0.0))) {
+            forEachApi(origin, builtin(BlenderScriptApiBuiltin.Range, integer(150L))) {
+                val current = item(power, 0)
+                val half = call(current, "__mul__", number(.5))
+                whenApi(origin, call(magnitude, "__lt__", ref(half))) {
+                    set(power, integer(0L), ref(half))
+                }
+                whenApi(origin, call(magnitude, "__ge__", ref(current))) {
+                    set(power, integer(0L), ref(call(current, "__mul__", number(2.0))))
+                }
+            }
+        }
+        val ulp = call(item(power, 0), "__mul__", number(Math.scalb(1.0, -24)))
+        val distance = builtin(BlenderScriptApiBuiltin.Max, ref(ulp), number(controls.tolerance / 2.0))
+        call(distance, "__mul__", ref(level))
+    }
+}

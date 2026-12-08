@@ -1,0 +1,151 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** The cut geometry retains every authored radius fraction and alternate ring phase. */
+class ThroneGemCutGeometry : ConfigurationSchema() {
+    val sides = required("radial_segments", IntegerType(3L))
+    private val point = ListType(throneNumber, minimum = 2L, maximum = 2L)
+    val rings = required("radius_y_fraction_rings", ListType(point, minimum = 2L))
+    val alternate = required("alternate_phase_fraction", throneNumber)
+
+    init { metadata("policy") }
+}
+
+internal class ThroneGemCutFields(values: SchemaScope) {
+    private val type = RecordType(ThroneGemCutGeometry::class)
+    val cut = values.required("gem_cut_geometry", type)
+    val keys get() = type.schema
+}
+
+private data class ThroneGemRing(val y: Double, val scale: Double)
+private data class ThroneGemSector(val x: Double, val diamondX: Double, val z: Double, val diamondZ: Double)
+
+/**
+ * The finished emerald and ruby cut uses the local bounds of the real
+ * placed stone. Resolve those from the owned Blender vertices at the end
+ * of construction, then replace only its geometry. Object placement and
+ * the verified gemstone material remain attached to its original owner.
+ */
+internal class ThroneGemCut(
+    private val art: BlenderArtwork,
+    private val stock: ThroneNativeStock,
+    fields: ThroneGemCutFields,
+) {
+    private val values = art.measurements
+    private val controls = values[fields.cut].value
+    private val sides = Math.toIntExact(controls.get(fields.keys.sides))
+    private val rings = controls.get(fields.keys.rings).map { ThroneGemRing(it[0L].value, it[1L].value) }
+    private val phase = controls.get(fields.keys.alternate).value
+    private val start = (0 until sides).reversed().toList()
+    private val faces = buildList {
+        add(start)
+        for (ring in 0 until rings.lastIndex) for (index in 0 until sides) {
+            val a = ring * sides + index
+            val b = ring * sides + (index + 1) % sides
+            add(listOf(a, b, b + sides))
+            add(listOf(a, b + sides, a + sides))
+        }
+        val cap = rings.lastIndex * sides
+        add((0 until sides).map { cap + it })
+    }
+    private val sectors = (0..1).map { parity ->
+        val angle = if (parity == 0) 0.0 else phase
+        (0 until sides).map { index ->
+            val theta = (index + angle) * 2.0 * PI / sides
+            val x = cos(theta)
+            val z = sin(theta)
+            ThroneGemSector(x, Math.copySign(x * x, x), z, Math.copySign(z * z, z))
+        }
+    }
+
+    /** The source cuts each current stone in construction order, before final winding cleanup. */
+    suspend fun build() {
+        for ((_, stone) in stock.registeredStones()) {
+            DescriptorRowAccess.check(values)
+            art.details.editOwnedGeometry(SpecList.of(stone),
+                OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+                    require(coordinates == NativeCoordinatePolicy.Metres)
+                    with(ThroneNativeApi(plan, origin)) {
+                        val target = meshes.single()
+                        val data = mesh(target)
+                        val (centre, radii) = bounds(data)
+                        val points = list()
+                        val outline = call(target, "get", text("actual_stone_outline"), text(""))
+                        val diamond = call(outline, "__eq__", text("diamond"))
+                        plan.whenApi(origin, diamond) {
+                            emitRings(points, centre, radii, diamond = true)
+                        }
+                        plan.whenApi(origin, call(diamond, "__eq__", bool(false))) {
+                            emitRings(points, centre, radii, diamond = false)
+                        }
+
+                        val topology = faces.map { face -> tuple(*face.map { integer(it.toLong()) }.toTypedArray()) }
+                        call(data, "clear_geometry")
+                        call(data, "from_pydata", ref(points), tuple(), tuple(*topology.toTypedArray()))
+                        call(data, "update")
+                        gemstoneUv(data)
+                        set(target, text("actual_closed_faceted_gemstone"), bool(true))
+                        set(target, text("actual_gem_radial_segments"), integer(sides.toLong()))
+                    }
+                })
+        }
+    }
+
+    /** Resolve per-axis minima and maxima from the actual admitted local vertex coordinates. */
+    private fun ThroneNativeApi.bounds(data: BlenderScriptRef<*>): Pair<BlenderScriptRef<*>, List<BlenderScriptRef<*>>> {
+        val (low, high) = vertexExtent(data)
+        val centre = (0..2).map { axis ->
+            val sum = call(item(low, axis), "__add__", ref(item(high, axis)))
+            call(sum, "__truediv__", number(2.0))
+        }
+        val radii = (0..2).map { axis ->
+            val span = call(item(high, axis), "__sub__", ref(item(low, axis)))
+            call(span, "__truediv__", number(2.0))
+        }
+        return vector(ref(centre[0]), ref(centre[1]), ref(centre[2])) to radii
+    }
+
+    /** Cast each authored ring in order, preserving the source's alternating twist and diamond squaring. */
+    private fun ThroneNativeApi.emitRings(points: BlenderScriptRef<*>, centre: BlenderScriptRef<*>,
+        radii: List<BlenderScriptRef<*>>, diamond: Boolean) {
+        for ((index, ring) in rings.withIndex()) {
+            val xRadius = call(radii[0], "__mul__", number(ring.scale))
+            val y = call(radii[1], "__mul__", number(ring.y))
+            val zRadius = call(radii[2], "__mul__", number(ring.scale))
+            for (sector in sectors[index % 2]) {
+                val x = call(xRadius, "__mul__", number(if (diamond) sector.diamondX else sector.x))
+                val z = call(zRadius, "__mul__", number(if (diamond) sector.diamondZ else sector.z))
+                val point = call(centre, "__add__", ref(vector(ref(x), ref(y), ref(z))))
+                call(points, "append", ref(point))
+            }
+        }
+    }
+
+    /** The source gem chart stores local X and Z on every corner of the new flat-faced cut. */
+    private fun ThroneNativeApi.gemstoneUv(data: BlenderScriptRef<*>) {
+        val layers = read(data, "uv_layers")
+        val key = text("metric gemstone UV")
+        call(layers, "new", keywords = mapOf("name" to key))
+        val uv = read(item(layers, key), "data")
+        val vertices = read(data, "vertices")
+        plan.forEachApi(origin, read(data, "loops")) { loop ->
+            val point = read(item(vertices, ref(read(loop, "vertex_index"))), "co")
+            val index = ref(read(loop, "index"))
+            write(item(uv, index), "uv", tuple(ref(item(point, 0)), ref(item(point, 2))))
+        }
+    }
+}

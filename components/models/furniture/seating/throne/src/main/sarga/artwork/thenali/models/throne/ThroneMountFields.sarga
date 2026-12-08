@@ -1,0 +1,127 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+
+/** A front jewel keeps its original source projection, setting class, and optional exact support. */
+class ThroneJewelLocation : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val centre = required("centre_xyz_m", throneMetreTriple)
+    val radii = required("radii_m", throneMetreTriple)
+    val material = required("material", StringType(1L))
+    val ornament = required("ornament", BooleanType())
+    val pixel = optional("source_target_px", ListType(throneNumber, minimum = 2L, maximum = 2L))
+    val bezel = optional("bezel_class", StringType(1L))
+    val style = optional("jewel_style", StringType(1L))
+    val outline = optional("stone_outline", StringType(1L))
+    val support = optional("support_role", StringType(1L))
+}
+
+class ThroneSideJewelLocation : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val side = required("side", StringType(1L))
+    val along = required("along_m", throneMetres)
+    val z = required("z_m", throneMetres)
+    val radii = required("radii_m", throneMetreTriple)
+    val material = required("material", StringType(1L))
+}
+
+class ThroneSmallMountGeometry : ConfigurationSchema() {
+    val depth = required("cup_depth_m", throneMetres)
+    val oversize = required("cup_oversize_m", throneMetres)
+}
+
+class ThroneCrownColumnStone : ConfigurationSchema() {
+    val offset = required("z_offset_m", throneMetres)
+    val radii = required("radii_m", throneMetreTriple)
+}
+
+class ThroneCrownColumnGeometry : ConfigurationSchema() {
+    private val stone = RecordType(ThroneCrownColumnStone::class)
+    val stones = required("lower_stones", ListType(stone, minimum = 1L))
+    val stoneKeys get() = stone.schema
+    val supportDepth = required("support_cup_depth_m", throneMetres)
+    val oversize = required("support_cup_oversize_m", throneMetres)
+    val embed = required("support_embed_m", throneMetres)
+    private val jewelType = RecordType(ThroneJewelGeometry::class)
+    val jewel = required("jewel_geometry", jewelType)
+    val jewelKeys get() = jewelType.schema
+
+    init { metadata("policy") }
+}
+
+class ThronePendantGeometry : ConfigurationSchema() {
+    val drop = required("root_below_gem_centre_m", throneMetres)
+    val connector = required("connector_radii_m", throneMetreTriple)
+    val root = required("drop_root_xyz_m", throneMetreTriple)
+    val sideAxis = required("side_leaf_axis_xz", ListType(throneNumber, minimum = 2L, maximum = 2L))
+    val length = required("length_m", throneMetres)
+    val width = required("width_m", throneMetres)
+    val depth = required("depth_m", throneMetres)
+    val curl = required("curl_m", throneMetres)
+    val sideLength = required("side_leaf_length_m", throneMetres)
+    val sideWidth = required("side_leaf_width_m", throneMetres)
+    val sideDepth = required("side_leaf_depth_m", throneMetres)
+
+    init { metadata("policy") }
+}
+
+internal class ThroneMountFields(values: SchemaScope, frame: ThroneFrameFields) {
+    private val location = RecordType(ThroneJewelLocation::class)
+    val front = values.required("jewels", ListType(location, minimum = 1L))
+    val frontKeys get() = location.schema
+    private val side = RecordType(ThroneSideJewelLocation::class)
+    val secondary = values.required("secondary_apron_jewels", ListType(side, minimum = 1L))
+    val secondaryKeys get() = side.schema
+    private val small = RecordType(ThroneSmallMountGeometry::class)
+    val smallMount = values.required("small_jewel_mount_geometry", small)
+    val smallKeys get() = small.schema
+    private val jewel = RecordType(ThroneJewelGeometry::class)
+    val smallJewel = values.required("small_jewel_geometry", jewel)
+    val collar = values.required("collar_jewel_geometry", jewel)
+    val jewelKeys get() = jewel.schema
+    private val pendantType = RecordType(ThronePendantGeometry::class)
+    val pendant = values.required("apron_pendant_geometry", pendantType)
+    val pendantKeys get() = pendantType.schema
+    private val column = RecordType(ThroneCrownColumnGeometry::class)
+    val crownColumn = values.required("crown_column_geometry", column)
+    val columnKeys get() = column.schema
+    private val brow = values.scope("arm_brow_crest_geometry")
+    val browBelow = brow.required("root_below_head_top_m", throneMetres)
+    val browEmbed = brow.required("root_surface_embed_m", throneMetres)
+    val browLength = brow.required("length_m", throneMetres)
+    val browWidth = brow.required("width_m", throneMetres)
+    val browDepth = brow.required("depth_m", throneMetres)
+    val browCurl = brow.required("curl_m", throneMetres)
+    val browWeld = brow.required("weld_tolerance_m", throneMetres)
+    val browStep = brow.required("minimum_root_search_z_m", throneMetres)
+    val browSearch = brow.required("maximum_root_search_z_m", throneMetres)
+    val browTube = values.scope("arm_brow_bezel_geometry").required("tube_radius_m", throneMetres)
+    private val frontPin = values.scope("source_jewel_registration")
+    val sourcePath = frontPin.required("source_path", StringType(1L))
+    val sourceDigest = frontPin.required("source_original_sha256", StringType(64L, 64L))
+    val pixelsTolerance = frontPin.required("maximum_projection_error_px", throneNumber)
+    val mountIterations = frontPin.required("support_iterations", IntegerType(1L))
+    val depth = frame.details.required("mount_cup_depth_m", throneMetres)
+    val oversize = frame.details.required("mount_cup_oversize_m", throneMetres)
+    val embed = frame.details.required("mount_embed_m", throneMetres)
+    private val crown = values.scope("crown_mount_geometry")
+    val crownStep = crown.required("vertical_search_step_m", throneMetres)
+    val crownSearch = crown.required("maximum_vertical_search_m", throneMetres)
+    val preserveTop = crown.required("preserve_designed_leaf_top", BooleanType())
+    val crownPitch = frame.details.required("crown_side_leaf_pitch_m", throneMetres)
+    val crownRoot = frame.details.required("crown_base_embed_m", throneMetres)
+    val crownCurl = frame.details.required("crown_curl_m", throneMetres)
+    val crownGemLift = frame.details.required("crown_jewel_top_lift_m", throneMetres)
+    val crownGemDepth = frame.details.required("crown_jewel_depth_m", throneMetres)
+
+    init {
+        frontPin.metadata("policy")
+        crown.metadata("policy")
+    }
+}

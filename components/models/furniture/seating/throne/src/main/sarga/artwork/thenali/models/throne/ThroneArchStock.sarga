@@ -1,0 +1,272 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
+
+/** One full measured course of the arch, from the vertical foot through the curved crown. */
+class ThroneArchProfile : ConfigurationSchema() {
+    val halfWidth = required("half_width_m", throneMetres)
+    val spring = required("spring_z_m", throneMetres)
+    val crown = required("crown_z_m", throneMetres)
+}
+
+/** The front band stack and rear skin share the measured rake but have separate origins and depths. */
+class ThroneArchGeometry : ConfigurationSchema() {
+    val base = required("base_z_m", throneMetres)
+    val back = required("back_y_m", throneMetres)
+    val depth = required("depth_m", throneMetres)
+    val rake = required("rake_deg", throneNumber)
+    private val profileType = RecordType(ThroneArchProfile::class)
+    val profiles = required("profiles", ListType(profileType, minimum = 4L, maximum = 4L))
+    val profileKeys get() = profileType.schema
+    val bandMaterials = required("border_materials", ListType(StringType(1L), minimum = 3L, maximum = 3L))
+    val ornamentY = required("front_ornament_y_m", throneMetres)
+    val paddingFrontY = required("padding_front_y_m", throneMetres)
+    val paddingDepth = required("padding_depth_m", throneMetres)
+    val paddingRound = required("padding_edge_round_m", throneMetres)
+    val ribRadius = required("raised_rib_radius_m", throneMetres)
+    val pearlRadii = required("pearl_radii_m", throneMetreTriple)
+    val ribCount = required("radial_rib_count", IntegerType(1L))
+}
+
+internal class ThroneArchFields(values: SchemaScope, frame: ThroneFrameFields) {
+    private val geometryType = RecordType(ThroneArchGeometry::class)
+    val geometry = values.required("arch_geometry", geometryType)
+    val keys get() = geometryType.schema
+    val seatTop = values.required("seat_top_z_m", throneMetres)
+    val bandRound = frame.details.required("arch_band_bevel_m", throneMetres)
+    val frontPaddingOffset = frame.details.required("pad_front_offset_m", throneMetres)
+    val rearPaddingThickness = frame.details.required("rear_padding_thickness_m", throneMetres)
+    val pearlLift = frame.details.required("rim_pearl_front_lift_m", throneMetres)
+    val ribLift = frame.details.required("rib_front_lift_m", throneMetres)
+    private val registration = values.scope("upholstery_source_registration")
+    val uvOrigin = registration.required("back_uv_origin_m", ListType(throneMetres, minimum = 2L, maximum = 2L))
+    val uvUSign = registration.required("back_uv_u_sign", throneNumber)
+    val uvVScale = registration.required("back_uv_v_developed_scale", throneNumber)
+}
+
+internal data class ThroneArchPoint(val x: Double, val z: Double)
+internal data class ThroneArchCourse(val halfWidth: Double, val spring: Double, val crown: Double) {
+    fun point(theta: Double) = ThroneArchPoint(halfWidth * cos(theta), spring + (crown - spring) * sin(theta))
+}
+
+/**
+ * Build the three physically separate arch bands, two velvet shells and the
+ * rim trim in source order. The latter follows the same raked plane as the
+ * arch without changing the editable mesh and curve identities.
+ */
+internal class ThroneArchStock(
+    private val construction: ThroneConstructionAccess,
+    private val fields: ThroneArchFields,
+    frame: ThroneFrameFields,
+    samples: Long,
+    private val namespace: String,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values: Measurements = construction.measurements
+    private val source = values[fields.geometry].value
+    private val keys = fields.keys
+    val base = source.get(keys.base).inMeters()
+    val back = source.get(keys.back).inMeters()
+    val depth = source.get(keys.depth).inMeters()
+    val seatTop = values[fields.seatTop].value.inMeters()
+    val rake = tan(Math.toRadians(source.get(keys.rake).value))
+    private val segments = Math.toIntExact(samples)
+    private val frameValues = values[frame.source].value
+    private val pearlRadius = frameValues.get(frame.keys.pearlRadius).inMeters()
+    private val pearlPitch = frameValues.get(frame.keys.pearlPitch).inMeters()
+    private val recess = values[frame.lowerArchFinish].value.value
+
+    val courses = source.get(keys.profiles).let { rows ->
+        val profile = keys.profileKeys
+        List(Math.toIntExact(rows.count)) { index ->
+            val row = rows[index.toLong()]
+            ThroneArchCourse(row.get(profile.halfWidth).inMeters(), row.get(profile.spring).inMeters(),
+                row.get(profile.crown).inMeters())
+        }
+    }
+
+    val paths = courses.map { course ->
+        buildList {
+            add(ThroneArchPoint(-course.halfWidth, base))
+            add(ThroneArchPoint(-course.halfWidth, course.spring))
+            for (index in 1..segments) add(course.point(PI * (1.0 - index.toDouble() / segments)))
+            add(ThroneArchPoint(course.halfWidth, base))
+        }
+    }
+
+    fun yAt(z: Double) = back - rake * (z - seatTop)
+    fun frontAt(point: ThroneArchPoint, lift: Double) = Vec3(point.x, yAt(point.z) + depth / 2.0 + lift, point.z)
+
+    fun members(): List<Pair<String, Boolean>> = buildList {
+        for (index in 0 until paths.lastIndex) add("arch.band.$index" to false)
+        add("upholstery.padded_back" to false)
+        add("upholstery.finished_rear" to false)
+        for (index in 0..2) add("arch.pearl_border.$index" to false)
+        for (index in 0L until source.get(keys.ribCount)) add("arch.radial_rib.${index.toString().padStart(2, '0')}" to true)
+    }
+
+    suspend fun build() {
+        for (index in 0 until paths.lastIndex) band(index)
+        padding()
+        rim()
+    }
+
+    /**
+     * Keep each strip separate and preserve its four per-section polygons and
+     * final end caps. Velvet uses the admitted gilt only on both ends and the
+     * first and last section beside those caps.
+     */
+    private suspend fun band(index: Int) {
+        val outside = paths[index]
+        val inside = paths[index + 1]
+        val count = outside.size
+        val last = count - 1
+        val vertices = buildList {
+            for (side in listOf(-1, 1)) for (path in listOf(outside, inside)) for (point in path) {
+                add(Vec3(point.x, yAt(point.z) + side * depth / 2.0, point.z))
+            }
+        }
+        val faces = buildList {
+            for (step in 0 until last) {
+                val next = step + 1
+                add(listOf(step, next, count + next, count + step))
+                add(listOf(2 * count + step, 3 * count + step, 3 * count + next, 2 * count + next))
+                add(listOf(step, 2 * count + step, 2 * count + next, next))
+                add(listOf(count + step, count + next, 3 * count + next, 3 * count + step))
+            }
+            add(listOf(0, count, 3 * count, 2 * count))
+            add(listOf(last, 3 * count - 1, 4 * count - 1, 2 * count - 1))
+        }
+        val clothBand = index == 1
+        val surface = source.get(keys.bandMaterials)[index.toLong()]
+        val slots = if (clothBand) listOf(surface, "gilt") else listOf(surface)
+        val part = stock.mesh("arch.band.$index", vertices, faces, slots, smooth = true) { face ->
+            if (clothBand && (face >= 4 * last || face / 4 == 0 || face / 4 == last - 1)) 1 else 0
+        }
+        stock.bevel(part, values[fields.bandRound].value.inMeters())
+        if (clothBand) stock.markRecess(part, recess)
+    }
+
+    /** Extrude both shells before the rake. Refit the front UVs only on the cloth-facing polygons. */
+    private suspend fun padding() {
+        val basePoint = ThroneArchPoint(0.0, base)
+        val edgeRound = source.get(keys.paddingRound).inMeters()
+        val front = stock.prism("upholstery.padded_back", paths.last() + basePoint, source.get(keys.paddingDepth).inMeters(),
+            Vec3(0.0, back + values[fields.frontPaddingOffset].value.inMeters(), 0.0), "velvet", edgeRound)
+        rakePadding(front, registerSource = true)
+
+        val rearDepth = values[fields.rearPaddingThickness].value.inMeters()
+        val rear = stock.prism("upholstery.finished_rear", paths[1] + basePoint, rearDepth,
+            Vec3(0.0, back - depth / 2.0 - rearDepth / 2.0, 0.0), "velvet", edgeRound)
+        rakePadding(rear, registerSource = false)
+    }
+
+    /**
+     * Reproduce the native vertex write followed by live normal recalculation
+     * and cloth phase adjustment. Rim and edge UVs retain the prism's chart.
+     */
+    private suspend fun rakePadding(part: ArtworkObject, registerSource: Boolean) {
+        val uvOrigin = values[fields.uvOrigin].value
+        val uOrigin = uvOrigin[0L].inMeters()
+        val vOrigin = uvOrigin[1L].inMeters()
+        val uSign = values[fields.uvUSign].value.value
+        val vScale = values[fields.uvVScale].value.value
+        art.details.editOwnedGeometry(SpecList.of(part), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            with(ThroneNativeApi(plan, origin)) {
+                val objectRef = meshes.single()
+                val data = mesh(objectRef)
+                val vertices = read(data, "vertices")
+                plan.forEachApi(origin, vertices) { vertex ->
+                    val point = read(vertex, "co")
+                    val z = call(read(point, "z"), "__sub__", number(seatTop))
+                    val slope = call(z, "__mul__", number(rake))
+                    write(point, "y", ref(call(read(point, "y"), "__sub__", ref(slope))))
+                }
+                call(data, "update")
+
+                if (registerSource) {
+                    val loops = read(data, "loops")
+                    val uv = read(read(read(data, "uv_layers"), "active"), "data")
+                    plan.forEachApi(origin, read(data, "polygons")) { polygon ->
+                        val facing = call(read(read(polygon, "normal"), "y"), "__abs__")
+                        whenApi(origin, call(facing, "__ge__", number(0.5))) {
+                            forEachApi(origin, read(polygon, "loop_indices")) { index ->
+                                val loop = item(loops, ref(index))
+                                val point = read(item(vertices, ref(read(loop, "vertex_index"))), "co")
+                                val u = call(call(read(point, "x"), "__mul__", number(uSign)), "__sub__", number(uOrigin))
+                                val v = call(call(read(point, "z"), "__mul__", number(vScale)), "__sub__", number(vOrigin))
+                                write(item(uv, ref(index)), "uv", tuple(ref(u), ref(v)))
+                            }
+                        }
+                    }
+                    set(objectRef, text("actual_source_registered_metric_uv"), bool(true))
+                }
+            }
+        })
+    }
+
+    /** Keep Blender Vector's intermediate Float32 stores when spacing beads across adjoining segments. */
+    private suspend fun rim() {
+        val lift = values[fields.pearlLift].value.inMeters()
+        for ((band, pathIndex) in listOf(0, 2, 3).withIndex()) {
+            val centres = ArrayList<Vec3>()
+            for ((first, last) in paths[pathIndex].zipWithNext()) {
+                DescriptorRowAccess.check(values)
+                val a = frontAt(first, lift).stored()
+                val b = frontAt(last, lift).stored()
+                val span = difference(b, a)
+                val samples = maxOf(1, ceil(norm(span) / pearlPitch).toInt())
+                for (index in 0 until samples) {
+                    val scaled = scaled(span, index.toDouble())
+                    val offset = Vec3(scaled.x / samples, scaled.y / samples, scaled.z / samples).stored()
+                    val point = Vec3(a.x + offset.x, a.y + offset.y, a.z + offset.z).stored()
+                    if (centres.isEmpty() || norm(difference(point, centres.last())) >= pearlPitch * 0.80) centres.add(point)
+                }
+            }
+            stock.beads("arch.pearl_border.$band", centres, pearlRadius, namespace)
+        }
+
+        val count = Math.toIntExact(source.get(keys.ribCount))
+        val ribLift = values[fields.ribLift].value.inMeters()
+        val radius = source.get(keys.ribRadius).inMeters()
+        for (index in 0 until count) {
+            val theta = PI * (index + 0.5) / count
+            val points = listOf(frontAt(courses[1].point(theta), ribLift), frontAt(courses[2].point(theta), ribLift))
+            stock.tube("arch.radial_rib.${index.toString().padStart(2, '0')}", points, radius, cyclic = false, smooth = false)
+        }
+    }
+
+    private fun Vec3.stored() = Vec3(x.toFloat().toDouble(), y.toFloat().toDouble(), z.toFloat().toDouble())
+    private fun difference(a: Vec3, b: Vec3) = Vec3(a.x - b.x, a.y - b.y, a.z - b.z).stored()
+    private fun scaled(vector: Vec3, factor: Double): Vec3 {
+        val native = factor.toFloat()
+        return Vec3(vector.x * native, vector.y * native, vector.z * native).stored()
+    }
+
+    private fun norm(vector: Vec3): Double {
+        val x = vector.x.toFloat()
+        val y = vector.y.toFloat()
+        val z = vector.z.toFloat()
+        return sqrt(x * x + y * y + z * z).toDouble()
+    }
+}

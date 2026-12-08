@@ -1,0 +1,265 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+internal data class ThroneCavity(
+    val key: String, val x: Double, val z: Double, val radii: Vec3, val offset: Double, val almond: Boolean = false,
+)
+
+internal data class ThroneBrowPoint(val x: Double, val z: Double, val radiusFactor: Double)
+
+/**
+ * Native operations on the current placed head. Keep the transient contact
+ * evidence with the exact native object between the ordered Sarga mesh writes.
+ * Clear that evidence before the head can be returned from its construction.
+ */
+internal class ThroneFaceNative(private val native: ThroneNativeApi) {
+    fun begin(target: BlenderScriptRef<*>) = with(native) {
+        set(target, text(workKey), BlenderScriptApiValue.Dictionary(emptyList()))
+    }
+
+    fun finish(target: BlenderScriptRef<*>) = with(native) {
+        plan.deleteApi(origin, BlenderScriptApiTarget.Item(target, text(workKey)))
+    }
+
+    fun updateView() = with(native) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        call(read(context, "view_layer"), "update")
+    }
+
+    fun frontRay(head: BlenderScriptRef<*>, x: Double, z: Double, distance: Double = 4.0) = with(native) {
+        val from = vector(Vec3(x, 2.0, z))
+        val direction = vector(Vec3(0.0, -1.0, 0.0))
+        call(head, "ray_cast", ref(from), ref(direction), keywords = mapOf("distance" to number(distance)))
+    }
+
+    fun requireFront(head: BlenderScriptRef<*>, x: Double, z: Double, detail: String): BlenderScriptRef<*> = with(native) {
+        val hit = frontRay(head, x, z)
+        plan.requireApi(origin, item(hit, 0), detail)
+        item(hit, 1)
+    }
+
+    fun rememberContact(head: BlenderScriptRef<*>, key: String, point: BlenderScriptRef<*>) = with(native) {
+        val values = list(ref(item(point, 0)), ref(item(point, 1)), ref(item(point, 2)))
+        set(state(head), text(key), ref(values))
+    }
+
+    fun contactY(head: BlenderScriptRef<*>, key: String): BlenderScriptRef<*> = with(native) { item(contact(head, key), 1) }
+
+    fun contact(head: BlenderScriptRef<*>, key: String): BlenderScriptRef<*> = with(native) { item(state(head), text(key)) }
+
+    /** Stage a newly created local ellipsoid at a contact sampled from the live head. */
+    fun moveY(target: BlenderScriptRef<*>, y: BlenderScriptRef<*>) = with(native) {
+        val displacement = vector(number(0.0), ref(y), number(0.0))
+        val transform = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation"),
+            arguments(listOf(ref(displacement))))
+        val data = mesh(target)
+        call(data, "transform", ref(transform))
+        call(data, "update")
+    }
+
+    fun floatY(y: BlenderScriptRef<*>): BlenderScriptRef<*> = with(native) {
+        item(vector(number(0.0), ref(y), number(0.0)), 1)
+    }
+
+    /**
+     * Match the closed almond field by narrowing the vertical profile at
+     * each X station. Preserve native BMesh connectivity selected before
+     * this nonlinear write.
+     */
+    fun almond(target: BlenderScriptRef<*>, x: Double, z: Double, radii: Vec3, edge: Double) = with(native) {
+        val data = mesh(target)
+        plan.forEachApi(origin, read(data, "vertices")) { vertex ->
+            val point = read(vertex, "co")
+            val dx = call(item(point, 0), "__sub__", number(x))
+            val position = call(dx, "__truediv__", number(radii.x))
+            val use = builtin(BlenderScriptApiBuiltin.Max, number(-1.0),
+                ref(builtin(BlenderScriptApiBuiltin.Min, number(1.0), ref(position))))
+            val factor = almondFactor(use, edge)
+            val dz = call(item(point, 2), "__sub__", number(z))
+            val height = call(dz, "__mul__", ref(factor))
+            write(point, "z", ref(call(height, "__add__", number(z))))
+        }
+        call(data, "update")
+    }
+
+    fun taperNose(target: BlenderScriptRef<*>, centreZ: Double, radiusZ: Double, bottom: Double) = with(native) {
+        val data = mesh(target)
+        plan.forEachApi(origin, read(data, "vertices")) { vertex ->
+            val point = read(vertex, "co")
+            val delta = call(item(point, 2), "__sub__", number(centreZ))
+            val offset = call(delta, "__add__", number(radiusZ))
+            val fraction = call(offset, "__truediv__", number(2.0 * radiusZ))
+            val t = builtin(BlenderScriptApiBuiltin.Max, number(0.0),
+                ref(builtin(BlenderScriptApiBuiltin.Min, number(1.0), ref(fraction))))
+            val scale = call(call(t, "__mul__", number(1.0 - bottom)), "__add__", number(bottom))
+            write(point, "x", ref(call(item(point, 0), "__mul__", ref(scale))))
+        }
+        call(data, "update")
+    }
+
+    /**
+     * Preserve the original real measured before-cut shell and any visible
+     * facial stations outside the intended cutter footprint. Store only
+     * the two actual volumes and the successful protected ray samples.
+     */
+    fun beforeCut(head: BlenderScriptRef<*>, cutter: BlenderScriptRef<*>, x: Double, z: Double, radii: Vec3,
+        sampleX: List<Double>, sampleZ: List<Double>, margin: Double) = with(native) {
+        updateView()
+        val before = orientSolid(head)
+        val tool = orientSolid(cutter)
+        val saved = list(ref(before), ref(tool))
+        for (u in sampleX) for (v in sampleZ) {
+            val a = (u - x) / (radii.x + margin)
+            val b = (v - z) / (radii.z + margin)
+            if (a * a + b * b <= 1.0) continue
+            val hit = frontRay(head, u, v)
+            plan.whenApi(origin, item(hit, 0)) {
+                call(saved, "append", number(u))
+                call(saved, "append", number(v))
+                call(saved, "append", ref(item(item(hit, 1), 1)))
+            }
+        }
+        set(state(head), text(csgKey), ref(saved))
+    }
+
+    /** A cut must subtract physical volume without erasing any of the protected front rays. */
+    fun afterCut(head: BlenderScriptRef<*>, minimum: Double, roundoff: Double, tolerance: Double) = with(native) {
+        val saved = takeProof(head)
+        val volume = orientSolid(head)
+        val loss = call(item(saved, 0), "__sub__", ref(volume))
+        val maximum = call(item(saved, 1), "__add__", number(roundoff))
+        val enough = call(loss, "__gt__", number(minimum))
+        val bounded = call(loss, "__le__", ref(maximum))
+        plan.requireApi(origin, call(enough, "__and__", ref(bounded)), "Anatomical cut did not retain the solid outside its cutter")
+        updateView()
+
+        val count = call(saved, "__len__")
+        val indices = builtin(BlenderScriptApiBuiltin.Range, integer(2L), ref(count), integer(3L))
+        val direction = vector(Vec3(0.0, -1.0, 0.0))
+        plan.forEachApi(origin, indices) { index ->
+            val next = call(index, "__add__", integer(1L))
+            val last = call(index, "__add__", integer(2L))
+            val source = vector(ref(item(saved, ref(index))), number(2.0), ref(item(saved, ref(next))))
+            val hit = call(head, "ray_cast", ref(source), ref(direction), keywords = mapOf("distance" to number(4.0)))
+            requireApi(origin, item(hit, 0), "Anatomical cut removed a protected facial station")
+            val retained = item(item(hit, 1), 1)
+            val retreat = call(item(saved, ref(last)), "__sub__", ref(retained))
+            requireApi(origin, call(retreat, "__le__", number(tolerance)), "Anatomical cut moved a protected facial station")
+        }
+        val remaining = call(count, "__sub__", integer(2L))
+        val rays = call(remaining, "__floordiv__", integer(3L))
+        increment(head, "actual_closed_cutter_count", integer(1L))
+        increment(head, "actual_independent_csg_front_retention_ray_count", ref(rays))
+    }
+
+    fun beforeUnion(head: BlenderScriptRef<*>, part: BlenderScriptRef<*>) = with(native) {
+        val original = orientSolid(head)
+        val tool = orientSolid(part)
+        val pair = list(ref(original), ref(tool))
+        set(state(head), text(csgKey), ref(pair))
+    }
+
+    fun afterUnion(head: BlenderScriptRef<*>, lossLimit: Double, minimumOverlap: Double) = with(native) {
+        val saved = takeProof(head)
+        val first = item(saved, 0)
+        val second = item(saved, 1)
+        val minimum = call(builtin(BlenderScriptApiBuiltin.Max, ref(first), ref(second)), "__sub__", number(lossLimit))
+        val resultingVolume = orientSolid(head)
+        plan.requireApi(origin, call(resultingVolume, "__ge__", ref(minimum)), "Anatomical union lost real solid volume")
+        val total = call(first, "__add__", ref(second))
+        val overlap = call(total, "__sub__", ref(resultingVolume))
+        plan.requireApi(origin, call(overlap, "__ge__", number(minimumOverlap)), "Anatomical union requires physical overlap")
+    }
+
+    /** Build the original tapered Bézier brow against the live forehead and retain only its welded mesh. */
+    fun fittedBrow(head: BlenderScriptRef<*>, target: BlenderScriptRef<*>, points: List<ThroneBrowPoint>,
+        radius: Double, lift: Double, embed: Double, resolution: Long, weld: Double) = with(native) {
+        updateView()
+        val controls = points.map { point ->
+            val hit = requireFront(head, point.x, point.z, "Anatomical brow guide misses the actual forehead")
+            val raised = call(item(hit, 1), "__add__", number(lift))
+            val y = call(raised, "__sub__", number(embed))
+            tuple(number(point.x), ref(y), number(point.z)) to point.radiusFactor
+        }
+        taperedTube(target, controls, radius, resolution)
+        val mesh = mesh(target)
+        plan.withApiBMesh(origin) { body ->
+            call(body, "from_mesh", ref(mesh))
+            val vertices = builtin(BlenderScriptApiBuiltin.List, ref(read(body, "verts")))
+            callApi(origin, qualified(BlenderScriptApiModule.Bmesh, "ops", "remove_doubles"),
+                arguments(listOf(ref(body)), mapOf("verts" to ref(vertices), "dist" to number(weld))))
+            forEachApi(origin, read(body, "edges")) { edge ->
+                requireApi(origin, read(edge, "is_manifold"), "Anatomical brow tube did not weld its native seam")
+            }
+            call(body, "to_mesh", ref(mesh))
+        }
+        call(mesh, "update")
+    }
+
+    /** Use Blender's native auto handles and per-control radius before capturing the converted mesh. */
+    fun taperedTube(target: BlenderScriptRef<*>, points: List<Pair<BlenderScriptApiValue, Double>>, radius: Double,
+        resolution: Long) = with(native) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        val scene = read(context, "scene")
+        val links = read(read(scene, "collection"), "objects")
+        val registry = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "data"))
+        val curves = read(registry, "curves")
+        val objects = read(registry, "objects")
+        plan.withApiScope(origin, builtin(BlenderScriptApiBuiltin.CleanupStack)) { cleanup ->
+            val data = call(curves, "new", text("tenali temporary head tube"), text("CURVE"))
+            call(cleanup, "callback", ref(read(curves, "remove")), ref(data))
+            write(data, "dimensions", text("3D"))
+            write(data, "resolution_u", integer(resolution))
+            write(data, "bevel_depth", number(radius))
+            write(data, "bevel_resolution", integer(resolution))
+            write(data, "use_fill_caps", bool(true))
+            val spline = call(read(data, "splines"), "new", text("BEZIER"))
+            val controls = read(spline, "bezier_points")
+            call(controls, "add", integer(points.lastIndex.toLong()))
+            for ((ordinal, point) in points.withIndex()) {
+                val control = item(controls, ordinal)
+                write(control, "co", point.first)
+                write(control, "handle_left_type", text("AUTO"))
+                write(control, "handle_right_type", text("AUTO"))
+                write(control, "radius", number(point.second))
+            }
+            val curve = call(objects, "new", text("tenali temporary head tube"), ref(data))
+            call(cleanup, "callback", ref(read(objects, "remove")), ref(curve), keywords = mapOf("do_unlink" to bool(true)))
+            call(links, "link", ref(curve))
+            copyOwnedMeshContents(curve, mesh(target), curve = true)
+        }
+    }
+
+    private fun takeProof(head: BlenderScriptRef<*>): BlenderScriptRef<*> = with(native) {
+        val state = state(head)
+        val record = builtin(BlenderScriptApiBuiltin.List, ref(item(state, text(csgKey))))
+        plan.deleteApi(origin, BlenderScriptApiTarget.Item(state, text(csgKey)))
+        record
+    }
+
+    private fun increment(target: BlenderScriptRef<*>, property: String, amount: BlenderScriptApiValue) = with(native) {
+        val current = call(target, "get", text(property), integer(0L))
+        set(target, text(property), ref(call(current, "__add__", amount)))
+    }
+
+    private fun state(head: BlenderScriptRef<*>): BlenderScriptRef<*> = with(native) { item(head, text(workKey)) }
+
+    fun almondFactor(x: BlenderScriptRef<*>, edge: Double): BlenderScriptRef<*> = with(native) {
+        val square = call(x, "__mul__", ref(x))
+        val remaining = call(call(square, "__neg__"), "__add__", number(1.0))
+        val bounded = builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(remaining))
+        val root = call(bounded, "__pow__", number(0.5))
+        call(call(root, "__mul__", number(1.0 - edge)), "__add__", number(edge))
+    }
+
+    private companion object {
+        const val workKey = "tenali_throne_face_work"
+        const val csgKey = "before_csg"
+    }
+}

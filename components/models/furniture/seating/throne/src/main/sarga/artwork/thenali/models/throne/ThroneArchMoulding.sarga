@@ -1,0 +1,179 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Store the separate arch moulding, front vine and rear decoration measurements. */
+class ThroneArchMouldingGeometry : ConfigurationSchema() {
+    val railRadius = required("round_rail_radius_m", throneMetres)
+    val outerFlowers = required("outer_arc_rosette_count", IntegerType(1L))
+    val innerFlowers = required("inner_arc_rosette_count", IntegerType(1L))
+    val centreRadius = required("rosette_radius_m", throneMetres)
+    val centreDepth = required("rosette_depth_m", throneMetres)
+    val petalLength = required("petal_length_m", throneMetres)
+    val petalWidth = required("petal_width_m", throneMetres)
+    val petalDepth = required("petal_depth_m", throneMetres)
+    val petalCurl = required("petal_curl_m", throneMetres)
+    val petals = required("petal_count", IntegerType(1L))
+    val lift = required("front_lift_m", throneMetres)
+    val centreMaterial = required("centre_material", StringType(1L))
+    private val dimensions = ListType(throneMetres, minimum = 2L, maximum = 2L)
+    val ovalRadii = required("oval_ring_radius_xz_m", dimensions)
+    val ovalTube = required("oval_ring_tube_m", throneMetres)
+    val vineRadius = required("vertical_vine_radius_m", throneMetres)
+    val vineAmplitude = required("vertical_vine_amplitude_m", throneMetres)
+    val vineRange = required("vertical_vine_z_range_m", dimensions)
+    val vineTurns = required("vertical_vine_count", IntegerType(1L))
+    val vineSamples = required("vertical_vine_samples", IntegerType(2L))
+    val vineLeafLength = required("vertical_leaf_length_m", throneMetres)
+    val vineLeafWidth = required("vertical_leaf_width_m", throneMetres)
+    val vineLeafDepth = required("vertical_leaf_depth_m", throneMetres)
+    val vineLeafCurl = required("vertical_leaf_curl_m", throneMetres)
+    val ribPearlRadius = required("rib_pearl_radius_m", throneMetres)
+    val ribPearlPitch = required("rib_pearl_pitch_m", throneMetres)
+    val verticalFlowerPitch = required("vertical_outer_flower_pitch_m", throneMetres)
+    val verticalFlowerRadius = required("vertical_outer_flower_radius_m", throneMetres)
+
+    init { metadata("source_policy") }
+}
+
+internal class ThroneArchMouldingFields(values: SchemaScope) {
+    private val type = RecordType(ThroneArchMouldingGeometry::class)
+    val geometry = values.required("arch_moulding_geometry", type)
+    val keys get() = type.schema
+}
+
+/**
+ * The outside and inside gilded arch bands each carry two raised rails and
+ * an ordered row of relief rosettes. Each rosette is assembled in its local
+ * frame and placed by the tangent of the measured band. The upright vines
+ * remain separate so the lower arch can carry its own relief.
+ */
+internal class ThroneArchMoulding(
+    private val construction: ThroneConstructionAccess,
+    private val arch: ThroneArchStock,
+    fields: ThroneArchMouldingFields,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val stock get() = construction.stock
+    private val measurements = construction.measurements
+    private val source = measurements[fields.geometry].value
+    private val keys = fields.keys
+    private val bands = listOf(0 to source.get(keys.outerFlowers), 2 to source.get(keys.innerFlowers))
+    private val lift = source.get(keys.lift).inMeters()
+    private val petalCount = source.get(keys.petals)
+    private val vineLeafCount = Math.multiplyExact(source.get(keys.vineTurns), 2L)
+    private val leafSamples = resolution.get(resolutionKeys.leafSamples)
+    private val leafAcross = resolution.get(resolutionKeys.leafAcross)
+
+    fun members(): List<Pair<String, Boolean>> = buildList {
+        for ((band, count) in bands) {
+            add("arch.moulding.$band.0" to true)
+            add("arch.moulding.$band.1" to true)
+            for (station in 0L until count) {
+                val name = floralName(band, station)
+                add("$name.centre" to false)
+                add("$name.oval_ring" to true)
+                for (petal in 0L until petalCount) add("$name.petal.$petal" to false)
+            }
+        }
+        for (sign in listOf(-1, 1)) {
+            val name = "arch.vertical_vine.$sign"
+            add(name to true)
+            for (leaf in 0L until vineLeafCount) add("$name.leaf.$leaf" to false)
+        }
+    }
+
+    suspend fun build() {
+        for ((band, count) in bands) {
+            val radius = source.get(keys.railRadius).inMeters()
+            for ((edge, path) in listOf(arch.paths[band], arch.paths[band + 1]).withIndex()) {
+                stock.tube("arch.moulding.$band.$edge", path.map { arch.frontAt(it, lift) }, radius, cyclic = false, smooth = true)
+            }
+
+            val a = arch.courses[band]
+            val b = arch.courses[band + 1]
+            val radiusX = (a.halfWidth + b.halfWidth) / 2.0
+            val spring = (a.spring + b.spring) / 2.0
+            val rise = ((a.crown - a.spring) + (b.crown - b.spring)) / 2.0
+            for (station in 0L until count) {
+                DescriptorRowAccess.check(measurements)
+                val theta = PI * (station + 0.5) / count
+                val point = ThroneArchPoint(radiusX * cos(theta), spring + rise * sin(theta))
+                val tangent = Vec3(-radiusX * sin(theta), 0.0, rise * cos(theta))
+                rosette(floralName(band, station), arch.frontAt(point, lift), tangent)
+            }
+        }
+        for (sign in listOf(-1, 1)) vine(sign)
+    }
+
+    /** Retain the source's pearl centre, oval rail and individual curved leaf solids. */
+    private suspend fun rosette(name: String, centre: Vec3, tangent: Vec3) {
+        val members = ArrayList<ArtworkObject>()
+        val radius = source.get(keys.centreRadius).inMeters()
+        val depth = source.get(keys.centreDepth).inMeters()
+        members.add(stock.ellipsoid("$name.centre", Vec3(0.0, 0.0, 0.0), Vec3(radius, depth, radius * 0.75),
+            surface = source.get(keys.centreMaterial)))
+
+        val oval = source.get(keys.ovalRadii)
+        val rx = oval[0L].inMeters()
+        val rz = oval[1L].inMeters()
+        val ring = (0L until stock.round).map { station ->
+            val theta = 2.0 * PI * station / stock.round
+            Vec3(rx * cos(theta), 0.0, rz * sin(theta))
+        }
+        members.add(stock.tube("$name.oval_ring", ring, source.get(keys.ovalTube).inMeters(), cyclic = true, smooth = true))
+
+        val profile = ThronePetal(0.0, source.get(keys.petalLength).inMeters(), source.get(keys.petalWidth).inMeters(),
+            source.get(keys.petalDepth).inMeters(), source.get(keys.petalCurl).inMeters())
+        for (petal in 0L until petalCount) {
+            val theta = 2.0 * PI * petal / petalCount
+            val axis = Vec3(cos(theta), 0.0, sin(theta))
+            val root = Vec3(radius * axis.x, 0.0, radius * 0.75 * axis.z)
+            members.add(stock.leaf("$name.petal.$petal", root, axis, profile, leafSamples, leafAcross))
+        }
+        stock.placeFrame(members, centre, tangent, Vec3(0.0, 1.0, 0.0))
+    }
+
+    /** The stem carries a sinusoidal X offset while the leaf roots alternate on the measured centreline. */
+    private suspend fun vine(sign: Int) {
+        val name = "arch.vertical_vine.$sign"
+        val range = source.get(keys.vineRange)
+        val start = range[0L].inMeters()
+        val end = range[1L].inMeters()
+        val x = sign * (arch.courses[2].halfWidth + arch.courses[3].halfWidth) / 2.0
+        val samples = source.get(keys.vineSamples)
+        val turns = source.get(keys.vineTurns)
+        val amplitude = source.get(keys.vineAmplitude).inMeters()
+        val path = (0L until samples).map { station ->
+            val t = station.toDouble() / (samples - 1L)
+            val z = start + (end - start) * t
+            arch.frontAt(ThroneArchPoint(x + amplitude * sin(t * 2.0 * PI * turns), z), lift)
+        }
+        stock.tube(name, path, source.get(keys.vineRadius).inMeters(), cyclic = false, smooth = true)
+
+        val profile = ThronePetal(0.0, source.get(keys.vineLeafLength).inMeters(), source.get(keys.vineLeafWidth).inMeters(),
+            source.get(keys.vineLeafDepth).inMeters(), source.get(keys.vineLeafCurl).inMeters())
+        for (leaf in 0L until vineLeafCount) {
+            val t = (leaf + 0.5) / vineLeafCount
+            val z = start + (end - start) * t
+            val axis = Vec3(if (leaf % 2L == 0L) -0.6 else 0.6, 0.0, 0.8)
+            stock.leaf("$name.leaf.$leaf", arch.frontAt(ThroneArchPoint(x, z), lift), axis, profile, leafSamples, leafAcross)
+        }
+    }
+
+    private fun floralName(band: Int, station: Long) = "arch.floral.$band.${station.toString().padStart(2, '0')}"
+}

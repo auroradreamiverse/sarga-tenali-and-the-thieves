@@ -1,0 +1,421 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkModel
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.UnionOperandDisposal
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.UnionSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+internal data class ThroneMouthCutter(val centre: Vec3, val radii: Vec3)
+private data class ThroneRenderedFeature(val name: String, val contact: String, val x: Double, val z: Double,
+    val offset: Double, val globeRadius: Double? = null, val globeRecess: Double = 0.0, val reread: Boolean = false)
+
+/**
+ * The physical nose and brows are unioned before carving the mouth, eyes,
+ * nostrils and follicles. Resolve every contact on the actual current head
+ * and keep the original protected rays across each native subtraction.
+ */
+internal class ThroneLionFace(
+    private val construction: ThroneConstructionAccess,
+    private val fields: ThroneLionFaceFields,
+    private val topology: ThroneAnatomyTriangulation,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val nose = values[fields.nose].value
+    private val brow = values[fields.brow].value
+    private val whiskers = values[fields.whiskers].value
+    private val eyes = values[fields.eyes].value
+    private val nostrils = values[fields.nostrils].value
+    private val difference = values[fields.csg].value
+    private val csg = fields.csgKeys
+    private val samplesX = values[fields.protectedX].value.map { it.inMeters() }
+    private val samplesZ = values[fields.protectedZ].value.map { it.inMeters() }
+    private val solver = nativeSolver(difference.get(csg.solver))
+    private val minimum = difference.get(csg.removal).value
+    private val roundoff = difference.get(csg.roundoff).value
+    private val margin = difference.get(csg.margin).inMeters()
+    private val rayTolerance = difference.get(csg.retreat).inMeters()
+    private val unionLoss = values[fields.unionLoss].value.value
+    private val socketEdge = values[fields.socketEdge].value.value
+    private val globeEdge = values[fields.globeEdge].value.value
+    private val curve = resolution.get(resolutionKeys.curve)
+    private val sculptSegments = resolution.get(resolutionKeys.sculptSegments)
+    private val sculptRings = resolution.get(resolutionKeys.sculptRings)
+
+    fun members(name: String): List<ThroneOrnamentMember> = buildList {
+        add(ThroneOrnamentMember("$name.temporary_nasal_union", "gilt", temporary = true))
+        for (side in listOf(-1, 1)) add(ThroneOrnamentMember("$name.temporary_anatomical_brow_$side", "gilt", temporary = true))
+        add(ThroneOrnamentMember("$name.actual_roaring_mouth", "gilt", temporary = true))
+        for (index in eyes.indices) {
+            add(ThroneOrnamentMember("$name.true_eye_socket_$index", "gilt", temporary = true))
+            add(ThroneOrnamentMember("$name.eye_globe_$index", "gilt"))
+            add(ThroneOrnamentMember("$name.true_pupil_recess_$index", "gilt", temporary = true))
+            add(ThroneOrnamentMember("$name.recessed_pupil_$index", "gilt"))
+        }
+        for (index in nostrils.indices) {
+            add(ThroneOrnamentMember("$name.true_nostril_$index", "gilt", temporary = true))
+            add(ThroneOrnamentMember("$name.recessed_nostril_$index", "gilt"))
+        }
+        val count = Math.multiplyExact(2L, whiskers.get(fields.whiskerKeys.positive).count)
+        for (index in 0L until count) {
+            add(ThroneOrnamentMember("$name.true_whisker_follicle_$index", "gilt", temporary = true))
+        }
+    }
+
+    fun featureNames(): List<String> = buildList {
+        for (index in eyes.indices) {
+            add("eye_$index")
+            add("pupil_$index")
+        }
+        for (index in nostrils.indices) add("nostril_$index")
+        val count = Math.multiplyExact(2L, whiskers.get(fields.whiskerKeys.positive).count)
+        for (index in 0L until count) add("whisker_follicle_$index")
+    }
+
+    /** Retain the registered aperture before constructing the bowl and fitting the teeth. */
+    fun mouth(registration: ThroneRegisteredFace): ThroneMouthCutter {
+        val row = values[fields.mouth].value
+        val k = fields.mouthKeys
+        val centre = vector(row.get(k.centre))
+        val radii = vector(row.get(k.radii))
+        val width = radii.x * registration.mouthWidth
+        val height = radii.z * registration.mouthHeight
+        val drop = registration.lipDrop
+        require(drop >= 0.0 && drop < height)
+        return ThroneMouthCutter(Vec3(centre.x + registration.skin.mouthX, centre.y, centre.z + registration.skin.mouthZ - drop / 2.0),
+            Vec3(width, radii.y, height - drop / 2.0))
+    }
+
+    suspend fun build(name: String, skin: ArtworkObject, registration: ThroneRegisteredFace): ArtworkObject {
+        native(listOf(skin)) { part ->
+            val head = part.single()
+            ThroneFaceNative(this).begin(head)
+            protectedEyes(head, registration)
+        }
+        var head = buildNose(name, skin, registration)
+        head = buildBrows(name, head, registration)
+        val mouth = mouth(registration)
+        val opened = stock.ellipsoid("$name.actual_roaring_mouth", mouth.centre, mouth.radii)
+        val mouthCavity = ThroneCavity("mouth", mouth.centre.x, mouth.centre.z, mouth.radii, 0.0)
+        head = cut(head, opened, "$name.actual_roaring_mouth", mouthCavity, existingY = mouth.centre.y)
+        native(listOf(head)) { refs ->
+            val target = refs.single()
+            set(target, text("actual_local_reference_anatomical_sculpt"), bool(true))
+            set(target, text("actual_feline_head_surface"), bool(true))
+            set(target, text("actual_physical_roaring_mouth"), bool(true))
+            protectedEyes(target, registration)
+        }
+
+        val cavities = arrayListOf(mouthCavity)
+        val features = ArrayList<ThroneRenderedFeature>()
+        for ((index, eye) in eyes.withIndex()) {
+            DescriptorRowAccess.check(values)
+            val k = fields.eyeKeys
+            val guide = eye.get(k.xz)
+            val x = guide[0L].inMeters() * registration.eyeScale
+            val z = guide[1L].inMeters() + registration.skin.eyeZ
+            val socket = vector(eye.get(k.socket))
+            val fitted = Vec3(socket.x * registration.socketWidth, socket.y, socket.z * registration.socketHeight)
+            val cavity = ThroneCavity("eye_$index", x, z + eye.get(k.socketZ).inMeters(), fitted, eye.get(k.socketY).inMeters(), true)
+            val cutName = "$name.true_eye_socket_$index"
+            val cutter = stock.ellipsoid(cutName, Vec3(x, 0.0, cavity.z), fitted)
+            head = cut(head, cutter, cutName, cavity, contactZ = z)
+            cavities.add(cavity)
+
+            val globeRadii = vector(eye.get(k.globe))
+            val globeRecess = eye.get(k.globeRecess).inMeters()
+            val globe = stock.ellipsoid("$name.eye_globe_$index", Vec3(x, 0.0, z), globeRadii)
+            val pupilName = "$name.true_pupil_recess_$index"
+            val pupilTool = stock.ellipsoid(pupilName, Vec3(x, 0.0, z), vector(eye.get(k.pupilCutter)))
+            native(listOf(head, globe, pupilTool)) { refs ->
+                val contacts = ThroneFaceNative(this)
+                val y = contacts.contactY(refs[0], cavity.key)
+                val globeY = contacts.floatY(call(y, "__sub__", number(globeRecess)))
+                contacts.moveY(refs[1], globeY)
+                topology.apply(this, refs[1], "before_almond_globe_field")
+                contacts.almond(refs[1], x, z, globeRadii, globeEdge)
+                val front = call(globeY, "__add__", number(globeRadii.y))
+                contacts.moveY(refs[2], call(front, "__add__", number(eye.get(k.pupilFront).inMeters())))
+                orientSolid(refs[2])
+            }
+            art.solids.difference(globe, pupilTool, differenceSpec(pupilName, BooleanSolver.Exact))
+
+            val pupil = stock.ellipsoid("$name.recessed_pupil_$index", Vec3(x, 0.0, z), vector(eye.get(k.pupil)))
+            val pupilRecess = eye.get(k.pupilRecess).inMeters()
+            native(listOf(head, pupil)) { refs ->
+                val contacts = ThroneFaceNative(this)
+                val y = contacts.contactY(refs[0], cavity.key)
+                val globeY = contacts.floatY(call(y, "__sub__", number(globeRecess)))
+                val front = call(globeY, "__add__", number(globeRadii.y))
+                contacts.moveY(refs[1], call(front, "__sub__", number(pupilRecess)))
+            }
+            stock.markRecess(pupil, stock.giltDeepRecess)
+            features.add(ThroneRenderedFeature("eye_$index", cavity.key, x, z, -globeRecess))
+            features.add(ThroneRenderedFeature("pupil_$index", cavity.key, x, z, -pupilRecess, globeRadii.y, globeRecess))
+        }
+
+        for ((index, nostril) in nostrils.withIndex()) {
+            DescriptorRowAccess.check(values)
+            val k = fields.nostrilKeys
+            val guide = nostril.get(k.xz)
+            val x = guide[0L].inMeters() * registration.nostrilScale + registration.skin.noseX
+            val z = guide[1L].inMeters() + registration.skin.nostrilZ
+            val cavity = ThroneCavity("nostril_$index", x, z, vector(nostril.get(k.cutter)), nostril.get(k.cutterFront).inMeters())
+            val cutName = "$name.true_nostril_$index"
+            val tool = stock.ellipsoid(cutName, Vec3(x, 0.0, z), cavity.radii)
+            head = cut(head, tool, cutName, cavity)
+            cavities.add(cavity)
+
+            val recess = nostril.get(k.insertRecess).inMeters()
+            val insert = stock.ellipsoid("$name.recessed_nostril_$index", Vec3(x, 0.0, z), vector(nostril.get(k.insert)))
+            native(listOf(head, insert)) { refs ->
+                val fit = ThroneFaceNative(this)
+                val depth = fit.contactY(refs[0], cavity.key)
+                fit.moveY(refs[1], call(depth, "__sub__", number(recess)))
+            }
+            stock.markRecess(insert, stock.giltDeepRecess)
+            features.add(ThroneRenderedFeature(cavity.key, cavity.key, x, z, -recess))
+        }
+
+        val wk = fields.whiskerKeys
+        val guide = whiskers.get(wk.positive)
+        val shift = when (whiskers.get(wk.registration)) {
+            "mouth_z_offset_m" -> registration.skin.mouthZ
+            "nostril_z_offset_m" -> registration.skin.nostrilZ
+            "eye_z_offset_m" -> registration.skin.eyeZ
+            else -> error("Unknown authored whisker registration")
+        }
+        var index = 0
+        for (sign in listOf(-1, 1)) for (position in guide) {
+            val x = sign * position[0L].inMeters() + registration.skin.mouthX
+            val z = position[1L].inMeters() + shift
+            val cavity = ThroneCavity("whisker_follicle_$index", x, z, vector(whiskers.get(wk.radii)), whiskers.get(wk.offset).inMeters())
+            val cutName = "$name.true_whisker_follicle_$index"
+            val cutter = stock.ellipsoid(cutName, Vec3(x, 0.0, z), cavity.radii)
+            head = cut(head, cutter, cutName, cavity)
+            native(listOf(head)) { refs ->
+                val fit = ThroneFaceNative(this)
+                fit.updateView()
+                val contact = fit.requireFront(refs.single(), x, z, "Shallow follicle must retain the actual closed skin beneath its cut")
+                fit.rememberContact(refs.single(), "${cavity.key}_point", contact)
+            }
+            cavities.add(cavity)
+            features.add(ThroneRenderedFeature(cavity.key, cavity.key, x, z, 0.0, reread = true))
+            index++
+        }
+
+        native(listOf(head)) { refs ->
+            val target = refs.single()
+            set(target, text("actual_shallow_whisker_follicle_cuts"), integer(index.toLong()))
+            topology.apply(this, target, "after_all_facial_cuts")
+            applyPatina(target, cavities, mouth.centre.y)
+            writeFeatureEvidence(target, features)
+            ThroneFaceNative(this).finish(target)
+        }
+        return head
+    }
+
+    private suspend fun buildNose(name: String, head: ArtworkObject, registration: ThroneRegisteredFace): ArtworkObject {
+        val keys = fields.noseKeys
+        val source = vector(nose.get(keys.centre))
+        val centre = Vec3(source.x + registration.skin.noseX, source.y, source.z + registration.skin.nostrilZ)
+        val size = vector(nose.get(keys.radii))
+        val radii = Vec3(size.x * registration.noseWidth, size.y, size.z)
+        val part = stock.ellipsoid("$name.temporary_nasal_union", centre, radii, sculptSegments, sculptRings)
+        native(listOf(head, part)) { refs ->
+            topology.apply(this, refs[1], "before_triangular_nasal_profile")
+            val face = ThroneFaceNative(this)
+            face.taperNose(refs[1], centre.z, radii.z, nose.get(keys.bottomWidth).value)
+            face.beforeUnion(refs[0], refs[1])
+        }
+        val result = union(head, part, "Actual rounded natural nasal union", nativeSolver(nose.get(keys.solver)))
+        native(listOf(result)) { refs ->
+            val target = refs.single()
+            ThroneFaceNative(this).afterUnion(target, unionLoss, nose.get(keys.overlap).value)
+            set(target, text("actual_single_natural_nasal_solid"), bool(true))
+            protectedEyes(target, registration)
+        }
+        return result
+    }
+
+    private suspend fun buildBrows(name: String, skin: ArtworkObject, registration: ThroneRegisteredFace): ArtworkObject {
+        var head = skin
+        val k = fields.browKeys
+        val guides = brow.get(k.guides)
+        val factors = brow.get(k.factors)
+        require(guides.count == factors.count)
+        for (side in listOf(-1, 1)) {
+            val points = guides.indices.map { index ->
+                val relative = guides[index]
+                ThroneBrowPoint(side * relative[0L].inMeters() * registration.eyeScale,
+                    relative[1L].inMeters() + registration.skin.eyeZ, factors[index].value)
+            }
+            val part = stock.blankMesh("$name.temporary_anatomical_brow_$side")
+            native(listOf(head, part)) { refs ->
+                val fit = ThroneFaceNative(this)
+                fit.fittedBrow(refs[0], refs[1], points, brow.get(k.radius).inMeters(), brow.get(k.normalLift).inMeters(),
+                    brow.get(k.embed).inMeters(), curve, brow.get(k.weld).inMeters())
+                topology.apply(this, refs[1], "before_real_brow_union")
+                fit.beforeUnion(refs[0], refs[1])
+            }
+            head = union(head, part, "Actual curved anatomical brow union", BooleanSolver.Manifold)
+            native(listOf(head)) { refs ->
+                ThroneFaceNative(this).afterUnion(refs.single(), unionLoss, brow.get(k.overlap).value)
+            }
+        }
+        native(listOf(head)) { refs -> set(refs.single(), text("actual_curved_supraorbital_ridges"), integer(2L)) }
+        return head
+    }
+
+    private suspend fun cut(
+        head: ArtworkObject, cutter: ArtworkObject, name: String, cavity: ThroneCavity,
+        existingY: Double? = null, contactZ: Double = cavity.z,
+    ): ArtworkObject {
+        native(listOf(head, cutter)) { refs ->
+            val fit = ThroneFaceNative(this)
+            val target = refs[0]
+            val tool = refs[1]
+            if (existingY == null) {
+                fit.updateView()
+                val hit = fit.requireFront(target, cavity.x, contactZ, "Face feature must contact the current anatomical skin")
+                fit.rememberContact(target, cavity.key, hit)
+                fit.moveY(tool, call(item(hit, 1), "__add__", number(cavity.offset)))
+            }
+            if (cavity.almond) {
+                topology.apply(this, tool, "before_almond_cutter_field")
+                fit.almond(tool, cavity.x, cavity.z, cavity.radii, socketEdge)
+            }
+            fit.beforeCut(target, tool, cavity.x, cavity.z, cavity.radii, samplesX, samplesZ, margin)
+        }
+        val result = art.solids.difference(head, cutter, differenceSpec("Closed anatomical difference $name", solver)).singleObject()
+        native(listOf(result)) { refs -> ThroneFaceNative(this).afterCut(refs.single(), minimum, roundoff, rayTolerance) }
+        return result
+    }
+
+    private fun differenceSpec(name: String, solver: BooleanSolver) = BooleanDifferenceSpec(ArtistValues.literal(name.take(63)), solver = solver,
+        disposition = ModifierDisposition.Apply, operandDisposal = DifferenceOperandDisposal.ObjectOnlyUnlink)
+
+    private suspend fun union(head: ArtworkObject, part: ArtworkObject, name: String, solver: BooleanSolver): ArtworkObject =
+        art.solids.union(head, SpecList.of<ArtworkModel>(part), UnionSpec(solver, ArtistValues.literal(name),
+            operandDisposal = UnionOperandDisposal.ObjectOnlyUnlink)).singleObject()
+
+    private fun ThroneNativeApi.protectedEyes(target: BlenderScriptRef<*>, registration: ThroneRegisteredFace) {
+        val face = ThroneFaceNative(this)
+        face.updateView()
+        for (row in eyes) {
+            val guide = row.get(fields.eyeKeys.xz)
+            face.requireFront(target, guide[0L].inMeters() * registration.eyeScale, guide[1L].inMeters() + registration.skin.eyeZ,
+                "The authored eye region must survive anatomical construction")
+        }
+    }
+
+    /** Capture the actual local contacts before the final head is reposed and its landmarks are reprojected. */
+    private fun ThroneNativeApi.writeFeatureEvidence(head: BlenderScriptRef<*>, features: List<ThroneRenderedFeature>) {
+        val fit = ThroneFaceNative(this)
+        val rows = list()
+        val coordinates = list()
+        for (feature in features) {
+            val hit = fit.contact(head, feature.contact)
+            val surface = builtin(BlenderScriptApiBuiltin.List, ref(hit))
+            val point = if (feature.reread) {
+                builtin(BlenderScriptApiBuiltin.List, ref(fit.contact(head, "${feature.contact}_point")))
+            } else {
+                val y = item(hit, 1)
+                val centreY = if (feature.globeRadius == null) y else {
+                    val globeY = fit.floatY(call(y, "__sub__", number(feature.globeRecess)))
+                    call(globeY, "__add__", number(feature.globeRadius))
+                }
+                val offset = call(centreY, "__add__", number(feature.offset))
+                val vector = vector(number(feature.x), ref(offset), number(feature.z))
+                builtin(BlenderScriptApiBuiltin.List, ref(vector))
+            }
+            call(rows, "append", BlenderScriptApiValue.Dictionary(listOf(
+                text("name") to text(feature.name), text("point") to ref(point), text("surface") to ref(surface),
+            )))
+            call(coordinates, "extend", ref(point))
+            call(coordinates, "extend", ref(surface))
+        }
+        val encoded = plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.JsonDumps),
+            arguments(listOf(ref(rows)), mapOf("sort_keys" to bool(true))))
+        set(head, text("prototype_feature_landmarks_json"), ref(encoded))
+        set(head, text(throneFaceCoordinates), ref(coordinates))
+    }
+
+    /** Apply the measured recess only inside each carved physical region on the final retained skin. */
+    private fun ThroneNativeApi.applyPatina(head: BlenderScriptRef<*>, cavities: List<ThroneCavity>, mouthY: Double) {
+        val data = mesh(head)
+        val fit = ThroneFaceNative(this)
+        val matching = cavities.map { cavity -> cavity to if (cavity.key == "mouth") null else fit.contactY(head, cavity.key) }
+        val attributes = read(data, "attributes")
+        val key = text(stock.giltFinishAttribute)
+        plan.whenApi(origin, call(call(attributes, "__contains__", key), "__eq__", bool(false))) {
+            call(attributes, "new", key, text("FLOAT"), text("POINT"))
+        }
+        val weights = read(item(attributes, key), "data")
+        val tolerance = values[fields.cavityY].value.inMeters()
+        val limit = values[fields.cavityLimit].value.value
+        val gain = values[fields.cavityGain].value.value
+        plan.forEachApi(origin, read(data, "vertices")) { vertex ->
+            val point = read(vertex, "co")
+            val weight = list(number(0.0))
+            for ((cavity, contact) in matching) {
+                val centreY = contact?.let(::ref) ?: number(mouthY)
+                val qx = call(call(item(point, 0), "__sub__", number(cavity.x)), "__truediv__", number(cavity.radii.x))
+                val rz = if (cavity.almond) ref(call(fit.almondFactor(qx, socketEdge), "__mul__", number(cavity.radii.z)))
+                    else number(cavity.radii.z)
+                val qz = call(call(item(point, 2), "__sub__", number(cavity.z)), "__truediv__", rz)
+                val radial = call(call(qx, "__mul__", ref(qx)), "__add__", ref(call(qz, "__mul__", ref(qz))))
+                val y = item(point, 1)
+                val bottom = call(call(y, "__sub__", centreY), "__gt__", number(-cavity.radii.y * 1.2))
+                val top = call(call(y, "__sub__", centreY), "__lt__", number(tolerance))
+                val bounds = call(bottom, "__and__", ref(top))
+                val applies = call(call(radial, "__lt__", number(limit)), "__and__", ref(bounds))
+                whenApi(origin, applies) {
+                    val decay = call(call(call(radial, "__mul__", number(0.25)), "__neg__"), "__add__", number(1.0))
+                    val remaining = builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(decay))
+                    val sample = call(remaining, "__mul__", number(gain))
+                    val result = builtin(BlenderScriptApiBuiltin.Max, ref(item(weight, 0)), ref(sample))
+                    set(weight, integer(0L), ref(result))
+                }
+            }
+            val index = ref(read(vertex, "index"))
+            write(item(weights, index), "value", ref(item(weight, 0)))
+        }
+    }
+
+    private suspend fun native(objects: List<ArtworkObject>, write: ThroneNativeApi.(List<BlenderScriptRef<*>>) -> Unit) {
+        art.details.editOwnedGeometry(SpecList.inline(objects), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            ThroneNativeApi(plan, origin).write(meshes)
+        })
+    }
+
+    private fun nativeSolver(solver: String) = when (solver) {
+        "MANIFOLD" -> BooleanSolver.Manifold
+        "EXACT" -> BooleanSolver.Exact
+        else -> error("Unsupported authored anatomical solver '$solver'")
+    }
+
+    private fun vector(value: LargeSequence<Length>) =
+        Vec3(value[0L].inMeters(), value[1L].inMeters(), value[2L].inMeters())
+}

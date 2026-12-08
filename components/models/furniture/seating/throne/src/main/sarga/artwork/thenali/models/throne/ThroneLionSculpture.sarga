@@ -1,0 +1,151 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+
+internal data class ThroneSculptedLion(
+    val label: String,
+    val head: ArtworkObject,
+    val body: ArtworkObject,
+    val members: List<ThroneLionMesh>,
+    val roots: List<ThroneFrontManeRoot>,
+    val pose: ThroneLionPoseSpec,
+)
+
+/**
+ * The side crests share one actual carved prototype and are copied before
+ * either measured world pose is applied. The centre has its independent
+ * splayed body. Both arm heads use their individually registered faces.
+ */
+internal class ThroneLionSculpture(
+    private val construction: ThroneConstructionAccess,
+    private val fields: ThroneLionVolumeFields,
+    private val faceFields: ThroneLionFaceFields,
+    private val poseFields: ThroneLionPoseFields,
+    private val armFields: ThroneArmFields,
+    private val volumes: ThroneLionVolumes,
+    private val face: ThroneLionFace,
+    private val oral: ThroneLionOral,
+    private val mane: ThroneLionMane,
+    private val pose: ThroneLionPose,
+    private val rootFit: ThroneManeRootFit,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val anatomy = fields.anatomyKeys
+    private val side = values[fields.side].value
+    private val centre = values[fields.centre].value
+    private val arm = values[armFields.geometry].value
+    private val features = face.featureNames()
+    private val curve = resolution.get(resolutionKeys.curve)
+
+    fun members(): List<ThroneOrnamentMember> = buildList {
+        val left = members("crest.left", side, seated = true)
+        addAll(left)
+        for (part in left.filterNot { it.temporary }) add(part.copy(role = rightRole(part.role)))
+        for (sign in listOf(-1, 1)) addAll(members("arm_head.$sign", side, seated = false))
+        addAll(members("crest.centre", centre, seated = true))
+    }
+
+    /** Build the original side, arm and centre families in their measured constructor order. */
+    suspend fun build(): Map<String, ThroneSculptedLion> {
+        val result = LinkedHashMap<String, ThroneSculptedLion>()
+        val left = prototype("crest.left", side, null, values[poseFields.sideHeadWidth].value.value, pose.side(mirror = false))
+        val right = copySide(left, pose.side(mirror = true))
+        result[left.label] = place(left, side, seated = true)
+        result[right.label] = place(right, side, seated = true)
+
+        for (sign in listOf(-1, 1)) {
+            val label = "arm_head.$sign"
+            val head = prototype(label, side, sign, values[poseFields.armHeadWidth].value.value, pose.arm(sign, arm, armFields.keys))
+            result[label] = place(head, side, seated = false)
+        }
+        val central = prototype("crest.centre", centre, null, values[poseFields.centreHeadWidth].value.value, pose.centre())
+        result[central.label] = place(central, centre, seated = true)
+        return result
+    }
+
+    /** Fit root caps after the final pose and any support geometry has been fitted to its final head. */
+    suspend fun finishFrontRoots(lions: Map<String, ThroneSculptedLion>) {
+        for (label in listOf("crest.left", "crest.right", "crest.centre", "arm_head.-1", "arm_head.1")) {
+            val lion = lions.getValue(label)
+            rootFit.apply(lion.head, lion.roots)
+        }
+    }
+
+    private fun members(label: String, source: ConfigurationRecord, seated: Boolean): List<ThroneOrnamentMember> = buildList {
+        val role = "sculpture.$label"
+        val body = "$role.anatomical_sculpture"
+        val head = if (seated) "$role.reference_fitted_head" else body
+        if (seated) addAll(volumes.bodyMembers(body, source))
+        addAll(volumes.headMembers(head, source))
+        addAll(face.members(head))
+        addAll(oral.members(role))
+        addAll(mane.members(role, source, anatomy))
+        if (seated) add(ThroneOrnamentMember("$role.curled_tail", "gilt"))
+    }
+
+    private suspend fun prototype(label: String, source: ConfigurationRecord, signedArm: Int?, horizontal: Double,
+        placement: ThroneLionPoseSpec): ThroneSculptedLion {
+        val role = "sculpture.$label"
+        val bodyRole = "$role.anatomical_sculpture"
+        val seated = signedArm == null
+        val headRole = if (seated) "$role.reference_fitted_head" else bodyRole
+        val registration = faceFields.registration(values, source, anatomy, signedArm)
+        val body = if (seated) volumes.body(bodyRole, source) else null
+        val skin = volumes.head(headRole, source, registration.skin)
+        val head = face.build(headRole, skin, registration)
+        oral.build(role, head, registration)
+        val maneParts = mane.build(role, head, source, anatomy, registration)
+        val headParts = (face.members(headRole) + oral.members(role)).filterNot { it.temporary }.map { stock.owned(it.role) }
+        pose.upper(head, headParts + maneParts.all, horizontal, features)
+        if (seated) tail(role, source)
+
+        val parts = members(label, source, seated).filterNot { it.temporary }.map {
+            val part = when (it.role) {
+                headRole -> head
+                bodyRole -> requireNotNull(body)
+                else -> stock.owned(it.role)
+            }
+            ThroneLionMesh(it.role, it.material, part)
+        }
+        return ThroneSculptedLion(label, head, body ?: head, parts, maneParts.front, placement)
+    }
+
+    private suspend fun copySide(left: ThroneSculptedLion, placement: ThroneLionPoseSpec): ThroneSculptedLion {
+        val copies = LinkedHashMap<ArtworkObject, ThroneLionMesh>()
+        for (part in left.members.sortedBy { it.role }) copies[part.part] = pose.copySide(part, rightRole(part.role))
+        val roots = left.roots.map { root -> ThroneFrontManeRoot(copies.getValue(root.part).part, root.columns) }
+        return ThroneSculptedLion("crest.right", copies.getValue(left.head).part, copies.getValue(left.body).part,
+            copies.values.toList(), roots, placement)
+    }
+
+    private suspend fun place(lion: ThroneSculptedLion, source: ConfigurationRecord, seated: Boolean): ThroneSculptedLion {
+        pose.apply(lion.head, lion.members.map { it.part }.filter { it !== lion.head }, lion.pose, features)
+        pose.annotateBody(lion.body, source, anatomy, lion.pose, seated)
+        return lion
+    }
+
+    /** Convert the released tail's native tapered curve before the calibrated whole-lion pose. */
+    private suspend fun tail(name: String, source: ConfigurationRecord) {
+        val guides = source.get(anatomy.tail).map { point ->
+            Triple(point[0L].inMeters(), point[1L].inMeters(), point[2L].inMeters())
+        }
+        val radius = source.get(anatomy.tailRadius).inMeters()
+        val target = stock.blankMesh("$name.curled_tail")
+        art.details.editOwnedGeometry(SpecList.of(target), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = ThroneNativeApi(plan, origin)
+            val path = guides.map { (x, y, z) -> native.tuple(native.number(x), native.number(y), native.number(z)) to 1.0 }
+            ThroneFaceNative(native).taperedTube(meshes.single(), path, radius, curve)
+        })
+    }
+
+    private fun rightRole(left: String) = "sculpture.crest.right." + left.removePrefix("sculpture.crest.left.")
+}

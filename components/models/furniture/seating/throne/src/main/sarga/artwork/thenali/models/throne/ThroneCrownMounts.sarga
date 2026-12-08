@@ -1,0 +1,185 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.sin
+
+/**
+ * Each crest crown starts with three independent contacts on its final posed
+ * forehead. The central contact supports the top stone, while the two lower
+ * stones ray-cast against the actual completed leaves and head.
+ */
+internal class ThroneCrownMounts(
+    private val construction: ThroneConstructionAccess,
+    private val ornament: ThroneOrnamentStock,
+    private val fields: ThroneMountFields,
+    private val pose: ThroneLionPoseFields,
+    private val rear: ThroneRearFields,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val column = values[fields.crownColumn].value
+    private val ck = fields.columnKeys
+    private val upper = values[rear.jewel].value
+    private val lower = column.get(ck.jewel)
+    private val surface = values[pose.crownMaterial].value
+    private val samples = Math.toIntExact(resolution.get(resolutionKeys.leafSamples))
+    private val across = Math.toIntExact(resolution.get(resolutionKeys.leafAcross))
+    private val width = values[pose.crownLeafWidth].value.inMeters()
+    private val depth = values[pose.crownLeafDepth].value.inMeters()
+    private val curl = values[fields.crownCurl].value.inMeters()
+    private val pitch = values[fields.crownPitch].value.inMeters()
+    private val searchStep = values[fields.crownStep].value.inMeters()
+    private val searchLength = values[fields.crownSearch].value.inMeters()
+    private val keepHeight = values[fields.preserveTop].value
+    private val upperDepth = values[fields.crownGemDepth].value.inMeters()
+
+    fun members(): List<ThroneOrnamentMember> = buildList {
+        for (label in listOf("centre", "left", "right")) {
+            val name = "sculpture.crest.$label"
+            for (index in -1..1) add(ThroneOrnamentMember("$name.royal_crown.$index", "gilt"))
+            addAll(ornament.jewelMembers("$name.crown_ruby", surface, upper, rear.jewelKeys, false))
+            for (index in column.get(ck.stones).indices) {
+                val role = "$name.crown_emerald_lower_$index"
+                add(ThroneOrnamentMember("$role.support_cup", "gilt"))
+                addAll(ornament.jewelMembers(role, surface, lower, ck.jewelKeys, false))
+            }
+        }
+    }
+
+    suspend fun build(lions: Map<String, ThroneSculptedLion>) {
+        for (label in listOf("centre", "left", "right")) {
+            val lion = lions.getValue("crest.$label")
+            val name = "sculpture.crest.$label"
+            val x = lion.pose.base.x
+            val top = lion.pose.base.z + lion.pose.size.z
+            val design = top - values[fields.crownRoot].value.inMeters()
+            val leaves = buildList {
+                for (index in -1..1) add(leaf(name, lion, x, design, index))
+            }
+            val z = top + values[fields.crownGemLift].value.inMeters()
+            topStone(name, leaves[1], x, z)
+            lowerStones(name, listOf(lion.head) + leaves, x, z)
+        }
+    }
+
+    /** Retain the SDK leaf topology and author its measured positions at the selected real root. */
+    private suspend fun leaf(name: String, lion: ThroneSculptedLion, x: Double, designZ: Double, index: Int): ArtworkObject {
+        val role = "$name.royal_crown.$index"
+        val length = values[if (index == 0) pose.crownHeight else pose.crownLeafLength].value.inMeters()
+        val axis = Vec3(index * 0.25, 0.0, 1.0)
+        val leaf = stock.leaf(role, throneOrigin, axis, ThronePetal(0.0, length, width, depth, curl), samples.toLong(), across.toLong())
+        native(listOf(lion.head, leaf)) { refs ->
+            val owner = refs[0]
+            val target = refs[1]
+            val leafX = x + index * pitch
+            val contact = ThroneMountNative(this).firstDownward(owner, leafX, constant(designZ), searchStep, searchLength, 8.0, 20.0, role)
+            val delta = call(constant(designZ), "__sub__", ref(contact.z))
+            val height = if (keepHeight) call(delta, "__add__", number(length)) else constant(length)
+            val centre = vector(number(leafX), ref(item(contact.point, 1)), ref(contact.z))
+            val data = mesh(target)
+            val u = call(vector(axis), "normalized")
+            val lateral = call(call(u, "cross", ref(vector(Vec3(0.0, -1.0, 0.0)))), "normalized")
+            val normal = call(call(lateral, "cross", ref(u)), "normalized")
+            val rows = list(*(0..samples).map { station ->
+                val t = station.toDouble() / samples
+                val wave = sin(PI * t)
+                tuple(number(t), number(width * wave.pow(0.85)), number(curl * t * t), number(depth * wave))
+            }.toTypedArray())
+            val columns = list(*(0..across).map { column ->
+                val spread = -1.0 + 2.0 * column / across
+                tuple(number(spread), number(1.0 - 0.7 * abs(spread)))
+            }.toTypedArray())
+            val stations = builtin(BlenderScriptApiBuiltin.Range, integer(samples.toLong() + 1L))
+            val profile = builtin(BlenderScriptApiBuiltin.Range, integer(across.toLong() + 1L))
+            val positions = list()
+            for (side in listOf(1, -1)) {
+                plan.forEachApi(origin, stations) { station ->
+                    val row = item(rows, ref(station))
+                    val along = call(height, "__mul__", ref(item(row, 0)))
+                    val anchor = call(centre, "__add__", ref(call(u, "__mul__", ref(along))))
+                    forEachApi(origin, profile) { column ->
+                        val k = item(columns, ref(column))
+                        val span = call(call(item(row, 1), "__mul__", ref(item(k, 0))), "__truediv__", number(2.0))
+                        val across = call(lateral, "__mul__", ref(span))
+                        val skin = call(call(item(row, 3), "__mul__", number(side.toDouble())), "__mul__", ref(item(k, 1)))
+                        val t = call(item(row, 2), "__add__", ref(skin))
+                        val rib = call(normal, "__mul__", ref(t))
+                        val point = call(call(anchor, "__add__", ref(across)), "__add__", ref(rib))
+                        call(positions, "extend", ref(point))
+                    }
+                }
+            }
+            call(read(data, "vertices"), "foreach_set", text("co"), ref(positions))
+            call(data, "update")
+            initialMetricUv(data, existing = true)
+            set(target, text("actual_forehead_root_xyz_m"), ref(builtin(BlenderScriptApiBuiltin.List, ref(contact.point))))
+            set(target, text("actual_root_search_drop_m"), ref(delta))
+        }
+        return leaf
+    }
+
+    private suspend fun topStone(name: String, centreLeaf: ArtworkObject, x: Double, z: Double) {
+        val radius = values[pose.crownRubyRadius].value.inMeters()
+        val parts = ornament.jewel("$name.crown_ruby", throneOrigin, Vec3(radius, upperDepth, radius),
+            surface, upper, rear.jewelKeys, dressed = false)
+        native(listOf(centreLeaf) + parts) { refs ->
+            val contact = item(refs.first(), text("actual_forehead_root_xyz_m"))
+            val y = call(item(contact, 1), "__add__", number(upperDepth))
+            val centre = vector(number(x), ref(y), number(z))
+            val operations = ThroneMountNative(this)
+            for (part in refs.drop(1)) operations.translate(part, centre)
+        }
+    }
+
+    /** The lower emeralds use the foremost actual contact from the registered head and all three leaves. */
+    private suspend fun lowerStones(name: String, supports: List<ArtworkObject>, x: Double, top: Double) {
+        val depth = column.get(ck.supportDepth).inMeters()
+        val oversize = column.get(ck.oversize).inMeters()
+        val embed = column.get(ck.embed).inMeters()
+        val settings = ck.stoneKeys
+        for ((index, row) in column.get(ck.stones).withIndex()) {
+            val role = "$name.crown_emerald_lower_$index"
+            val z = top + row.get(settings.offset).inMeters()
+            val radius = vector(row.get(settings.radii))
+            val cup = stock.ellipsoid("$role.support_cup", throneOrigin,
+                Vec3(radius.x + oversize, depth, radius.z + oversize), stock.round)
+            val parts = ornament.jewel(role, throneOrigin, radius, surface, lower, ck.jewelKeys, dressed = false)
+            native(supports + cup + parts) { refs ->
+                val ops = ThroneMountNative(this)
+                val candidates = list(*refs.take(supports.size).map(::ref).toTypedArray())
+                val contact = ops.front(candidates, x, constant(z), role)
+                val front = item(contact.position, 1)
+                ops.placeCup(refs[supports.size], vector(number(x), ref(front), number(z)))
+                val reach = call(call(call(front, "__add__", number(depth)), "__add__", number(radius.y)), "__sub__", number(embed))
+                val placed = vector(number(x), ref(reach), number(z))
+                for (part in refs.drop(supports.size + 1)) ops.translate(part, placed)
+            }
+        }
+    }
+
+    private fun ThroneNativeApi.constant(value: Double) = item(list(number(value)), 0)
+
+    private suspend fun native(objects: List<ArtworkObject>, write: ThroneNativeApi.(List<ThroneBlenderObjectRef>) -> Unit) {
+        art.details.editOwnedGeometry(SpecList.inline(objects), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = ThroneNativeApi(plan, origin)
+            ThroneFaceNative(native).updateView()
+            native.write(meshes)
+        })
+    }
+
+    private fun vector(value: LargeSequence<Length>) = Vec3(value[0L].inMeters(), value[1L].inMeters(), value[2L].inMeters())
+}

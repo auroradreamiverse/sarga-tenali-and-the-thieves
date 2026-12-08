@@ -1,0 +1,388 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class ThroneEarGeometry : ConfigurationSchema() {
+    val position = required("source_xz_m", throneFaceXZ)
+    val radii = required("radii_m", throneMetreTriple)
+    val embed = required("surface_embed_m", throneMetres)
+    val offset = required("inner_offset_y_m", throneMetres)
+    val inner = required("inner_radii_m", throneMetreTriple)
+}
+
+class ThroneMouthBowlGeometry : ConfigurationSchema() {
+    val centre = required("centre_xz_m", throneFaceXZ)
+    val radii = required("radii_xz_m", throneFaceXZ)
+    val rim = required("rim_y_m", throneMetres)
+    val depth = required("depth_m", throneMetres)
+    val shell = required("shell_thickness_m", throneMetres)
+    val rings = required("radial_rings", IntegerType(2L))
+    val segments = required("radial_segments", IntegerType(3L))
+
+    init { metadata("policy") }
+}
+
+class ThroneOralFinishGeometry : ConfigurationSchema() {
+    val upper = required("upper_value", throneNumber)
+    val lower = required("lower_value", throneNumber)
+    val falloff = required("vertical_falloff_power", throneNumber)
+    val tongue = required("tongue_centre", throneMetreTriple)
+    val tongueRadii = required("tongue_radii", throneMetreTriple)
+    val tongueRecess = required("tongue_recess_value", throneNumber)
+    val lowerCentre = required("lower_centre_value", throneNumber)
+    val edgeStart = required("lower_corner_start_fraction", throneNumber)
+    val edgePower = required("lower_corner_power", throneNumber)
+
+    init { metadata("policy") }
+}
+
+class ThroneOralFinishAdjustment : ConfigurationSchema() {
+    val lowerCentre = optional("lower_centre_value", throneNumber)
+    val tongue = optional("tongue_centre", throneMetreTriple)
+    val radii = optional("tongue_radii", throneMetreTriple)
+}
+
+class ThroneFangGeometry : ConfigurationSchema() {
+    val radius = required("radius_m", throneMetres)
+    private val controls = ListType(throneNumber, minimum = 4L, maximum = 4L)
+    val path = required("path", ListType(controls, minimum = 2L))
+}
+
+class ThroneFangFitGeometry : ConfigurationSchema() {
+    val upperRoot = required("upper_root_z_m", throneMetres)
+    val lowerRoot = required("lower_root_z_m", throneMetres)
+    val upperTip = required("upper_tip_z_m", throneMetres)
+    val lowerTip = required("lower_tip_z_m", throneMetres)
+    val embed = required("root_embed_y_m", throneMetres)
+    val front = required("minimum_front_surface_y_m", throneMetres)
+    val step = required("search_step_z_m", throneMetres)
+    val search = required("maximum_search_z_m", throneMetres)
+    val clearance = required("oral_liner_front_clearance_m", throneMetres)
+    val fraction = required("front_clearance_full_at_path_fraction", throneNumber)
+
+    init { metadata("policy") }
+}
+
+internal class ThroneLionOralFields(values: SchemaScope, face: ThroneLionFaceFields) {
+    private val earType = RecordType(ThroneEarGeometry::class)
+    val ears = face.source.required("ear_cups", ListType(earType, minimum = 1L))
+    val earKeys get() = earType.schema
+    private val bowlType = RecordType(ThroneMouthBowlGeometry::class)
+    val bowl = face.source.required("closed_mouth_bowl", bowlType)
+    val bowlKeys get() = bowlType.schema
+    private val finishType = RecordType(ThroneOralFinishGeometry::class)
+    val finish = values.required("mouth_recess_finish", finishType)
+    val finishKeys get() = finishType.schema
+    private val adjust = RecordType(ThroneOralFinishAdjustment::class)
+    private val byUse = values.scope("oral_finish_by_use")
+    val adjustment = listOf("central", "side", "arm").associateWith { byUse.required(it, adjust) }
+    val adjustmentKeys get() = adjust.schema
+    private val fangType = RecordType(ThroneFangGeometry::class)
+    val fangs = face.source.required("fangs", ListType(fangType, minimum = 1L))
+    val fangKeys get() = fangType.schema
+    val fangMaterial = face.source.required("fang_material", StringType(1L))
+    private val fitType = RecordType(ThroneFangFitGeometry::class)
+    val fangFit = values.required("fang_surface_fit", fitType)
+    val fitKeys get() = fitType.schema
+}
+
+private data class ThroneMouthLiner(
+    val x: Double, val z: Double, val width: Double, val height: Double, val rim: Double, val depth: Double,
+)
+private data class ThroneFangPoint(val point: Vec3, val radiusFactor: Double)
+
+/**
+ * The head's oral bowl and ear cups are genuinely closed meshes. Fit the
+ * four tapered teeth against the live carved upper or lower rim, then
+ * preserve their exact root contacts through conversion to the native mesh.
+ */
+internal class ThroneLionOral(
+    private val construction: ThroneConstructionAccess,
+    private val fields: ThroneLionOralFields,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val bowl = values[fields.bowl].value
+    private val finish = values[fields.finish].value
+    private val fit = values[fields.fangFit].value
+    private val ears = values[fields.ears].value
+    private val fangs = values[fields.fangs].value
+    private val material = values[fields.fangMaterial].value
+    private val curve = resolution.get(resolutionKeys.curve)
+
+    fun members(name: String): List<ThroneOrnamentMember> = buildList {
+        for (index in ears.indices) {
+            add(ThroneOrnamentMember("$name.ear_cup_$index", "gilt"))
+            add(ThroneOrnamentMember("$name.inner_ear_$index", "gilt", temporary = true))
+        }
+        add(ThroneOrnamentMember("$name.closed_mouth_inner_bowl", "gilt"))
+        add(ThroneOrnamentMember("$name.actual_gilded_tongue", "gilt"))
+        for (index in fangs.indices) add(ThroneOrnamentMember("$name.fang_$index", material))
+    }
+
+    suspend fun build(name: String, head: ArtworkObject, registration: ThroneRegisteredFace): List<ArtworkObject> {
+        val members = ArrayList<ArtworkObject>()
+        for ((index, ear) in ears.withIndex()) members.add(ear(name, index, ear, head, registration))
+        val k = fields.bowlKeys
+        val centre = bowl.get(k.centre)
+        val radii = bowl.get(k.radii)
+        val liner = ThroneMouthLiner(centre[0L].inMeters() + registration.skin.mouthX, centre[1L].inMeters() + registration.skin.mouthZ,
+            radii[0L].inMeters() * registration.mouthWidth, radii[1L].inMeters() * registration.mouthHeight,
+            bowl.get(k.rim).inMeters(), bowl.get(k.depth).inMeters())
+        val adjustment = values[fields.adjustment.getValue(registration.oralFinish)].value
+        members.add(liner(name, liner, adjustment))
+        members.add(tongue(name, registration, adjustment))
+        for ((index, fang) in fangs.withIndex()) members.add(fang(name, index, fang, head, registration, liner))
+        return members
+    }
+
+    /** Position the ear on a real outer-head contact, cut its inner cup, and retain the sampled point. */
+    private suspend fun ear(name: String, index: Int, row: ConfigurationRecord, head: ArtworkObject,
+        registration: ThroneRegisteredFace): ArtworkObject {
+        val k = fields.earKeys
+        val at = row.get(k.position)
+        val x = at[0L].inMeters()
+        val z = at[1L].inMeters() + registration.earZ
+        val radius = vector(row.get(k.radii))
+        val target = stock.ellipsoid("$name.ear_cup_$index", Vec3(x, 0.0, z), radius)
+        val cutName = "$name.inner_ear_$index"
+        val tool = stock.ellipsoid(cutName, Vec3(x, 0.0, z), vector(row.get(k.inner)))
+        native(listOf(head, target, tool)) { refs ->
+            val owner = refs[0]
+            val cup = refs[1]
+            val cutter = refs[2]
+            val face = ThroneFaceNative(this)
+            face.updateView()
+            val found = face.frontRay(owner, x, z)
+            val state = list(ref(item(found, 1)))
+            plan.whenApi(origin, call(item(found, 0), "__eq__", bool(false))) {
+                val guide = vector(Vec3(x, 0.15, z))
+                val closest = call(owner, "closest_point_on_mesh", ref(guide))
+                requireApi(origin, item(closest, 0), "Ear must contact the real head")
+                val point = item(closest, 1)
+                val dx = call(item(point, 0), "__sub__", number(x))
+                val dz = call(item(point, 2), "__sub__", number(z))
+                val range = call(call(dx, "__mul__", ref(dx)), "__add__", ref(call(dz, "__mul__", ref(dz))))
+                requireApi(origin, call(range, "__lt__", number(radius.x * radius.x)), "Ear is outside its measured head contact")
+                set(state, integer(0L), ref(point))
+            }
+            val hit = item(state, 0)
+            val raised = call(item(hit, 1), "__add__", number(radius.y))
+            val y = face.floatY(call(raised, "__sub__", number(row.get(k.embed).inMeters())))
+            face.moveY(cup, y)
+            val inner = call(y, "__add__", number(row.get(k.offset).inMeters()))
+            face.moveY(cutter, inner)
+            orientSolid(cutter)
+            set(cup, text("prototype_head_surface_contact_xyz_m"), ref(builtin(BlenderScriptApiBuiltin.List, ref(hit))))
+        }
+        val cut = BooleanDifferenceSpec(ArtistValues.literal(cutName.take(63)), solver = BooleanSolver.Exact,
+            disposition = ModifierDisposition.Apply, operandDisposal = DifferenceOperandDisposal.ObjectOnlyUnlink)
+        val result = art.solids.difference(target, tool, cut).singleObject()
+        native(listOf(result)) { refs ->
+            set(refs.single(), text("actual_closed_cutter_count"), integer(1L))
+        }
+        return result
+    }
+
+    private suspend fun liner(name: String, liner: ThroneMouthLiner, adjustment: ConfigurationRecord): ArtworkObject {
+        val settings = fields.bowlKeys
+        val shape = bowlMesh(liner, Math.toIntExact(bowl.get(settings.segments)), Math.toIntExact(bowl.get(settings.rings)),
+            bowl.get(settings.shell).inMeters())
+        val target = stock.mesh("$name.closed_mouth_inner_bowl", shape.vertices, shape.faces, listOf("gilt"), smooth = true)
+        stock.markRecess(target, stock.giltDeepRecess)
+        val k = fields.finishKeys
+        val lower = finish.get(k.lower).value
+        val base = adjustment.getOrNull(fields.adjustmentKeys.lowerCentre)?.value ?: finish.get(k.lowerCentre).value
+        val upper = finish.get(k.upper).value
+        val edgeStart = finish.get(k.edgeStart).value
+        val edgePower = finish.get(k.edgePower).value
+        val falloff = finish.get(k.falloff).value
+        native(listOf(target)) { refs ->
+            val objectRef = refs.single()
+            val data = mesh(objectRef)
+            val channel = item(read(data, "attributes"), text(stock.giltFinishAttribute))
+            val weights = read(channel, "data")
+            plan.forEachApi(origin, read(data, "vertices")) { vertex ->
+                val point = read(vertex, "co")
+                val dz = call(call(item(point, 2), "__neg__"), "__add__", number(liner.z))
+                val along = clamp(call(dz, "__truediv__", number(liner.height)))
+                val dx = call(call(item(point, 0), "__sub__", number(liner.x)), "__abs__")
+                val across = call(dx, "__truediv__", number(liner.width))
+                val edge = clamp(call(call(across, "__sub__", number(edgeStart)), "__truediv__", number(1.0 - edgeStart)))
+                val curve = call(edge, "__pow__", number(edgePower))
+                val low = call(call(curve, "__mul__", number(lower - base)), "__add__", number(base))
+                val delta = call(low, "__sub__", number(upper))
+                val power = call(along, "__pow__", number(falloff))
+                val fade = call(delta, "__mul__", ref(power))
+                val weight = call(fade, "__add__", number(upper))
+                write(item(weights, ref(read(vertex, "index"))), "value", ref(weight))
+            }
+            set(objectRef, text("actual_closed_concave_mouth_liner"), bool(true))
+        }
+        return target
+    }
+
+    private suspend fun tongue(name: String, registration: ThroneRegisteredFace, adjustment: ConfigurationRecord): ArtworkObject {
+        val k = fields.finishKeys
+        val override = fields.adjustmentKeys
+        val base = vector(adjustment.getOrNull(override.tongue) ?: finish.get(k.tongue))
+        val centre = Vec3(base.x + registration.skin.mouthX, base.y, base.z + registration.skin.mouthZ)
+        val radii = vector(adjustment.getOrNull(override.radii) ?: finish.get(k.tongueRadii))
+        val tongue = stock.ellipsoid("$name.actual_gilded_tongue", centre, radii)
+        stock.markRecess(tongue, finish.get(k.tongueRecess).value)
+        return tongue
+    }
+
+    /** Follow native rays until the first valid oral rim before bending the taper clear of the bowl. */
+    private suspend fun fang(name: String, index: Int, row: ConfigurationRecord, head: ArtworkObject,
+        registration: ThroneRegisteredFace, liner: ThroneMouthLiner): ArtworkObject {
+        val fang = fields.fangKeys
+        val path = row.get(fang.path).map {
+            ThroneFangPoint(Vec3(it[0L].value, it[1L].value, it[2L].value), it[3L].value)
+        }
+        val fk = fields.fitKeys
+        val upper = path.first().point.z > path.last().point.z
+        val start = fit.get(if (upper) fk.upperRoot else fk.lowerRoot).inMeters() + registration.skin.mouthZ
+        val tip = fit.get(if (upper) fk.upperTip else fk.lowerTip).inMeters() + registration.skin.mouthZ
+        val x = path.first().point.x + registration.skin.mouthX
+        val searchStep = fit.get(fk.step).inMeters()
+        require(searchStep > 0.0)
+        val steps = (fit.get(fk.search).inMeters() / searchStep).toInt()
+        val threshold = fit.get(fk.front).inMeters()
+        val embed = fit.get(fk.embed).inMeters()
+        val fraction = fit.get(fk.fraction).value
+        val clearance = fit.get(fk.clearance).inMeters()
+        val tooth = stock.blankMesh("$name.fang_$index", material)
+        native(listOf(head, tooth)) { refs ->
+            val owner = refs[0]
+            val part = refs[1]
+            val face = ThroneFaceNative(this)
+            face.updateView()
+            val result = list(bool(false), BlenderScriptApiValue.None, number(start))
+            for (step in 0..steps) {
+                val z = start + (if (upper) 1 else -1) * step * searchStep
+                plan.whenApi(origin, call(item(result, 0), "__eq__", bool(false))) {
+                    val hit = face.frontRay(owner, x, z)
+                    val point = item(hit, 1)
+                    val front = call(item(point, 1), "__ge__", number(threshold))
+                    whenApi(origin, call(item(hit, 0), "__and__", ref(front))) {
+                        set(result, integer(0L), bool(true))
+                        set(result, integer(1L), ref(point))
+                        set(result, integer(2L), number(z))
+                    }
+                }
+            }
+            plan.requireApi(origin, item(result, 0), "Canine requires its actual upper or lower oral rim")
+            val contact = item(result, 1)
+            val rootZ = item(result, 2)
+            val rootY = call(item(contact, 1), "__sub__", number(embed))
+            val first = path.first().point
+            val last = path.last().point
+            val samples = path.map { point ->
+                val x = point.point.x + registration.skin.mouthX
+                val t = (point.point.z - last.z) / (first.z - last.z)
+                val lift = call(call(rootZ, "__sub__", number(tip)), "__mul__", number(t))
+                val z = call(lift, "__add__", number(tip))
+                val y = call(call(rootY, "__add__", number(point.point.y)), "__sub__", number(first.y))
+                val u = (x - liner.x) / liner.width
+                val v = call(call(z, "__sub__", number(liner.z)), "__truediv__", number(liner.height))
+                val square = call(call(v, "__mul__", ref(v)), "__add__", number(u * u))
+                val remain = call(call(square, "__neg__"), "__add__", number(1.0))
+                val root = call(builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(remain)), "__pow__", number(0.5))
+                val lip = call(call(root, "__mul__", number(-liner.depth)), "__add__", number(liner.rim))
+                val needed = call(call(lip, "__add__", number(clearance)), "__sub__", ref(y))
+                val distance = builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(needed))
+                val a = minOf(1.0, (1.0 - t) / fraction)
+                val ease = a * a * (3.0 - 2.0 * a)
+                val finalY = call(y, "__add__", ref(call(distance, "__mul__", number(ease))))
+                tuple(number(x), ref(finalY), ref(z)) to point.radiusFactor
+            }
+            face.taperedTube(part, samples, row.get(fang.radius).inMeters(), curve)
+            val root = builtin(BlenderScriptApiBuiltin.List, samples.first().first)
+            set(part, text("prototype_fang_root_xyz_m"), ref(root))
+            set(part, text("prototype_fang_support_contact_xyz_m"), ref(builtin(BlenderScriptApiBuiltin.List, ref(contact))))
+            set(part, text("actual_root_fitted_to_oral_rim"), bool(true))
+        }
+        return tooth
+    }
+
+    private fun ThroneNativeApi.clamp(value: BlenderScriptRef<*>) =
+        builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(builtin(BlenderScriptApiBuiltin.Min, number(1.0), ref(value))))
+
+    private suspend fun native(objects: List<ArtworkObject>, write: ThroneNativeApi.(List<BlenderScriptRef<*>>) -> Unit) {
+        art.details.editOwnedGeometry(SpecList.inline(objects), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            ThroneNativeApi(plan, origin).write(meshes)
+        })
+    }
+
+    private fun vector(value: LargeSequence<Length>) = Vec3(value[0L].inMeters(), value[1L].inMeters(), value[2L].inMeters())
+}
+
+/** Construct both concave sheets and the original connecting rim, without a plane or open cavity card. */
+private fun bowlMesh(bowl: ThroneMouthLiner, segments: Int, rings: Int, thickness: Double): ThroneLoftMesh {
+    val points = buildList {
+        for (face in 0..1) {
+            add(Vec3(bowl.x, bowl.rim - bowl.depth - face * thickness, bowl.z))
+            for (ring in 1..rings) {
+                val r = ring.toDouble() / rings
+                val y = bowl.rim - bowl.depth * sqrt(maxOf(0.0, 1.0 - r * r)) - face * thickness
+                for (ordinal in 0 until segments) {
+                    val angle = 2.0 * PI * ordinal / segments
+                    add(Vec3(bowl.x + bowl.width * r * cos(angle), y, bowl.z + bowl.height * r * sin(angle)))
+                }
+            }
+        }
+    }
+    val skin = 1 + rings * segments
+    val faces = buildList {
+        for (face in 0..1) {
+            val offset = face * skin
+            for (index in 0 until segments) {
+                val a = offset + 1 + index
+                val b = offset + 1 + (index + 1) % segments
+                add(if (face == 0) listOf(offset, a, b) else listOf(offset, b, a))
+            }
+            for (ring in 0 until rings - 1) for (index in 0 until segments) {
+                val a = offset + 1 + ring * segments + index
+                val b = offset + 1 + ring * segments + (index + 1) % segments
+                val polygon = listOf(a, b, b + segments, a + segments)
+                add(if (face == 0) polygon else polygon.reversed())
+            }
+        }
+        for (index in 0 until segments) {
+            val a = 1 + (rings - 1) * segments + index
+            val b = 1 + (rings - 1) * segments + (index + 1) % segments
+            add(listOf(a, a + skin, b + skin, b))
+        }
+    }
+    return ThroneLoftMesh(points, faces)
+}

@@ -1,0 +1,226 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Flower size is authored independently from the reusable petal proportions. */
+class ThroneFlowerGeometry : ConfigurationSchema() {
+    val count = required("flower_petals", IntegerType(1L))
+    val width = required("leaf_width_m", throneMetres)
+    val length = required("leaf_length_m", throneMetres)
+    val depth = required("leaf_depth_m", throneMetres)
+    val curl = required("leaf_curl_m", throneMetres)
+    val centreRadius = required("flower_centre_radius_m", throneMetres)
+}
+
+/** The centre stone, bezel ring and additional dressings are distinct components of one ornament. */
+class ThroneJewelGeometry : ConfigurationSchema() {
+    val bezelTube = required("gilt_bezel_tube_m", throneMetres)
+    val beadRadius = required("bezel_bead_radius_m", throneMetres)
+    val beadCount = required("gem_rim_bead_count", IntegerType(1L))
+    val leafCount = required("green_ornament_leaf_count", IntegerType(0L))
+    val leafLength = required("green_ornament_leaf_length_m", throneMetres)
+    val leafWidth = required("green_ornament_leaf_width_m", throneMetres)
+    val leafDepth = required("green_ornament_leaf_depth_m", throneMetres)
+    val pearls = required("green_leaf_pearl_count", IntegerType(0L))
+    val pearlRadius = required("green_leaf_pearl_radius_m", throneMetres)
+    val dressMaterial = optional("green_bezel_bead_material", StringType(1L))
+    val dressRadius = optional("green_bezel_bead_radius_m", throneMetres)
+    val satellites = optional("green_satellite_ruby_count", IntegerType(0L))
+    val satelliteOrbit = optional("green_satellite_radius_m", throneMetres)
+    val satelliteRadii = optional("green_satellite_ruby_radii_m", throneMetreTriple)
+}
+
+internal data class ThroneOrnamentMember(val role: String, val material: String, val curve: Boolean = false,
+    val temporary: Boolean = false)
+
+/**
+ * The original builder uses the same radial flower and jewel formulas on
+ * the apron, arms and rear. Emit each sculpted leaf, bezel and pearl under
+ * its own measured role so the later frame and cutting stages can address it.
+ */
+internal class ThroneOrnamentStock(
+    private val construction: ThroneConstructionAccess,
+    resolution: ConfigurationRecord,
+    keys: ThroneSampling,
+    private val namespace: String,
+) {
+    private val stock get() = construction.stock
+    private val samples = resolution.get(keys.leafSamples)
+    private val across = resolution.get(keys.leafAcross)
+
+    fun flowerMembers(name: String, source: ConfigurationRecord, keys: ThroneFlowerGeometry, surface: String = "gilt") =
+        buildList {
+            for (index in 0L until source.get(keys.count)) add(ThroneOrnamentMember("$name.petal_${index.twoDigits()}", surface))
+            add(ThroneOrnamentMember("$name.centre", surface))
+        }
+
+    suspend fun flower(name: String, centre: Vec3, scale: Double, source: ConfigurationRecord,
+        keys: ThroneFlowerGeometry, surface: String = "gilt"): List<ArtworkObject> {
+        val width = scale * source.get(keys.width).inMeters() / source.get(keys.length).inMeters()
+        val depth = scale * source.get(keys.depth).inMeters() / source.get(keys.length).inMeters()
+        val curl = scale * source.get(keys.curl).inMeters() / source.get(keys.length).inMeters()
+        val petal = ThronePetal(0.0, scale, width, depth, curl)
+        val count = source.get(keys.count)
+        val parts = ArrayList<ArtworkObject>()
+        for (index in 0L until count) {
+            val theta = index * 2.0 * PI / count
+            val axis = Vec3(cos(theta), 0.0, sin(theta))
+            parts.add(stock.leaf("$name.petal_${index.twoDigits()}", centre, axis, petal, samples, across, surface = surface))
+        }
+        val radius = source.get(keys.centreRadius).inMeters() * scale / source.get(keys.length).inMeters()
+        parts.add(stock.ellipsoid("$name.centre", centre, Vec3(radius, radius, radius), surface = surface))
+        return parts
+    }
+
+    /**
+     * Retain the original stone as a smooth owned lens while the decoration
+     * is built. The final gemstone pass replaces its geometry using the
+     * source's exact polygon bands and current local bounding box.
+     */
+    suspend fun jewel(name: String, centre: Vec3, radii: Vec3, material: String, source: ConfigurationRecord,
+        keys: ThroneJewelGeometry, dressed: Boolean): List<ArtworkObject> {
+        val parts = ArrayList<ArtworkObject>()
+        parts.add(stock.ellipsoid("$name.stone", centre, radii, stock.round, stock.smallRings, material))
+
+        val radius = source.get(keys.bezelTube).inMeters()
+        val points = orbit(centre, radii.x + radius, radii.z + radius, radii.y * 0.2, stock.round)
+        parts.add(stock.tube("$name.bezel", points, radius, cyclic = true, smooth = false))
+        val beadPoints = orbit(centre, radii.x + 2.0 * radius, radii.z + 2.0 * radius, 0.0, source.get(keys.beadCount))
+        val dressing = if (dressed) source.getOrNull(keys.dressMaterial) ?: "gilt" else "gilt"
+        val beadRadius = if (dressed) source.getOrNull(keys.dressRadius)?.inMeters() else null
+        parts.add(stock.beads("$name.bezel_beads", beadPoints, beadRadius ?: source.get(keys.beadRadius).inMeters(),
+            namespace, dressing))
+
+        if (dressed) {
+            val length = source.get(keys.leafLength).inMeters()
+            val pearls = source.get(keys.pearls)
+            val pearlRadius = source.get(keys.pearlRadius).inMeters()
+            for (index in 0L until pearls) {
+                val theta = (index + 0.5) * 2.0 * PI / pearls
+                val point = centre.plusNative(Vec3((radii.x + length * 0.55) * cos(theta), 0.0,
+                    (radii.z + length * 0.55) * sin(theta)))
+                val size = Vec3(pearlRadius, pearlRadius, pearlRadius)
+                parts.add(stock.ellipsoid("$name.leaf_pearl_${index.twoDigits()}", point, size, stock.beadSegments, stock.beadRings, "pearl"))
+            }
+
+            val count = source.get(keys.leafCount)
+            val depth = source.get(keys.leafDepth).inMeters()
+            val petal = ThronePetal(0.0, length, source.get(keys.leafWidth).inMeters(), depth, depth)
+            for (index in 0L until count) {
+                val theta = index * 2.0 * PI / count
+                val axis = Vec3(cos(theta), 0.0, sin(theta))
+                val root = centre.plusNative(Vec3((radii.x + 2.0 * radius) * axis.x, radii.y * 0.4,
+                    (radii.z + 2.0 * radius) * axis.z))
+                parts.add(stock.leaf("$name.carved_leaf_${index.twoDigits()}", root, axis, petal, samples, across))
+            }
+
+            val satellites = source.getOrNull(keys.satellites) ?: 0L
+            if (satellites > 0) {
+                val satelliteRadius = requireNotNull(source.getOrNull(keys.satelliteOrbit)).inMeters()
+                val stone = requireNotNull(source.getOrNull(keys.satelliteRadii))
+                val size = Vec3(stone[0L].inMeters(), stone[1L].inMeters(), stone[2L].inMeters())
+                for ((index, point) in orbit(centre, satelliteRadius, satelliteRadius, 0.0, satellites).withIndex()) {
+                    parts.addAll(jewel("$name.satellite_ruby_${index.toLong().twoDigits()}", point, size, "ruby", source, keys, false))
+                }
+            }
+        }
+        return parts
+    }
+
+    fun jewelMembers(name: String, material: String, source: ConfigurationRecord, keys: ThroneJewelGeometry,
+        dressed: Boolean): List<ThroneOrnamentMember> = buildList {
+        val beadMaterial = if (dressed) source.getOrNull(keys.dressMaterial) ?: "gilt" else "gilt"
+        add(ThroneOrnamentMember("$name.stone", material))
+        add(ThroneOrnamentMember("$name.bezel", "gilt", curve = true))
+        add(ThroneOrnamentMember("$name.bezel_beads", beadMaterial))
+        if (dressed) {
+            for (index in 0L until source.get(keys.pearls)) {
+                add(ThroneOrnamentMember("$name.leaf_pearl_${index.twoDigits()}", "pearl"))
+            }
+            for (index in 0L until source.get(keys.leafCount)) {
+                add(ThroneOrnamentMember("$name.carved_leaf_${index.twoDigits()}", "gilt"))
+            }
+            for (index in 0L until (source.getOrNull(keys.satellites) ?: 0L)) {
+                addAll(jewelMembers("$name.satellite_ruby_${index.twoDigits()}", "ruby", source, keys, false))
+            }
+        }
+    }
+
+    private fun orbit(centre: Vec3, rx: Double, rz: Double, y: Double, count: Long) = (0L until count).map { index ->
+        val angle = index * 2.0 * PI / count
+        centre.plusNative(Vec3(rx * cos(angle), y, rz * sin(angle)))
+    }
+}
+
+internal fun Long.twoDigits() = toString().padStart(2, '0')
+internal val throneOrigin = Vec3(0.0, 0.0, 0.0)
+
+internal fun <T : Any> ConfigurationRecord.getOrNull(field: SchemaField<T>): T? = (find(field) as? Presence.Present<T>)?.value
+
+internal fun Vec3.storedNative() =
+    Vec3.preservingSignedZero(x.toFloat().toDouble(), y.toFloat().toDouble(), z.toFloat().toDouble())
+
+internal fun Vec3.plusNative(other: Vec3): Vec3 {
+    val a = storedNative()
+    val b = other.storedNative()
+    return Vec3.preservingSignedZero((a.x + b.x).toFloat().toDouble(), (a.y + b.y).toFloat().toDouble(),
+        (a.z + b.z).toFloat().toDouble())
+}
+
+internal fun Vec3.minusNative(other: Vec3): Vec3 {
+    val a = storedNative()
+    val b = other.storedNative()
+    return Vec3(a.x - b.x, a.y - b.y, a.z - b.z).storedNative()
+}
+
+internal fun Vec3.scaleNative(value: Double): Vec3 {
+    val point = storedNative()
+    val factor = value.toFloat()
+    return Vec3(point.x * factor, point.y * factor, point.z * factor).storedNative()
+}
+
+internal fun Vec3.crossNative(other: Vec3): Vec3 {
+    val a = storedNative()
+    val b = other.storedNative()
+    return Vec3(
+        (a.y.toFloat() * b.z.toFloat() - a.z.toFloat() * b.y.toFloat()).toDouble(),
+        (a.z.toFloat() * b.x.toFloat() - a.x.toFloat() * b.z.toFloat()).toDouble(),
+        (a.x.toFloat() * b.y.toFloat() - a.y.toFloat() * b.x.toFloat()).toDouble(),
+    )
+}
+
+internal fun Vec3.unitNative(): Vec3 {
+    val magnitude = lengthNative()
+    return if (magnitude > 0.0) scaleNative(1.0 / magnitude) else throneOrigin
+}
+
+/** Mathutils uses Float32 vector operations at each control-point boundary. */
+internal fun Vec3.lengthNative(): Double {
+    val fx = x.toFloat()
+    val fy = y.toFloat()
+    val fz = z.toFloat()
+    return sqrt(fx * fx + fy * fy + fz * fz).toDouble()
+}
+
+internal fun Vec3.lerpNative(other: Vec3, t: Double): Vec3 {
+    val a = storedNative()
+    val b = other.storedNative()
+    val factor = t.toFloat()
+    val remain = 1.0f - factor
+    return Vec3(
+        (a.x.toFloat() * remain + b.x.toFloat() * factor).toDouble(),
+        (a.y.toFloat() * remain + b.y.toFloat() * factor).toDouble(),
+        (a.z.toFloat() * remain + b.z.toFloat() * factor).toDouble(),
+    )
+}

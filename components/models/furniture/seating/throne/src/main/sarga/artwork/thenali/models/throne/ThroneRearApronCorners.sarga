@@ -1,0 +1,172 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Each rear corner is a real sculpted boss with measured local oval subtractive tools. */
+class ThroneCornerBossGeometry : ConfigurationSchema() {
+    val radii = required("radii_xyz_m", throneMetreTriple)
+    val centreY = required("centre_y_m", throneMetres)
+    val holes = required("hole_count", IntegerType(1L))
+    private val interval = ListType(throneMetres, minimum = 2L, maximum = 2L)
+    val toolOrbit = required("hole_ring_radii_xz_m", interval)
+    val tool = required("hole_radii_xyz_m", throneMetreTriple)
+    val leafOrbit = required("leaf_radii_xz_m", interval)
+    val leafLength = required("leaf_length_m", throneMetres)
+    val leafWidth = required("leaf_width_m", throneMetres)
+    val leafDepth = required("leaf_depth_m", throneMetres)
+
+    init { metadata("policy") }
+}
+
+internal class ThroneRearApronCornerFields(values: SchemaScope) {
+    private val type = RecordType(ThroneCornerBossGeometry::class)
+    val geometry = values.required("corner_boss_geometry", type)
+    val keys get() = type.schema
+}
+
+/**
+ * The rear apron corners are modelled in the rear profile's local plane.
+ * Native Exact Difference removes each temporary ellipsoid before its
+ * medallion and pilaster group is positioned on the finished apron.
+ */
+internal class ThroneRearApronCorners(
+    private val construction: ThroneConstructionAccess,
+    private val ornament: ThroneOrnamentStock,
+    bossFields: ThroneRearApronCornerFields,
+    scroll: ThroneApronScrollFields,
+    private val rear: ThroneRearFields,
+    private val frame: ThroneFrameStock,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val source = values[scroll.scroll].value
+    private val keys = scroll.keys
+    private val boss = values[bossFields.geometry].value
+    private val bossKeys = bossFields.keys
+    private val z = values[scroll.apronZ].value.inMeters()
+    private val lift = source.get(keys.surfaceLift).inMeters()
+    private val cornerX = source.get(keys.cornerX).inMeters()
+    private val samples = resolution.get(resolutionKeys.leafSamples)
+    private val across = resolution.get(resolutionKeys.leafAcross)
+    private val profile = values[rear.generalFlower].value
+    private val recess = BooleanDifferenceSpec(ArtistValues.literal("Actual source radial recess"),
+        solver = BooleanSolver.Exact, disposition = ModifierDisposition.Apply,
+        operandDisposal = DifferenceOperandDisposal.ObjectOnlyUnlink)
+
+    fun members(): List<ThroneOrnamentMember> = buildList {
+        for (sign in listOf(-1, 1)) {
+            add(ThroneOrnamentMember("$prefix.corner_boss.$sign", "gilt"))
+            for (index in 0L until boss.get(bossKeys.holes)) {
+                add(ThroneOrnamentMember(toolName(sign, index), "gilt", temporary = true))
+            }
+            add(ThroneOrnamentMember("$prefix.corner_ring.$sign", "gilt", curve = true))
+            for (index in 0L until source.get(keys.cornerLeaves)) {
+                add(ThroneOrnamentMember("$prefix.corner_leaf.$sign.$index", "gilt"))
+            }
+        }
+        for (sign in listOf(-1, 1)) {
+            for (index in source.get(keys.cornerFlowerOffset).indices) {
+                addAll(ornament.flowerMembers("$prefix.corner_flower.$sign.$index", profile, rear.flowerKeys))
+            }
+            for (index in source.get(keys.pilasterSpacing).indices) {
+                add(ThroneOrnamentMember("$prefix.corner_pilaster.$sign.$index", "gilt"))
+                for (flute in listOf(-1, 1)) add(ThroneOrnamentMember("$prefix.corner_flute.$sign.$index.$flute", "gilt", curve = true))
+            }
+        }
+    }
+
+    suspend fun build() {
+        val parts = ArrayList<ArtworkObject>()
+        for (sign in listOf(-1, 1)) {
+            val x = sign * cornerX
+            parts.add(boss(sign, x))
+            val radius = source.get(keys.cornerRingRadius).inMeters()
+            val height = source.get(keys.cornerRingRatio).value
+            val rim = (0L until stock.round).map { station ->
+                val t = 2.0 * PI * station / stock.round
+                Vec3(x + radius * cos(t), 0.0, radius * height * sin(t))
+            }
+            parts.add(stock.tube("$prefix.corner_ring.$sign", rim, source.get(keys.cornerRingTube).inMeters(),
+                cyclic = true, smooth = true))
+
+            val count = source.get(keys.cornerLeaves)
+            val root = source.get(keys.cornerLeafRoot).inMeters()
+            val petal = ThronePetal(0.0, source.get(keys.cornerLeafLength).inMeters(), source.get(keys.cornerLeafWidth).inMeters(),
+                source.get(keys.cornerLeafDepth).inMeters(), source.get(keys.cornerLeafCurl).inMeters())
+            for (index in 0L until count) {
+                val theta = 2.0 * PI * index / count
+                val axis = Vec3(cos(theta), 0.0, sin(theta))
+                val centre = Vec3(x + axis.x * root, 0.0, axis.z * root)
+                parts.add(stock.leaf("$prefix.corner_leaf.$sign.$index", centre, axis, petal, samples, across))
+            }
+        }
+        for (sign in listOf(-1, 1)) {
+            val x = sign * cornerX
+            val flowerRadius = source.get(keys.cornerFlowerRadius).inMeters()
+            for ((index, position) in source.get(keys.cornerFlowerOffset).withIndex()) {
+                val point = Vec3(x + position[0L].inMeters(), 0.0, position[1L].inMeters())
+                parts.addAll(ornament.flower("$prefix.corner_flower.$sign.$index", point, flowerRadius, profile, rear.flowerKeys))
+            }
+            val section = source.get(keys.pilasterSection)
+            val height = source.get(keys.pilasterHeight).inMeters()
+            val size = Vec3(section[0L].inMeters(), section[1L].inMeters(), height)
+            val edge = source.get(keys.pilasterFluteRadius).inMeters()
+            val fluteOffset = source.get(keys.pilasterFluteOffset).inMeters()
+            for ((index, spacing) in source.get(keys.pilasterSpacing).withIndex()) {
+                val centre = x + spacing.inMeters()
+                parts.add(stock.box(ThroneStockBox("$prefix.corner_pilaster.$sign.$index", Vec3(centre, 0.0, 0.0), size, edge)))
+                for (flute in listOf(-1, 1)) {
+                    val column = centre + flute * fluteOffset
+                    val path = listOf(Vec3(column, -size.y, -height / 2.0), Vec3(column, -size.y, height / 2.0))
+                    parts.add(stock.tube("$prefix.corner_flute.$sign.$index.$flute", path, edge, cyclic = false, smooth = true))
+                }
+            }
+        }
+        stock.placeFrame(parts, Vec3(0.0, -frame.depth / 2.0 - lift, z), Vec3(1.0, 0.0, 0.0), Vec3(0.0, -1.0, 0.0))
+    }
+
+    /** Cut one radial recess at a time so each boolean sees the preceding closed boss. */
+    private suspend fun boss(sign: Int, x: Double): ArtworkObject {
+        val y = boss.get(bossKeys.centreY).inMeters()
+        val bulb = boss.get(bossKeys.radii).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+        val toolRadii = boss.get(bossKeys.tool).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+        val orbit = boss.get(bossKeys.toolOrbit)
+        val rx = orbit[0L].inMeters()
+        val rz = orbit[1L].inMeters()
+        val holes = boss.get(bossKeys.holes)
+        var part = stock.ellipsoid("$prefix.corner_boss.$sign", Vec3(x, y, 0.0), bulb, stock.round)
+        for (index in 0L until holes) {
+            DescriptorRowAccess.check(values)
+            val theta = index * 2.0 * PI / holes
+            val tool = stock.ellipsoid(toolName(sign, index), throneOrigin, toolRadii)
+            stock.poseRecessTool(tool, Vec3(x + rx * cos(theta), y, rz * sin(theta)), -theta)
+            part = art.solids.difference(part, tool, recess).singleObject()
+        }
+        return part
+    }
+
+    private fun toolName(sign: Int, index: Long) = "$prefix.temporary_rosette_cut.$sign.$index"
+
+    private companion object {
+        const val prefix = "carving.apron.rear"
+    }
+}

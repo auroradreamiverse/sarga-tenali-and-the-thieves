@@ -1,0 +1,294 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.ceil
+
+/** Phase and setback belong to each measured rear lotus layer. */
+class ThroneRearLotusLayer : ConfigurationSchema() {
+    val size = required("scale", throneNumber)
+    val phase = required("phase_deg", throneNumber)
+    val lift = required("lift_m", throneMetres)
+}
+
+/** Rear fan endpoints follow the original raked padding and its raised trim. */
+class ThroneRearGeometry : ConfigurationSchema() {
+    val radial = required("radial_count", IntegerType(2L))
+    val centre = required("central_lotus_xyz_m", throneMetreTriple)
+    val lotusRadius = required("lotus_radius_m", throneMetres)
+    val rubyRadii = required("ruby_radii_m", throneMetreTriple)
+    val pearlPitch = required("pearl_pitch_m", throneMetres)
+    val ribRadius = required("rib_radius_m", throneMetres)
+    val lift = required("surface_lift_m", throneMetres)
+    val sides = required("side_rib_end_z_m", ListType(throneMetres, minimum = 1L))
+    val bottom = required("bottom_rib_end_x_m", ListType(throneMetres, minimum = 1L))
+    val pearlRadius = required("pearl_radius_m", throneMetres)
+    private val layer = RecordType(ThroneRearLotusLayer::class)
+    val layers = required("lotus_layers", ListType(layer, minimum = 1L))
+    val layerKeys get() = layer.schema
+    val legStones = required("vertical_jewel_z_m", ListType(throneMetres, minimum = 1L))
+    val legStoneRadii = required("vertical_jewel_radii_m", throneMetreTriple)
+    val pearlLift = required("pearl_front_lift_m", throneMetres)
+}
+
+/** The independent rear apron flower has its own layer shifts and phases. */
+class ThroneRearApronFinish : ConfigurationSchema() {
+    val radius = required("central_flower_radius_m", throneMetres)
+    val z = required("central_flower_z_m", throneMetres)
+    val layers = required("flower_layers", ListType(throneNumber, minimum = 1L))
+    val lift = required("layer_lift_m", throneMetres)
+    val phase = required("flower_phase_deg", ListType(throneNumber, minimum = 1L))
+
+    init { metadata("policy") }
+}
+
+internal class ThroneRearFields(values: SchemaScope, frame: ThroneFrameFields) {
+    private val rearType = RecordType(ThroneRearGeometry::class)
+    val rear = values.required("rear_geometry", rearType)
+    val rearKeys get() = rearType.schema
+    private val apronType = RecordType(ThroneRearApronFinish::class)
+    val apron = values.required("rear_apron_finish", apronType)
+    val apronKeys get() = apronType.schema
+    private val flowers = RecordType(ThroneFlowerGeometry::class)
+    val generalFlower = values.required("ornament_geometry", flowers)
+    val rearLotus = values.required("rear_lotus_geometry", flowers)
+    val apronLotus = values.required("rear_apron_lotus_geometry", flowers)
+    val armFlower = values.required("arm_frieze_ornament", flowers)
+    val flowerKeys get() = flowers.schema
+    private val jewels = RecordType(ThroneJewelGeometry::class)
+    val jewel = values.required("jewel_geometry", jewels)
+    val jewelKeys get() = jewels.schema
+
+    private val mount = values.scope("rear_centre_mount")
+    val cupLift = mount.required("cup_centre_lift_m", throneMetres)
+    val cupRadii = mount.required("cup_radii_m", throneMetreTriple)
+    val gemRadii = frame.details.required("rear_rib_gem_radii_m", throneMetreTriple)
+    val gemLift = frame.details.required("rear_gem_lift_m", throneMetres)
+
+    init { mount.metadata("policy") }
+}
+
+/**
+ * The rear apron whorls, apron beads, raked rear fan and outer legs carry
+ * separate ornament families. Keep the original rose and gem order within
+ * each measured station, including the alternating mount material.
+ */
+internal class ThroneRearOrnaments(
+    private val construction: ThroneConstructionAccess,
+    private val ornament: ThroneOrnamentStock,
+    private val fields: ThroneRearFields,
+    frame: ThroneFrameFields,
+    private val dimensions: ThroneFrameStock,
+    private val arch: ThroneArchStock,
+    archFields: ThroneArchFields,
+    moulding: ThroneArchMouldingFields,
+    private val namespace: String,
+) {
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val source = values[fields.rear].value
+    private val keys = fields.rearKeys
+    private val apron = values[fields.apron].value
+    private val jewel = values[fields.jewel].value
+    private val frameValues = values[frame.source].value
+    private val frameKeys = frame.keys
+    private val pearlRadius = frameValues.get(frameKeys.pearlRadius).inMeters()
+    private val pearlPitch = frameValues.get(frameKeys.pearlPitch).inMeters()
+    private val levels = listOf(frameValues.get(frameKeys.lowerZ).inMeters(), frameValues.get(frameKeys.upperZ).inMeters())
+    private val rearPadding = values[archFields.rearPaddingThickness].value.inMeters()
+    private val surfaceLift = source.get(keys.lift).inMeters()
+    private val radial = source.get(keys.radial)
+    private val heightEnds = source.get(keys.sides).map { it.inMeters() }
+    private val bottomEnds = source.get(keys.bottom).map { it.inMeters() }
+    private val fanCount = Math.addExact(Math.addExact(radial, 2L * heightEnds.size), bottomEnds.size.toLong())
+    private val centralZ = source.get(keys.centre)[2L].inMeters()
+    private val central = Vec3(source.get(keys.centre)[0L].inMeters(), rearY(centralZ), centralZ).storedNative()
+    private val front = Vec3(0.0, 1.0, 0.0)
+    private val rear = Vec3(0.0, -1.0, 0.0)
+    private val xAxis = Vec3(1.0, 0.0, 0.0)
+    private val outer = values[moulding.geometry].value
+    private val centreMaterial = moulding.keys.centreMaterial
+    private val outerLift = outer.get(moulding.keys.lift).inMeters()
+    private val outerRadius = outer.get(moulding.keys.verticalFlowerRadius).inMeters()
+    private val outerHeight = arch.courses[0].spring - arch.base
+    private val outerCount = ceil(outerHeight / outer.get(moulding.keys.verticalFlowerPitch).inMeters()).toLong()
+
+    fun members(): List<ThroneOrnamentMember> = buildList {
+        val flower = fields.flowerKeys
+        val apronPattern = values[fields.apronLotus].value
+        for (index in apron.get(fields.apronKeys.layers).indices) {
+            addAll(ornament.flowerMembers("carving.apron.rear.central_lotus.$index", apronPattern, flower))
+        }
+        for (z in levels) add(ThroneOrnamentMember("apron.pearl_border.$z", "pearl"))
+        for (index in 0L until fanCount) {
+            add(ThroneOrnamentMember("rear.radial_rib.${index.twoDigits()}", "gilt", curve = true))
+            add(ThroneOrnamentMember("rear.radial_rib.${index.twoDigits()}.pearls", "pearl"))
+            addAll(ornament.jewelMembers("rear.rib_gem.${index.twoDigits()}", fanGem(index), jewel, fields.jewelKeys, false))
+        }
+        val lotus = values[fields.rearLotus].value
+        for (index in source.get(keys.layers).indices) {
+            addAll(ornament.flowerMembers("rear.central_lotus.$index", lotus, flower))
+        }
+        add(ThroneOrnamentMember("rear.central_ruby.support_cup", "gilt"))
+        addAll(ornament.jewelMembers("rear.central_ruby", "ruby", jewel, fields.jewelKeys, true))
+        val legFlower = values[fields.generalFlower].value
+        for (side in listOf("front", "rear")) for (sign in listOf(-1, 1)) {
+            for (index in 0L until outerCount) {
+                addAll(ornament.flowerMembers("arch.$side.outer_leg.$sign.${index.twoDigits()}", legFlower, flower))
+            }
+            if (side == "rear") for (index in source.get(keys.legStones).indices) {
+                addAll(ornament.jewelMembers("rear.outer_leg.$sign.jewel.$index", legGem(index), jewel, fields.jewelKeys, true))
+            }
+        }
+    }
+
+    /**
+     * The original builder copies only the outer arch's front moulding
+     * and floral courses. Converted tubes become separate rear meshes,
+     * and their front mates retain the editable spline data.
+     */
+    fun rearArchSources(moulding: ThroneArchMoulding): List<ThroneOrnamentMember> =
+        listOf(ThroneOrnamentMember("arch.pearl_border.0", "pearl")) + moulding.members()
+            .filter { (name, _) -> name.startsWith("arch.moulding.0.") || name.startsWith("arch.floral.0.") }
+            .map { (name, curve) ->
+                val surface = if (name.endsWith(".centre")) outer.get(centreMaterial) else "gilt"
+                ThroneOrnamentMember(name, surface, curve)
+            }
+
+    suspend fun reflectOuterArch(sources: List<ThroneOrnamentMember>) {
+        for (source in sources) {
+            DescriptorRowAccess.check(values)
+            stock.reflectOntoRear(source, arch)
+        }
+    }
+
+    /** Rotate each measured apron lotus layer in its own local geometry before applying the rear-facing frame. */
+    suspend fun apronFlower(frontLift: Double) {
+        val geometry = values[fields.apronLotus].value
+        val k = fields.apronKeys
+        val scales = apron.get(k.layers)
+        val phases = apron.get(k.phase)
+        require(scales.count == phases.count)
+        val radius = apron.get(k.radius).inMeters()
+        val z = apron.get(k.z).inMeters()
+        val lift = apron.get(k.lift).inMeters()
+        for (index in scales.indices) {
+            val parts = ornament.flower("carving.apron.rear.central_lotus.$index", throneOrigin, radius * scales[index].value,
+                geometry, fields.flowerKeys)
+            stock.rotateFlower(parts, phases[index].value)
+            stock.placeFrame(parts, Vec3(0.0, -dimensions.depth / 2.0 - frontLift - index * lift, z), xAxis, rear)
+        }
+    }
+
+    /** Walk both long span and end span in the original sign order at each vertical level. */
+    suspend fun apronPearls() {
+        val width = dimensions.width
+        val depth = dimensions.depth
+        val w = width - 2.0 * pearlRadius
+        val d = depth - 2.0 * pearlRadius
+        val frontCount = ceil(w / pearlPitch).toInt()
+        val sideCount = ceil(d / pearlPitch).toInt()
+        require(frontCount > 1 && sideCount > 1)
+        for (z in levels) {
+            val centres = buildList {
+                for (sign in listOf(-1, 1)) {
+                    for (index in 0 until frontCount) {
+                        add(Vec3(-width / 2.0 + pearlRadius + index * w / (frontCount - 1), sign * (depth / 2.0 + pearlRadius), z))
+                    }
+                    for (index in 0 until sideCount) {
+                        add(Vec3(sign * (width / 2.0 - pearlRadius), -depth / 2.0 + pearlRadius + index * d / (sideCount - 1), z))
+                    }
+                }
+            }
+            stock.beads("apron.pearl_border.$z", centres, pearlRadius, namespace)
+        }
+    }
+
+    /** Join the measured centre to arch, leg and base endpoints using separate gilded ribs and indexed pearls. */
+    suspend fun fan() {
+        val profile = arch.courses[1]
+        val ends = buildList {
+            for (index in 0L until radial) add(profile.point(PI * index / (radial - 1L)))
+            for (sign in listOf(-1, 1)) for (z in heightEnds) add(ThroneArchPoint(sign * profile.halfWidth, z))
+            for (x in bottomEnds) add(ThroneArchPoint(x, arch.base))
+        }
+        val pearlPitch = source.get(keys.pearlPitch).inMeters()
+        val pearlRadius = source.get(keys.pearlRadius).inMeters()
+        val pearlLift = source.get(keys.pearlLift).inMeters()
+        val radius = source.get(keys.ribRadius).inMeters()
+        val stoneRadii = values[fields.gemRadii].value.let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+        for ((ordinal, point) in ends.withIndex()) {
+            DescriptorRowAccess.check(values)
+            val index = ordinal.toLong()
+            val name = "rear.radial_rib.${index.twoDigits()}"
+            val end = Vec3(point.x, rearY(point.z), point.z).storedNative()
+            stock.tube(name, listOf(central, end), radius, cyclic = false, smooth = true)
+            val count = maxOf(2, ceil(end.minusNative(central).lengthNative() / pearlPitch).toInt())
+            val pearls = (0 until count).map {
+                central.lerpNative(end, it.toDouble() / (count - 1)).plusNative(Vec3(0.0, -pearlLift, 0.0))
+            }
+            stock.beads("$name.pearls", pearls, pearlRadius, namespace)
+            val gem = ornament.jewel("rear.rib_gem.${index.twoDigits()}", throneOrigin, stoneRadii, fanGem(index),
+                jewel, fields.jewelKeys, dressed = false)
+            stock.placeFrame(gem, end, xAxis, rear)
+        }
+    }
+
+    /** The layer rotation, permanent cup and central jewel retain independent native identities. */
+    suspend fun centreLotus() {
+        val geometry = values[fields.rearLotus].value
+        val k = keys.layerKeys
+        val radius = source.get(keys.lotusRadius).inMeters()
+        for ((index, layer) in source.get(keys.layers).withIndex()) {
+            val parts = ornament.flower("rear.central_lotus.$index", throneOrigin, radius * layer.get(k.size).value,
+                geometry, fields.flowerKeys)
+            stock.rotateFlower(parts, layer.get(k.phase).value)
+            stock.placeFrame(parts, central.plusNative(Vec3(0.0, -layer.get(k.lift).inMeters(), 0.0)), xAxis, rear)
+        }
+
+        val cup = values[fields.cupRadii].value.let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+        stock.ellipsoid("rear.central_ruby.support_cup", central.plusNative(Vec3(0.0, -values[fields.cupLift].value.inMeters(), 0.0)),
+            cup, stock.round)
+        val stoneRadii = source.get(keys.rubyRadii).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+        val parts = ornament.jewel("rear.central_ruby", throneOrigin, stoneRadii, "ruby", jewel, fields.jewelKeys, dressed = true)
+        stock.placeFrame(parts, central.plusNative(Vec3(0.0, -values[fields.gemLift].value.inMeters(), 0.0)), xAxis, rear)
+    }
+
+    suspend fun outerLegs() {
+        val pattern = values[fields.generalFlower].value
+        for (face in listOf("front", "rear")) {
+            val normal = if (face == "front") front else rear
+            val axis = Vec3(-normal.y, 0.0, 0.0)
+            for (sign in listOf(-1, 1)) {
+                val x = sign * (arch.courses[0].halfWidth + arch.courses[1].halfWidth) / 2.0
+                for (index in 0L until outerCount) {
+                    val z = arch.base + (index + 0.5) * outerHeight / outerCount
+                    val y = arch.yAt(z) + normal.y * (arch.depth / 2.0 + outerLift)
+                    val parts = ornament.flower("arch.$face.outer_leg.$sign.${index.twoDigits()}", throneOrigin, outerRadius,
+                        pattern, fields.flowerKeys)
+                    stock.placeFrame(parts, Vec3(x, y, z), axis, normal)
+                }
+                if (face == "rear") {
+                    val radii = source.get(keys.legStoneRadii).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+                    for ((index, height) in source.get(keys.legStones).withIndex()) {
+                        val z = height.inMeters()
+                        val parts = ornament.jewel("rear.outer_leg.$sign.jewel.$index", throneOrigin, radii, legGem(index.toLong()),
+                            jewel, fields.jewelKeys, dressed = true)
+                        stock.placeFrame(parts, Vec3(x, arch.yAt(z) - arch.depth / 2.0 - 0.028, z), xAxis, rear)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun rearY(z: Double) = arch.yAt(z) - arch.depth / 2.0 - rearPadding - surfaceLift
+    private fun fanGem(index: Long) = if (index % 2L == 0L) "emerald" else "ruby"
+    private fun legGem(index: Long) = if (index % 2L == 0L) "ruby" else "emerald"
+}

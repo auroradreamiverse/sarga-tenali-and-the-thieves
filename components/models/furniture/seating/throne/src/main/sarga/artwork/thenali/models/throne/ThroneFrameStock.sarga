@@ -1,0 +1,125 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+internal val throneMetres = LengthType(LengthUnit.METRE, PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding))
+internal val throneNumber = ScalarType.binary64(PrecisionConversion.AllowRounding)
+internal val throneMetreTriple = ListType(throneMetres, minimum = 3L, maximum = 3L)
+
+/** The source keeps the lower and upper rails separate from the recessed apron backing. */
+class ThroneSourceFrame : ConfigurationSchema() {
+    val lowerZ = required("bottom_z_m", throneMetres)
+    val upperZ = required("top_z_m", throneMetres)
+    val railHeight = required("rail_height_m", throneMetres)
+    val railDepth = required("rail_depth_m", throneMetres)
+    val bevel = required("bevel_m", throneMetres)
+    val backingRecess = required("apron_backing_recess_m", throneMetres)
+    val backingThickness = required("apron_backing_thickness_m", throneMetres)
+    val seatY = required("seat_centre_y_m", throneMetres)
+    val seatZ = required("seat_centre_z_m", throneMetres)
+    val seatSize = required("seat_width_depth_height_m", throneMetreTriple)
+    val seatBevel = required("seat_bevel_m", throneMetres)
+    val frontY = required("front_face_y_m", throneMetres)
+    val rearY = required("rear_face_y_m", throneMetres)
+    val sideX = required("side_face_x_m", throneMetres)
+    val pearlPitch = required("pearl_pitch_m", throneMetres)
+    val pearlRadius = required("pearl_radius_m", throneMetres)
+    val apronRelief = required("apron_relief_m", throneMetres)
+    val maskBevel = required("mask_bevel_m", throneMetres)
+    val maskCornerInset = required("mask_corner_inset_px", throneNumber)
+}
+
+internal class ThroneFrameFields(values: SchemaScope) {
+    private val type = RecordType(ThroneSourceFrame::class)
+    val dimensions = values.required("overall_width_depth_height_m", throneMetreTriple)
+    val source = values.required("frame_geometry", type)
+    val keys get() = type.schema
+    val details = values.scope("detail_geometry")
+    val postInset = details.required("corner_post_inset_m", throneMetres)
+    val postWidth = details.required("corner_post_width_m", throneMetres)
+    val backingBevel = details.required("backing_edge_bevel_m", throneMetres)
+    val finishes = values.scope("carved_recess_regions")
+    val apronFinish = finishes.required("apron_finish_value", throneNumber)
+    val lowerArchFinish = finishes.required("lower_arch_finish_value", throneNumber)
+
+    init { finishes.metadata("policy") }
+}
+
+internal data class ThroneStockBox(
+    val role: String,
+    val centre: Vec3,
+    val size: Vec3,
+    val bevel: Double,
+    val patina: Double? = null,
+)
+
+/**
+ * The bpy builder makes two levels of load-bearing rails, four dark apron
+ * backings and four inset corner posts. Retain the component's measured
+ * dimensions and native role order before the foot and arch work begins.
+ */
+internal class ThroneFrameStock(values: Measurements, fields: ThroneFrameFields) {
+    private val source: ConfigurationRecord = values[fields.source].value
+    private val keys = fields.keys
+    private val dimensions = values[fields.dimensions].value
+    val width = dimensions[0L].inMeters()
+    val depth = dimensions[1L].inMeters()
+    val height = dimensions[2L].inMeters()
+
+    private val bottom = source.get(keys.lowerZ).inMeters()
+    private val top = source.get(keys.upperZ).inMeters()
+    private val railHeight = source.get(keys.railHeight).inMeters()
+    private val railDepth = source.get(keys.railDepth).inMeters()
+    private val edgeRound = source.get(keys.bevel).inMeters()
+    private val backingRecess = source.get(keys.backingRecess).inMeters()
+    private val backingThickness = source.get(keys.backingThickness).inMeters()
+    private val backingRound = values[fields.backingBevel].value.inMeters()
+    private val recessFinish = values[fields.apronFinish].value.value
+    private val cornerInset = values[fields.postInset].value.inMeters()
+    private val cornerWidth = values[fields.postWidth].value.inMeters()
+
+    fun seat(): ThroneStockBox {
+        val size = source.get(keys.seatSize)
+        return ThroneStockBox("upholstery.seat", Vec3(0.0, source.get(keys.seatY).inMeters(), source.get(keys.seatZ).inMeters()),
+            Vec3(size[0L].inMeters(), size[1L].inMeters(), size[2L].inMeters()), source.get(keys.seatBevel).inMeters())
+    }
+
+    /** Preserve each piece as its own editable object with the source bevel and material region. */
+    fun members(): List<ThroneStockBox> = buildList {
+        val mid = (bottom + top) / 2.0
+        val span = top - bottom
+        require(span > 0.0 && width > railDepth && depth > railDepth)
+        for (side in listOf(-1, 1)) {
+            for ((level, z) in listOf("lower" to bottom, "upper" to top)) {
+                add(ThroneStockBox("frame.$level.frontback.$side", Vec3(0.0, side * (depth / 2.0 - railDepth / 2.0), z),
+                    Vec3(width, railDepth, railHeight), edgeRound))
+                add(ThroneStockBox("frame.$level.side.$side", Vec3(side * (width / 2.0 - railDepth / 2.0), 0.0, z),
+                    Vec3(railDepth, depth, railHeight), edgeRound))
+            }
+            add(ThroneStockBox("apron.recessed_backing.frontback.$side", Vec3(0.0, side * (depth / 2.0 - backingRecess), mid),
+                Vec3(width - railDepth, backingThickness, span), backingRound, recessFinish))
+            add(ThroneStockBox("apron.recessed_backing.side.$side", Vec3(side * (width / 2.0 - backingRecess), 0.0, mid),
+                Vec3(backingThickness, depth - railDepth, span), backingRound, recessFinish))
+        }
+
+        val leftRight = listOf(-width / 2.0 + cornerInset, width / 2.0 - cornerInset)
+        val rearFront = listOf(-depth / 2.0 + cornerInset, depth / 2.0 - cornerInset)
+        for ((ix, x) in leftRight.withIndex()) {
+            for ((iy, y) in rearFront.withIndex()) {
+                add(ThroneStockBox("frame.corner_post.$ix.$iy", Vec3(x, y, mid), Vec3(cornerWidth, cornerWidth, span), edgeRound))
+            }
+        }
+    }
+}

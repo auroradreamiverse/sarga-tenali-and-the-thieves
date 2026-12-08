@@ -1,0 +1,247 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+private val throneMetrePair = ListType(throneMetres, minimum = 2L, maximum = 2L)
+private val throneAxis = ListType(throneNumber, minimum = 3L, maximum = 3L)
+private val throneDegrees = AngleType(AngleUnit.DEGREE, PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding))
+
+/** One separate elliptic curve moulding on a turned foot. */
+class ThroneFootRing : ConfigurationSchema() {
+    val z = required("z_m", throneMetres)
+    val radius = required("radius_m", throneMetres)
+    val tube = required("tube_radius_m", throneMetres)
+}
+
+/** The upper lotus row uses its own phase, size and mount height. */
+class ThroneUpperFootPetals : ConfigurationSchema() {
+    val count = required("count", IntegerType(1L))
+    val height = required("root_z_m", throneMetres)
+    val length = required("length_m", throneMetres)
+    val width = required("width_m", throneMetres)
+    val depth = required("depth_m", throneMetres)
+    val curl = required("curl_m", throneMetres)
+    val phase = required("phase_fraction", throneNumber)
+}
+
+class ThroneFootGeometry : ConfigurationSchema() {
+    private val ringType = RecordType(ThroneFootRing::class)
+    private val upperType = RecordType(ThroneUpperFootPetals::class)
+    val ringKeys get() = ringType.schema
+    val upperKeys get() = upperType.schema
+
+    val lowerCount = required("lotus_petal_count", IntegerType(1L))
+    val lowerHeight = required("lotus_lower_z_m", throneMetres)
+    val lowerLength = required("lotus_length_m", throneMetres)
+    val lowerWidth = required("lotus_width_m", throneMetres)
+    val lowerDepth = required("lotus_depth_m", throneMetres)
+    val lowerCurl = required("lotus_curl_m", throneMetres)
+    val toeCount = required("toe_count", IntegerType(2L))
+    val toeRadii = required("toe_radius_xyz_m", throneMetreTriple)
+    val toeZ = required("toe_z_m", throneMetres)
+    val toeArc = required("toe_arc_xy_m", throneMetrePair)
+    val toeAngles = required("toe_arc_deg", ListType(throneDegrees, minimum = 2L, maximum = 2L))
+    val radialToe = required("toe_radial_orientation", BooleanType())
+    val guideRadii = required("surface_radii_xy_m", throneMetrePair)
+    val embed = required("surface_embed_m", throneMetres)
+    val projectionDistance = required("surface_projection_distance_m", throneMetres)
+    val tolerance = required("surface_tolerance_m", throneMetres)
+    val iterations = required("surface_iterations", IntegerType(1L))
+    val axis = required("lotus_axis_xyz", throneAxis)
+    val fluteDepth = required("fluting_depth_m", throneMetres)
+    val fluteCount = required("fluting_count", IntegerType(1L))
+    val upper = required("upper_petal_row", upperType)
+    val rings = required("neck_rings", ListType(ringType, minimum = 1L))
+
+    init { metadata("lotus_lower_radius_m", "ring_radius_m", "ring_tube_m", "orientation_policy", "policy") }
+}
+
+internal class ThroneFootFields(values: SchemaScope) {
+    private val type = RecordType(ThroneFootGeometry::class)
+    val keys get() = type.schema
+    val geometry = values.required("foot_geometry", type)
+    val centres = values.required("foot_centres_xy_m", ListType(throneMetrePair, minimum = 4L, maximum = 4L))
+    val profile = values.required("foot_profile_radius_z_m", ListType(throneMetrePair, minimum = 2L))
+    val size = values.required("foot_width_depth_height_m", throneMetreTriple)
+}
+
+internal data class ThronePetal(val height: Double, val length: Double, val width: Double, val depth: Double, val curl: Double)
+private data class ThronePetalRow(val role: String, val size: ThronePetal, val count: Long, val phase: Double)
+private data class ThroneFootLeaf(val objectRef: ArtworkObject, val angle: Double, val height: Double)
+
+internal data class ThroneFootFittingControls(
+    val centre: Vec3,
+    val radiusX: Double,
+    val radiusY: Double,
+    val embed: Double,
+    val projectionDistance: Double,
+    val tolerance: Double,
+    val iterations: Long,
+    val depth: Double,
+    val count: Long,
+    val samples: Long,
+    val across: Long,
+)
+
+/**
+ * The authored lathe stays unwelded until both lotus rows use its actual
+ * evaluated surface. Each whole foot also owns its two neck rings and the
+ * radial toe sculptures in the original order.
+ */
+internal class ThroneFootStock(
+    private val construction: ThroneConstructionAccess,
+    fields: ThroneFootFields,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val art get() = construction.art
+    private val native get() = construction.stock
+    private val values = construction.measurements
+    private val keys = fields.keys
+    private val source = values[fields.geometry].value
+    private val centres = values[fields.centres].value.map { Vec3(it[0L].inMeters(), it[1L].inMeters(), 0.0) }
+    private val dimensions = values[fields.size].value
+    private val width = dimensions[0L].inMeters()
+    private val depth = dimensions[1L].inMeters()
+    private val profile = values[fields.profile].value.map { ThroneLatheStation(it[0L].inMeters(), it[1L].inMeters()) }
+    private val profileSamples = Math.toIntExact(resolution.get(resolutionKeys.footProfile))
+    private val petalSamples = resolution.get(resolutionKeys.footPetalSamples)
+    private val petalAcross = resolution.get(resolutionKeys.footPetalAcross)
+    private val axis = source.get(keys.axis).let { Vec3(it[0L].value, it[1L].value, it[2L].value) }
+    private val lower = ThronePetalRow("lotus", ThronePetal(source.get(keys.lowerHeight).inMeters(),
+        source.get(keys.lowerLength).inMeters(), source.get(keys.lowerWidth).inMeters(), source.get(keys.lowerDepth).inMeters(),
+        source.get(keys.lowerCurl).inMeters()), source.get(keys.lowerCount), 0.0)
+    private val upper = source.get(keys.upper).let { row ->
+        val k = keys.upperKeys
+        ThronePetalRow("upper_lotus", ThronePetal(row.get(k.height).inMeters(), row.get(k.length).inMeters(),
+            row.get(k.width).inMeters(), row.get(k.depth).inMeters(), row.get(k.curl).inMeters()), row.get(k.count), row.get(k.phase).value)
+    }
+
+    /** Exact public mesh and curve member names generated by the owning measurement. */
+    fun members(): List<Pair<String, Boolean>> = buildList {
+        for (index in centres.indices) {
+            add("foot.$index.profile" to false)
+            for (row in listOf(lower, upper)) {
+                for (ordinal in 0L until row.count) add(leafName(index, row, ordinal) to false)
+            }
+            for (ring in source.get(keys.rings).indices) add("foot.$index.neck_ring.$ring" to true)
+            for (toe in 0L until source.get(keys.toeCount)) add("foot.$index.toe.$toe" to false)
+        }
+    }
+
+    suspend fun build() {
+        val rounded = roundedProfile()
+        for ((index, centre) in centres.withIndex()) {
+            val prefix = "foot.$index"
+            val foot = native.footLathe("$prefix.profile", centre, rounded, depth / width)
+            val leaves = ArrayList<ThroneFootLeaf>()
+            for (row in listOf(lower, upper)) {
+                for (ordinal in 0L until row.count) {
+                    val angle = (ordinal + row.phase) * 2.0 * PI / row.count
+                    val leaf = native.leaf(leafName(index, row, ordinal), Vec3(0.0, 0.0, 0.0), axis,
+                        row.size, petalSamples, petalAcross)
+                    leaves.add(ThroneFootLeaf(leaf, angle, row.size.height))
+                }
+            }
+
+            val guide = source.get(keys.guideRadii)
+            val controls = ThroneFootFittingControls(centre, guide[0L].inMeters(), guide[1L].inMeters(),
+                source.get(keys.embed).inMeters(), source.get(keys.projectionDistance).inMeters(),
+                source.get(keys.tolerance).inMeters(), source.get(keys.iterations), source.get(keys.fluteDepth).inMeters(),
+                source.get(keys.fluteCount), petalSamples, petalAcross)
+            art.details.editOwnedGeometry(SpecList.inline(listOf(foot) + leaves.map { it.objectRef }),
+                OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+                    require(coordinates == NativeCoordinatePolicy.Metres)
+                    val surface = plan.snapshotSurface(origin, meshes.first(), world = true)
+                    val fit = ThroneNativeFootFitting(plan, origin, controls)
+                    for ((leafIndex, leaf) in leaves.withIndex()) {
+                        val target = meshes[leafIndex + 1]
+                        fit.fit(surface, target, leaf.angle, leaf.height)
+                        plan.finishClosedMesh(origin, target, throneClosedFinish, coordinates)
+                    }
+                })
+
+            for ((ringIndex, ring) in source.get(keys.rings).withIndex()) {
+                val k = keys.ringKeys
+                val radius = ring.get(k.radius).inMeters()
+                val z = ring.get(k.z).inMeters()
+                val points = (0L until native.round).map { ordinal ->
+                    val theta = 2.0 * PI * ordinal / native.round
+                    Vec3(centre.x + radius * cos(theta), centre.y + radius * depth / width * sin(theta), z)
+                }
+                native.tube("$prefix.neck_ring.$ringIndex", points, ring.get(k.tube).inMeters(), cyclic = true, smooth = false)
+            }
+            buildToes(prefix, centre)
+            art.topology.finishClosed(foot, throneClosedFinish)
+        }
+    }
+
+    private suspend fun buildToes(prefix: String, foot: Vec3) {
+        val arc = source.get(keys.toeArc)
+        val angles = source.get(keys.toeAngles)
+        val rx = arc[0L].inMeters()
+        val ry = arc[1L].inMeters()
+        val start = angles[0L].inDegrees()
+        val end = angles[1L].inDegrees()
+        val radius = source.get(keys.toeRadii)
+        val radii = Vec3(radius[0L].inMeters(), radius[1L].inMeters(), radius[2L].inMeters())
+        val z = source.get(keys.toeZ).inMeters()
+        val count = source.get(keys.toeCount)
+        for (index in 0L until count) {
+            val angle = Math.toRadians(start + (end - start) * index / (count - 1))
+            val centre = Vec3(foot.x + rx * cos(angle), foot.y + ry * sin(angle), z)
+            val toe = native.ellipsoid("$prefix.toe.$index", centre, radii)
+            if (source.get(keys.radialToe)) native.rotateToe(toe, centre, angle - PI / 2.0)
+            art.topology.finishClosed(toe, throneClosedFinish)
+        }
+    }
+
+    /**
+     * Sample the source's weight-balanced Hermite radius at absolute
+     * measured Z. The endpoint derivatives are the original secants.
+     */
+    private fun roundedProfile(): List<ThroneLatheStation> {
+        val spans = profile.zipWithNext { a, b -> b.z - a.z }
+        require(spans.all { it > 0.0 })
+        val radii = profile.map { it.radius }
+        val tangents = throneMonotoneTangents(spans, radii)
+        return buildList {
+            for ((index, span) in spans.withIndex()) {
+                DescriptorRowAccess.check(art.measurements)
+                val a = profile[index]
+                val b = profile[index + 1]
+                for (sample in 0 until profileSamples) {
+                    val t = sample.toDouble() / profileSamples
+                    val radius = throneHermite(radii, tangents, index, span, t)
+                    require(radius >= minOf(a.radius, b.radius) - 1e-8 && radius <= maxOf(a.radius, b.radius) + 1e-8)
+                    add(ThroneLatheStation(radius, a.z + span * t))
+                }
+            }
+            add(profile.last())
+        }
+    }
+
+    private fun leafName(foot: Int, row: ThronePetalRow, index: Long) =
+        "foot.$foot.${row.role}.${index.toString().padStart(2, '0')}"
+}

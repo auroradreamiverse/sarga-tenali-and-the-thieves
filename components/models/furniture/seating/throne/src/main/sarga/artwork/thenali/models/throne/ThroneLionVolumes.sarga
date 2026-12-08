@@ -1,0 +1,282 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeshSurfaceModifierSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MirrorAxes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierKind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.RemeshAlgorithm
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.SmoothSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.VoxelRemeshSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.UnitInterval
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/** A measured anatomical volume is an ellipsoid or a closed profile loft, with optional local Euler angles. */
+class ThroneAnatomyVolume : ConfigurationSchema() {
+    val name = required("name", StringType(1L))
+    val centre = required("centre", throneMetreTriple)
+    val radii = optional("radii", throneMetreTriple)
+    val rotation = optional("rotation_xyz_deg", ListType(throneNumber, minimum = 3L, maximum = 3L))
+    private val station = ListType(throneMetres, minimum = 4L, maximum = 4L)
+    val sections = optional("sections_y_radius_zbottom_ztop_m", ListType(station, minimum = 2L))
+    val sectionPower = optional("section_power", throneNumber)
+    val sectionSamples = optional("section_samples_per_interval", IntegerType(1L))
+    val registrationZ = optional("z_registration_key", StringType(1L))
+}
+
+/** Each seated lion retains its own body layout, tail guides and rear cranial masses. */
+class ThroneLionAnatomy : ConfigurationSchema() {
+    private val volume = RecordType(ThroneAnatomyVolume::class)
+    val body = required("body_volumes", ListType(volume, minimum = 1L))
+    val cranium = required("head_back_volumes", ListType(volume, minimum = 1L))
+    val volumeKeys get() = volume.schema
+    val voxel = required("voxel_m", throneMetres)
+    val smooth = required("smooth_factor", throneNumber)
+    val iterations = required("smooth_iterations", IntegerType(1L))
+    val tail = required("tail_points", ListType(throneMetreTriple, minimum = 2L))
+    val tailRadius = required("tail_radius_m", throneMetres)
+    val registration = required("face_registration_kind", StringType(1L))
+    private val lock = RecordType(ThroneFrontManeLockGeometry::class)
+    val maneLocks = required("mane_locks", ListType(lock, minimum = 1L))
+    val lockKeys get() = lock.schema
+    private val fit = RecordType(ThroneFrontManeFitGeometry::class)
+    val maneFit = required("mane_surface_fit", fit)
+    val maneFitKeys get() = fit.schema
+}
+
+/** Structural cranial volumes and frontal authored anatomy define the independent skin before carving. */
+class ThroneLionSkinGeometry : ConfigurationSchema() {
+    val sourcePath = required("approved_source", StringType(1L))
+    val sourceDigest = required("approved_source_sha256", StringType(64L, 64L))
+    val structural = required("structural_volume_names", ListType(StringType(1L), minimum = 1L))
+    private val volume = RecordType(ThroneAnatomyVolume::class)
+    val frontal = required("frontal_volumes", ListType(volume, minimum = 1L))
+    val volumeKeys get() = volume.schema
+    val voxel = required("voxel_m", throneMetres)
+    val smooth = required("smooth_factor", throneNumber)
+    val iterations = required("smooth_iterations", IntegerType(1L))
+    private val span = ListType(throneMetres, minimum = 2L, maximum = 2L)
+    val extents = required("expected_dimension_ranges_m", ListType(span, minimum = 3L, maximum = 3L))
+    val volumeRange = required("expected_solid_volume_range_m3", ListType(throneNumber, minimum = 2L, maximum = 2L))
+
+    init { metadata("policy") }
+}
+
+internal class ThroneLionVolumeFields(values: SchemaScope) {
+    private val anatomy = RecordType(ThroneLionAnatomy::class)
+    val side = values.required("royal_lion_anatomy", anatomy)
+    val centre = values.required("central_royal_lion_anatomy", anatomy)
+    val anatomyKeys get() = anatomy.schema
+    private val skinType = RecordType(ThroneLionSkinGeometry::class)
+    val skin = values.required("anatomical_skin_design", skinType)
+    val skinKeys get() = skinType.schema
+}
+
+internal data class ThroneLionRegistration(
+    val mouthX: Double,
+    val mouthZ: Double,
+    val noseX: Double,
+    val nostrilZ: Double,
+    val eyeZ: Double,
+    val muzzleExtension: Double,
+)
+
+private data class ThroneSculptVolume(
+    val name: String,
+    val point: Vec3,
+    val radii: Vec3?,
+    val rotation: Vec3?,
+    val profile: List<ThroneLoftStation>?,
+    val power: Double?,
+    val steps: Int?,
+)
+
+/**
+ * Construct the original native volume stack in declared order. Each
+ * prototype consumes its temporary ellipsoids and lofts via Blender's join,
+ * then applies the measured voxel remesh and fairing to its owned active body.
+ * The centre and side lions each use their own authored body dimensions.
+ */
+internal class ThroneLionVolumes(
+    private val construction: ThroneConstructionAccess,
+    private val fields: ThroneLionVolumeFields,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+    private val sourceImage: String,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val segments = resolution.get(resolutionKeys.sculptSegments)
+    private val rings = resolution.get(resolutionKeys.sculptRings)
+    private val skin = values[fields.skin].value
+    private val skinKeys = fields.skinKeys
+
+    fun bodyMembers(name: String, anatomy: ConfigurationRecord) = members(name, anatomy.get(fields.anatomyKeys.body).count)
+    fun headMembers(name: String, anatomy: ConfigurationRecord): List<ThroneOrnamentMember> {
+        val structural = skin.get(skinKeys.structural).toSet()
+        val back = anatomy.get(fields.anatomyKeys.cranium).count { it.get(fields.anatomyKeys.volumeKeys.name) in structural }
+        return members(name, back.toLong() + skin.get(skinKeys.frontal).count)
+    }
+
+    private fun members(name: String, count: Long): List<ThroneOrnamentMember> =
+        listOf(ThroneOrnamentMember(name, "gilt")) +
+            (1L until count).map { ThroneOrnamentMember("$name.volume_$it", "gilt", temporary = true) }
+
+    /** Join the exact side or centre body's authored volumes, retaining the permanent active object's name. */
+    suspend fun body(name: String, anatomy: ConfigurationRecord): ArtworkObject {
+        val keys = fields.anatomyKeys
+        val volumes = anatomy.get(keys.body).map { volume(it, keys.volumeKeys) }
+        return sculpt(name, volumes, anatomy.get(keys.voxel), anatomy.get(keys.smooth).value, anatomy.get(keys.iterations))
+    }
+
+    /**
+     * Resolve the frontal registration from the exact selected prototype.
+     * Sculpt the same joined back masses and individually extended muzzle
+     * folds, then measure the resulting skin before applying facial cuts.
+     */
+    suspend fun head(name: String, anatomy: ConfigurationRecord, registration: ThroneLionRegistration): ArtworkObject {
+        require(skin.get(skinKeys.sourceDigest) == sourceImage)
+        val keys = fields.anatomyKeys
+        val structural = skin.get(skinKeys.structural).toSet()
+        val volumes = buildList {
+            for (record in anatomy.get(keys.cranium)) if (record.get(keys.volumeKeys.name) in structural) {
+                add(volume(record, keys.volumeKeys))
+            }
+            for (record in skin.get(skinKeys.frontal)) {
+                val k = skinKeys.volumeKeys
+                val volume = volume(record, k)
+                val registrationKey = record.getOrNull(k.registrationZ) ?: "none"
+                val adjustedZ = when (registrationKey) {
+                    "none" -> volume.point.z
+                    "eye_z_offset_m" -> volume.point.z + registration.eyeZ
+                    "mouth_z_offset_m" -> volume.point.z + registration.mouthZ
+                    "nostril_z_offset_m" -> volume.point.z + registration.nostrilZ
+                    else -> error("Unknown authored head registration '$registrationKey'")
+                }
+                val x = volume.point.x + when {
+                    volume.name == "nasal_bridge" -> registration.noseX
+                    registrationKey == "mouth_z_offset_m" -> registration.mouthX
+                    else -> 0.0
+                }
+                if (volume.name.endsWith("upper_whisker_pad")) {
+                    val extension = registration.muzzleExtension
+                    val radius = requireNotNull(volume.radii)
+                    add(volume.copy(point = Vec3(x, volume.point.y + extension * 0.5, adjustedZ - extension / 2.0),
+                        radii = Vec3(radius.x, radius.y, radius.z + extension / 2.0)))
+                } else {
+                    add(volume.copy(point = Vec3(x, volume.point.y, adjustedZ)))
+                }
+            }
+        }
+        val head = sculpt(name, volumes, skin.get(skinKeys.voxel), skin.get(skinKeys.smooth).value, skin.get(skinKeys.iterations))
+        admitSkin(head, volumes.size.toLong())
+        return head
+    }
+
+    private suspend fun sculpt(
+        name: String, volumes: List<ThroneSculptVolume>, voxel: Length, smooth: Double, iterations: Long,
+    ): ArtworkObject {
+        require(volumes.isNotEmpty())
+        val parts = ArrayList<ArtworkObject>()
+        for ((ordinal, source) in volumes.withIndex()) {
+            DescriptorRowAccess.check(values)
+            val role = if (ordinal == 0) name else "$name.volume_$ordinal"
+            val profile = source.profile
+            val part = if (profile == null) {
+                stock.ellipsoid(role, source.point, requireNotNull(source.radii), segments, rings)
+            } else {
+                val active = { DescriptorRowAccess.check(values) }
+                val sampled = sampleThroneLoft(profile, requireNotNull(source.steps), active)
+                val mesh = throneLoftMesh(sampled, source.point, requireNotNull(source.power), Math.toIntExact(segments), active)
+                stock.mesh(role, mesh.vertices, mesh.faces, listOf("gilt"), smooth = true)
+            }
+            source.rotation?.let { rotateVolume(part, source.point, it) }
+            parts.add(part)
+        }
+
+        val base = if (parts.size == 1) parts.single() else art.details.joinMeshes(parts.first(), SpecList.inline(parts.drop(1)))
+        val remesh = VoxelRemeshSpec(NativeName("Union measured anatomical volumes"), RemeshAlgorithm.Voxel(voxel, UnitInterval(0.0)),
+            true, ModifierDisposition.Apply)
+        val fairing = SmoothSpec(NativeName("Measured sculpt surface fairing"),
+            ModifierKind.Smooth(smooth, iterations, MirrorAxes(true, true, true)), ModifierDisposition.Apply)
+        return art.details.applyMeshSurfaceModifiers(base, SpecList.of<MeshSurfaceModifierSpec>(remesh, fairing))
+    }
+
+    private fun volume(record: ConfigurationRecord, keys: ThroneAnatomyVolume): ThroneSculptVolume {
+        val name = record.get(keys.name)
+        val position = record.get(keys.centre).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+        val shape = record.getOrNull(keys.radii)?.let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+        val rotation = record.getOrNull(keys.rotation)?.let { Vec3(it[0L].value, it[1L].value, it[2L].value) }
+        val loft = record.getOrNull(keys.sections)?.map {
+            ThroneLoftStation(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters(), it[3L].inMeters())
+        }
+        require((shape != null) xor (loft != null)) { "Throne volume '$name' must declare exactly one shape" }
+        return ThroneSculptVolume(name, position, shape, rotation, loft, record.getOrNull(keys.sectionPower)?.value,
+            record.getOrNull(keys.sectionSamples)?.let(Math::toIntExact))
+    }
+
+    /** Rotate the original local anatomical mesh around its measured centre in Blender's default Euler order. */
+    private suspend fun rotateVolume(part: ArtworkObject, centre: Vec3, degrees: Vec3) {
+        art.details.editOwnedGeometry(SpecList.of(part), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            with(ThroneNativeApi(plan, origin)) {
+                val point = vector(centre)
+                val o = call(point, "__neg__")
+                val translate = qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation")
+                val offset = plan.callApi(origin, translate, arguments(listOf(ref(point))))
+                val inverse = plan.callApi(origin, translate, arguments(listOf(ref(o))))
+                val angles = tuple(number(Math.toRadians(degrees.x)), number(Math.toRadians(degrees.y)),
+                    number(Math.toRadians(degrees.z)))
+                val euler = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Euler"), arguments(listOf(angles)))
+                val matrix = call(call(euler, "to_matrix"), "to_4x4")
+                val pose = call(call(offset, "__matmul__", ref(matrix)), "__matmul__", ref(inverse))
+                val data = mesh(meshes.single())
+                call(data, "transform", ref(pose))
+                call(data, "update")
+            }
+        })
+    }
+
+    /** These source-specific physical ranges belong to the sculpting step before any facial feature is removed. */
+    private suspend fun admitSkin(head: ArtworkObject, volumeCount: Long) {
+        val dimensions = skin.get(skinKeys.extents).map { it[0L].inMeters() to it[1L].inMeters() }
+        val volumeRange = skin.get(skinKeys.volumeRange)
+        val minimum = volumeRange[0L].value
+        val maximum = volumeRange[1L].value
+        val source = skin.get(skinKeys.sourcePath)
+        art.details.editOwnedGeometry(SpecList.of(head), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            with(ThroneNativeApi(plan, origin)) {
+                val target = meshes.single()
+                val volume = orientSolid(target)
+                plan.requireApi(origin, call(call(volume, "__ge__", number(minimum)), "__and__",
+                    ref(call(volume, "__le__", number(maximum)))), "Authored feline skin volume differs from its measured range")
+                val (low, high) = vertexExtent(mesh(target))
+                for ((axis, range) in dimensions.withIndex()) {
+                    val span = call(item(high, axis), "__sub__", ref(item(low, axis)))
+                    plan.requireApi(origin, call(call(span, "__ge__", number(range.first)), "__and__",
+                        ref(call(span, "__le__", number(range.second)))), "Authored feline skin dimension differs from its measured range")
+                }
+                set(target, text("actual_self_authored_continuous_anatomical_skin"), bool(true))
+                set(target, text("actual_authored_anatomical_volume_count"), integer(volumeCount))
+                set(target, text("source_shape_authority"), text(source))
+                set(target, text("source_shape_authority_sha256"), text(sourceImage))
+            }
+        })
+    }
+}

@@ -1,0 +1,117 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** The solid crescents and their frieze sit below the seated side forepaws. */
+class ThroneCrestCradleGeometry : ConfigurationSchema() {
+    val profile = required("positive_x_top_profile_m", ListType(throneFaceXZ, minimum = 2L))
+    val y = required("centre_y_m", throneMetres)
+    val depth = required("depth_m", throneMetres)
+    val thickness = required("thickness_m", throneMetres)
+    val bevel = required("edge_radius_m", throneMetres)
+    val samples = required("profile_samples_per_interval", IntegerType(1L))
+    val moulding = required("front_moulding_radius_m", throneMetres)
+    val inset = required("moulding_edge_inset_m", throneMetres)
+    val frieze = required("frieze_x_m", ListType(throneMetres, minimum = 1L))
+    val flower = required("frieze_flower_radius_m", throneMetres)
+    val rootLift = required("frieze_front_root_lift_m", throneMetres)
+    val cameoLift = required("frieze_oval_centre_lift_m", throneMetres)
+    val cameoRadii = required("frieze_oval_radii_m", throneMetreTriple)
+    val ring = required("frieze_ring_radii_xz_m", throneFaceXZ)
+    val ringTube = required("frieze_ring_tube_radius_m", throneMetres)
+    val material = required("cameo_material", StringType(1L))
+
+    init { metadata("source_policy") }
+}
+
+internal class ThroneCrestCradleFields(values: SchemaScope) {
+    private val type = RecordType(ThroneCrestCradleGeometry::class)
+    val geometry = values.required("side_crest_cradles", type)
+    val keys get() = type.schema
+}
+
+/**
+ * Each solid crescent follows the actual source spline below the forepaws.
+ * The raised mouldings follow both edges. Each carved medallion intersects
+ * the measured front face of the solid at its authored X station.
+ */
+internal class ThroneCrestCradles(
+    private val construction: ThroneConstructionAccess,
+    private val ornament: ThroneOrnamentStock,
+    fields: ThroneCrestCradleFields,
+    private val rear: ThroneRearFields,
+) {
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val source = values[fields.geometry].value
+    private val keys = fields.keys
+    private val flower = values[rear.generalFlower].value
+
+    fun members(): List<ThroneOrnamentMember> = buildList {
+        val surface = source.get(keys.material)
+        for (sign in listOf(-1, 1)) {
+            val name = "arm.$sign.lion_crescent_crown"
+            add(ThroneOrnamentMember(name, "gilt"))
+            add(ThroneOrnamentMember("$name.front_moulding", "gilt", curve = true))
+            add(ThroneOrnamentMember("$name.lower_moulding", "gilt", curve = true))
+            for (index in source.get(keys.frieze).indices) {
+                val role = "$name.frieze.$index"
+                addAll(ornament.flowerMembers(role, flower, rear.flowerKeys))
+                add(ThroneOrnamentMember("$role.oval_cameo", surface))
+                add(ThroneOrnamentMember("$role.oval_ring", "gilt", curve = true))
+            }
+        }
+    }
+
+    suspend fun build() {
+        val profile = source.get(keys.profile)
+        val count = Math.toIntExact(source.get(keys.samples))
+        val y = source.get(keys.y).inMeters()
+        val depth = source.get(keys.depth).inMeters()
+        val thickness = source.get(keys.thickness).inMeters()
+        val inset = source.get(keys.inset).inMeters()
+        val face = y + depth / 2.0
+        val radius = source.get(keys.moulding).inMeters()
+        for (sign in listOf(-1, 1)) {
+            val name = "arm.$sign.lion_crescent_crown"
+            val top = smoothThronePath(profile.map { Vec3(sign * it[0L].inMeters(), 0.0, it[1L].inMeters()) }, count)
+            val outline = top.map { ThroneArchPoint(it.x, it.z) } +
+                top.asReversed().map { ThroneArchPoint(it.x, it.z - thickness) }
+            stock.prism(name, outline, depth, Vec3(0.0, y, 0.0), "gilt", source.get(keys.bevel).inMeters())
+            stock.tube("$name.front_moulding", top.map { Vec3(it.x, face, it.z - inset) }, radius, cyclic = false, smooth = true)
+            stock.tube("$name.lower_moulding", top.map { Vec3(it.x, face, it.z - thickness + inset) }, radius,
+                cyclic = false, smooth = true)
+
+            val cameo = source.get(keys.cameoRadii).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+            val ring = source.get(keys.ring)
+            val rx = ring[0L].inMeters()
+            val rz = ring[1L].inMeters()
+            val ornamentY = face + source.get(keys.rootLift).inMeters()
+            for ((index, position) in source.get(keys.frieze).withIndex()) {
+                val x = sign * position.inMeters()
+                val (first, last) = top.zipWithNext().first { (a, b) -> x >= minOf(a.x, b.x) && x <= maxOf(a.x, b.x) }
+                val z = first.z + (last.z - first.z) * (x - first.x) / (last.x - first.x) - thickness / 2.0
+                val role = "$name.frieze.$index"
+                val medallion = ornament.flower(role, throneOrigin, source.get(keys.flower).inMeters(), flower, rear.flowerKeys)
+                stock.placeFrame(medallion, Vec3(x, ornamentY, z), Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0))
+                stock.ellipsoid("$role.oval_cameo", Vec3(x, face + source.get(keys.cameoLift).inMeters(), z), cameo,
+                    surface = source.get(keys.material))
+                val orbit = (0L until stock.round).map { station ->
+                    val theta = 2.0 * PI * station / stock.round
+                    Vec3(x + rx * cos(theta), ornamentY, z + rz * sin(theta))
+                }
+                stock.tube("$role.oval_ring", orbit, source.get(keys.ringTube).inMeters(), cyclic = true, smooth = false)
+            }
+        }
+    }
+}

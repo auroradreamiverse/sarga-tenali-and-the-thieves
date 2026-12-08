@@ -1,0 +1,306 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.HexFormat
+import java.util.zip.InflaterInputStream
+import kotlin.math.cos
+import kotlin.math.tan
+
+/** Image-derived cut masks and depth fields are separately pinned and have the same decoded dimensions. */
+class ThroneCastingProfile : ConfigurationSchema() {
+    val origin = required("origin_px", ListType(IntegerType(), minimum = 2L, maximum = 2L))
+    val size = required("size_px", ListType(IntegerType(1L), minimum = 2L, maximum = 2L))
+    val packedMask = required("mask_zlib_base64", StringType(1L))
+    val packedHeight = required("height_zlib_base64", StringType(1L))
+    val maskDigest = required("mask_sha256", StringType(64L, 64L))
+    val heightDigest = required("height_sha256", StringType(64L, 64L))
+    val imageDigest = required("source_sha256", StringType(64L, 64L))
+    val minimumDepth = required("minimum_depth_m", throneMetres)
+    val roundedDepth = required("rounded_depth_m", throneMetres)
+    val embed = required("backing_embed_m", throneMetres)
+
+    init { metadata("policy", "source_part", "crop_guard_outline_px") }
+}
+
+internal class ThroneCastingFields(values: SchemaScope) {
+    private val type = RecordType(ThroneCastingProfile::class)
+    private val sources = values.scope("source_numeric_reliefs")
+    val keys get() = type.schema
+    val apron = sources.required("front_apron", type)
+    val centre = sources.required("arch_centre_plaque", type)
+    val filigree = sources.required("lower_arch_left", type)
+    val arm = sources.required("left_arm_front", type)
+
+    private val view = values.scope("source_front_projection")
+    val principal = view.required("principal_point_px", ListType(throneNumber, minimum = 2L, maximum = 2L))
+    val pixelsPerMetre = view.required("pixels_per_m", throneNumber)
+    val tilt = view.required("look_down_deg", throneNumber)
+    val targetZ = view.required("target_z_m", throneMetres)
+    private val bands = values.scope("arm_front_carved_bands")
+    val bandWidth = bands.required("width_m", throneMetres)
+    val bandDepth = bands.required("depth_m", throneMetres)
+    val bandLift = bands.required("front_lift_m", throneMetres)
+    val bandBevel = bands.required("bevel_m", throneMetres)
+}
+
+private enum class ThroneCastReflection(val axis: String?) { None(null), Horizontal("x"), Rear("y") }
+private data class ThroneCastMember(val role: String, val reflection: ThroneCastReflection = ThroneCastReflection.None)
+
+/**
+ * Cast the authored source masks into physical closed meshes. Each active
+ * source cell retains its ordered front, reverse back and exposed edge
+ * polygons. Mirrors are applied after metric UV generation, preserving the
+ * source chart on each side.
+ */
+internal class ThroneSourceCasting(
+    private val construction: ThroneConstructionAccess,
+    private val fields: ThroneCastingFields,
+    frame: ThroneFrameFields,
+    private val arm: ThroneArmFields,
+    throne: ThroneFrameStock,
+    private val arch: ThroneArchStock,
+    private val originalImage: String,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val frameValues = values[frame.source].value
+    private val frameKeys = frame.keys
+    private val armValues = values[arm.geometry].value
+    private val keys = fields.keys
+    private val frontSupport = throne.depth / 2.0 - frameValues.get(frameKeys.backingRecess).inMeters() +
+        frameValues.get(frameKeys.backingThickness).inMeters() / 2.0
+    private val archSupport = arch.back + arch.rake * arch.seatTop + arch.depth / 2.0
+    private val principal = values[fields.principal].value
+    private val px = principal[0L].value
+    private val py = principal[1L].value
+    private val ppm = values[fields.pixelsPerMetre].value.value
+    private val tilt = Math.toRadians(values[fields.tilt].value.value)
+    private val cosTilt = cos(tilt)
+    private val tanTilt = tan(tilt)
+    private val cameraZ = values[fields.targetZ].value.inMeters()
+    private val frontArmY = armValues.get(arm.keys.frontY).inMeters() + values[fields.bandLift].value.inMeters()
+    private val apronFront = ThroneCastMember("carving.apron.front.source_acanthus_lotus")
+    private val apronRear = ThroneCastMember("carving.apron.rear.source_acanthus_lotus", ThroneCastReflection.Rear)
+    private val archCentre = ThroneCastMember("arch.centre_source_lotus_plaque")
+    private val filigreeLeft = ThroneCastMember("arch.lower_source_filigree.left")
+    private val filigreeRight = ThroneCastMember("arch.lower_source_filigree.right", ThroneCastReflection.Horizontal)
+    private val armLeft = ThroneCastMember("carving.arm_front.source_carved_ribbons.left")
+    private val armRight = ThroneCastMember("carving.arm_front.source_carved_ribbons.right", ThroneCastReflection.Horizontal)
+
+    fun members(): List<String> = listOf(apronFront.role, apronRear.role, archCentre.role, filigreeLeft.role, filigreeRight.role) +
+        listOf(-1, 1).flatMap { sign -> listOf(ribbonName(sign, "left"), ribbonName(sign, "right")) } +
+        listOf(armLeft.role, armRight.role)
+
+    suspend fun aprons() = cast(fields.apron, frontSupport, 0.0, listOf(apronFront, apronRear))
+
+    suspend fun centreAndFiligree() {
+        cast(fields.centre, archSupport, -arch.rake, listOf(archCentre))
+        cast(fields.filigree, archSupport, -arch.rake, listOf(filigreeLeft, filigreeRight))
+    }
+
+    /** Put each source relief on the structural ribbon using the exact front profile subdivision. */
+    suspend fun arms() {
+        val width = values[fields.bandWidth].value.inMeters()
+        val depth = values[fields.bandDepth].value.inMeters()
+        val bevel = values[fields.bandBevel].value.inMeters()
+        val centre = armValues.get(arm.keys.centreX).inMeters()
+        val rows = armValues.get(arm.keys.frontProfile).map { ThroneArchPoint(it[0L].inMeters(), it[1L].inMeters()) }
+        val halves = listOf("left" to rows.take(4), "right" to rows.drop(4).reversed())
+        for (sign in listOf(-1, 1)) {
+            for ((side, half) in halves) {
+                val path = half.map { row ->
+                    ThroneArchPoint((sign * (centre + row.x)).toFloat().toDouble(), row.z.toFloat().toDouble())
+                }
+                val outline = path.map { ThroneArchPoint(it.x - width / 2.0, it.z) } +
+                    path.asReversed().map { ThroneArchPoint(it.x + width / 2.0, it.z) }
+                stock.prism(ribbonName(sign, side), outline, depth, Vec3(0.0, frontArmY, 0.0), "gilt", bevel)
+            }
+        }
+        cast(fields.arm, frontArmY + depth / 2.0, 0.0, listOf(armLeft, armRight))
+    }
+
+    private fun ribbonName(sign: Int, side: String) = "arm.$sign.front_structural_carving_ribbon.$side"
+
+    private suspend fun cast(
+        member: SchemaField<ConfigurationRecord>,
+        support: Double,
+        slope: Double,
+        outputs: List<ThroneCastMember>,
+    ) {
+        val row = values[member].value
+        require(row.get(keys.imageDigest) == originalImage)
+        val size = row.get(keys.size)
+        val width = Math.toIntExact(size[0L])
+        val height = Math.toIntExact(size[1L])
+        val area = Math.multiplyExact(width, height)
+        val stride = Math.incrementExact(width)
+        val sites = Math.multiplyExact(stride, Math.incrementExact(height))
+        val encodedMask = row.get(keys.packedMask)
+        val encodedHeight = row.get(keys.packedHeight)
+        val storage = DescriptorRowAccess.storage(values)
+        storage.capacity.reserve("resident", 2L * area + 8L * sites + encodedMask.length + encodedHeight.length).use { lease ->
+            val mask = inflateExact(encodedMask, area, row.get(keys.maskDigest))
+            val heights = inflateExact(encodedHeight, area, row.get(keys.heightDigest))
+            val near = IntArray(sites)
+            val far = IntArray(sites)
+            fun active(x: Int, y: Int) = x in 0 until width && y in 0 until height && mask[y * width + x] != 0.toByte()
+
+            var corners = 0
+            var faces = 0
+            for (y in 0 until height) {
+                DescriptorRowAccess.check(values)
+                for (x in 0 until width) {
+                    if (!active(x, y)) continue
+                    val base = y * stride + x
+                    for (site in listOf(base, base + 1, base + stride + 1, base + stride)) {
+                        if (near[site] != 0) continue
+                        near[site] = -1
+                        corners = Math.incrementExact(corners)
+                    }
+                    faces = Math.addExact(faces, 2)
+                    if (!active(x, y - 1)) faces = Math.incrementExact(faces)
+                    if (!active(x + 1, y)) faces = Math.incrementExact(faces)
+                    if (!active(x, y + 1)) faces = Math.incrementExact(faces)
+                    if (!active(x - 1, y)) faces = Math.incrementExact(faces)
+                }
+            }
+
+            val pointCount = Math.multiplyExact(corners, 2)
+            val pointSize = Math.multiplyExact(pointCount, 3)
+            val loopCount = Math.multiplyExact(faces, 4)
+            lease.grow(4L * (pointSize.toLong() + loopCount))
+            val xyz = FloatArray(pointSize)
+            val loops = IntArray(loopCount)
+            val origin = row.get(keys.origin)
+            val originX = origin[0L]
+            val originY = origin[1L]
+            val intercept = support - row.get(keys.embed).inMeters()
+            val minimum = row.get(keys.minimumDepth).inMeters()
+            val relief = row.get(keys.roundedDepth).inMeters()
+            var nextPoint = 0
+            var nextLoop = 0
+
+            fun vertex(x: Int, y: Int, front: Boolean): Int {
+                val target = if (front) near else far
+                val index = y * stride + x
+                if (target[index] > 0) return target[index] - 1
+                val depth = if (!front) 0.0 else {
+                    var sum = 0
+                    var count = 0
+                    for (yy in y - 1..y) for (xx in x - 1..x) {
+                        if (!active(xx, yy)) continue
+                        sum += heights[yy * width + xx].toInt() and 255
+                        count++
+                    }
+                    val amount = if (count == 0) 0.0 else sum.toDouble() / count / 255.0
+                    minimum + relief * amount
+                }
+                val sampleX = Math.addExact(originX, x.toLong()).toDouble()
+                val sampleY = Math.addExact(originY, y.toLong()).toDouble()
+                val a = cameraZ + (py - sampleY) / (ppm * cosTilt)
+                val z = (a + tanTilt * (intercept + depth)) / (1.0 - tanTilt * slope)
+                val point = nextPoint++
+                xyz[3 * point] = ((px - sampleX) / ppm).toFloat()
+                xyz[3 * point + 1] = (intercept + slope * z + depth).toFloat()
+                xyz[3 * point + 2] = z.toFloat()
+                target[index] = point + 1
+                return point
+            }
+
+            fun quad(a: Int, b: Int, c: Int, d: Int) {
+                loops[nextLoop++] = a
+                loops[nextLoop++] = b
+                loops[nextLoop++] = c
+                loops[nextLoop++] = d
+            }
+
+            for (y in 0 until height) {
+                DescriptorRowAccess.check(values)
+                for (x in 0 until width) {
+                    if (!active(x, y)) continue
+                    val a = vertex(x, y, true)
+                    val b = vertex(x + 1, y, true)
+                    val c = vertex(x + 1, y + 1, true)
+                    val d = vertex(x, y + 1, true)
+                    val e = vertex(x, y, false)
+                    val f = vertex(x + 1, y, false)
+                    val g = vertex(x + 1, y + 1, false)
+                    val h = vertex(x, y + 1, false)
+                    quad(a, b, c, d)
+                    quad(h, g, f, e)
+                    if (!active(x, y - 1)) quad(a, e, f, b)
+                    if (!active(x + 1, y)) quad(b, f, g, c)
+                    if (!active(x, y + 1)) quad(c, g, h, d)
+                    if (!active(x - 1, y)) quad(d, h, e, a)
+                }
+            }
+            check(nextPoint == pointCount && nextLoop == loopCount)
+            val points = object : AbstractList<Vec3>() {
+                override val size get() = pointCount
+                override fun get(index: Int): Vec3 {
+                    val offset = 3 * index
+                    return Vec3.preservingSignedZero(xyz[offset].toDouble(), xyz[offset + 1].toDouble(), xyz[offset + 2].toDouble())
+                }
+            }
+            val polygons = object : AbstractList<List<Int>>() {
+                override val size get() = faces
+                override fun get(index: Int): List<Int> {
+                    val offset = 4 * index
+                    return listOf(loops[offset], loops[offset + 1], loops[offset + 2], loops[offset + 3])
+                }
+            }
+
+            for (target in outputs) {
+                val part = stock.mesh(target.role, points, polygons, listOf("gilt"), smooth = true)
+                art.details.editOwnedGeometry(SpecList.of(part), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+                    require(coordinates == NativeCoordinatePolicy.Metres)
+                    with(ThroneNativeApi(plan, origin)) {
+                        val objectRef = meshes.single()
+                        set(objectRef, text("actual_source_numeric_carving"), bool(true))
+                        set(objectRef, text("source_original_sha256"), text(originalImage))
+                        val range = list(number(minimum), number(minimum + relief))
+                        set(objectRef, text("actual_relief_depth_range_m"), ref(range))
+                        set(objectRef, text("no_source_photo_shader"), bool(true))
+                        val data = mesh(objectRef)
+                        target.reflection.axis?.let { axis ->
+                            plan.forEachApi(origin, read(data, "vertices")) { vertex ->
+                                val point = read(vertex, "co")
+                                write(point, axis, ref(call(read(point, axis), "__neg__")))
+                            }
+                            call(data, "update")
+                        }
+                    }
+                })
+            }
+        }
+    }
+
+    private fun inflateExact(encoded: String, size: Int, digest: String): ByteArray {
+        val raw = ByteArray(size)
+        InflaterInputStream(ByteArrayInputStream(Base64.getDecoder().decode(encoded))).use { stream ->
+            require(stream.readNBytes(raw, 0, raw.size) == raw.size && stream.read() == -1) {
+                "Throne relief grid differs from its measured dimensions"
+            }
+        }
+        require(MessageDigest.isEqual(MessageDigest.getInstance("SHA-256").digest(raw), HexFormat.of().parseHex(digest))) {
+            "Throne relief grid differs from its declared SHA-256"
+        }
+        return raw
+    }
+}

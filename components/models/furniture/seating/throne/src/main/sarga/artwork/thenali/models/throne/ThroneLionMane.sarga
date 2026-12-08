@@ -1,0 +1,232 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** Each sculpted front lock uses its original ordered guide, width profile and groove identity. */
+class ThroneFrontManeLockGeometry : ConfigurationSchema() {
+    val path = required("path", ListType(throneMetreTriple, minimum = 2L))
+    val widths = required("widths", ListType(throneMetres, minimum = 2L))
+    val normal = required("normal", ListType(throneNumber, minimum = 3L, maximum = 3L))
+    val depth = required("depth", throneMetres)
+    val guide = required("source_guide_index", IntegerType())
+    val side = required("mirror_side", IntegerType(-1L, 1L))
+    val mouth = optional("follow_mouth_registration", BooleanType())
+    val grooves = optional("groove_count_override", IntegerType(1L))
+
+    init { metadata("guide_origin") }
+}
+
+/** Front strands root in actual anatomy before easing to their authored paths at the ends. */
+class ThroneFrontManeFitGeometry : ConfigurationSchema() {
+    val embed = required("embed_m", throneMetres)
+    val lift = required("free_tip_lift_m", throneMetres)
+    val grooveCount = required("groove_count", IntegerType(1L))
+    val grooveDepth = required("groove_depth_m", throneMetres)
+    val rayY = required("ray_origin_y_m", throneMetres)
+    val fallback = required("fallback_depth_m", throneMetres)
+    val nearestLimit = required("root_nearest_maximum_m", throneMetres)
+    val rootTolerance = required("root_embed_tolerance_m", throneMetres)
+    val round = required("round_cross_section", BooleanType())
+    val tipDepth = required("tip_depth_minimum_fraction", throneNumber)
+    val across = required("cross_section_samples", IntegerType(1L))
+    val patina = required("groove_recess_patina_gain", throneNumber)
+    val transition = required("front_guide_depth_transition_fraction", throneNumber)
+
+    init { metadata("support_policy", "front_depth_policy", "dense_layer_policy") }
+}
+
+/** The rear mane uses a staggered polar layout projected against the current cranium. */
+class ThroneRearManeGeometry : ConfigurationSchema() {
+    private val degree = throneNumber
+    val azimuth = required("azimuth_range_deg", ListType(degree, minimum = 2L, maximum = 2L))
+    val starts = required("polar_starts_deg", ListType(degree, minimum = 1L))
+    val length = required("polar_length_deg", degree)
+    val columns = required("locks_per_row", IntegerType(1L))
+    val samples = required("path_samples", IntegerType(2L))
+    val wave = required("wave_deg", degree)
+    val lift = required("surface_lift_m", throneMetres)
+    val embed = required("surface_embed_m", throneMetres)
+    val freeTip = required("free_tip_lift_m", throneMetres)
+    val width = required("maximum_width_m", throneMetres)
+    val depth = required("depth_m", throneMetres)
+    val grooves = required("groove_count", IntegerType(1L))
+    val grooveDepth = required("groove_depth_m", throneMetres)
+    val coverage = required("minimum_ray_hit_fraction", throneNumber)
+    val projection = required("surface_projection_distance_m", throneMetres)
+    val rowLift = required("row_lift_m", ListType(throneMetres, minimum = 1L))
+    val phase = required("alternate_row_phase_fraction", throneNumber)
+    val across = required("cross_section_samples", IntegerType(1L))
+    val tipDepth = required("tip_depth_minimum_fraction", throneNumber)
+
+    init { metadata("policy") }
+}
+
+internal class ThroneManeFields(values: SchemaScope) {
+    private val type = RecordType(ThroneRearManeGeometry::class)
+    val rear = values.required("rear_mane_geometry", type)
+    val keys get() = type.schema
+}
+
+internal data class ThroneManeSweep(
+    val widths: List<Double>,
+    val normal: Vec3,
+    val depth: Double,
+    val across: Int,
+    val minimumTipDepth: Double,
+    val grooves: Long,
+    val grooveDepth: Double,
+    val patina: Double?,
+)
+internal data class ThroneFrontManeTrace(val guide: Vec3, val ease: Double, val lift: Double)
+internal data class ThroneRearManeTrace(val guide: Vec3, val normal: Vec3, val lift: Double)
+internal data class ThroneFrontManeRoot(val part: ArtworkObject, val columns: Int)
+internal data class ThroneLionManeParts(val all: List<ArtworkObject>, val front: List<ThroneFrontManeRoot>)
+
+/**
+ * The front path starts with an actual head ray or a nearest skin match at
+ * the root. The rear wraps follow the ellipsoid guides and their actual
+ * normal hits on the same closed head. Both use the measured swept skins.
+ */
+internal class ThroneLionMane(
+    private val construction: ThroneConstructionAccess,
+    private val fields: ThroneManeFields,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val rear = values[fields.rear].value
+    private val keys = fields.keys
+    private val leafAcross = resolution.get(resolutionKeys.leafAcross)
+
+    fun members(name: String, anatomy: ConfigurationRecord, anatomyKeys: ThroneLionAnatomy): List<ThroneOrnamentMember> =
+        buildList {
+            for (index in anatomy.get(anatomyKeys.maneLocks).indices) add(ThroneOrnamentMember("$name.flowing_mane_$index", "gilt"))
+            for (row in rear.get(keys.starts).indices) for (column in 0L until rear.get(keys.columns)) {
+                add(ThroneOrnamentMember("$name.rear_mane.$row.${column.twoDigits()}", "gilt"))
+            }
+        }
+
+    suspend fun build(name: String, head: ArtworkObject, anatomy: ConfigurationRecord, a: ThroneLionAnatomy,
+        registration: ThroneRegisteredFace): ThroneLionManeParts {
+        val front = front(name, head, anatomy, a, registration)
+        val rear = rear(name, head, anatomy, a)
+        return ThroneLionManeParts(front.map { it.part } + rear, front)
+    }
+
+    private suspend fun front(name: String, head: ArtworkObject, anatomy: ConfigurationRecord, a: ThroneLionAnatomy,
+        registration: ThroneRegisteredFace): List<ThroneFrontManeRoot> {
+        val fit = anatomy.get(a.maneFit)
+        val k = a.maneFitKeys
+        require(fit.get(k.round))
+        val across = Math.toIntExact(maxOf(leafAcross, fit.get(k.across)))
+        val transition = fit.get(k.transition).value
+        require(transition > 0.0)
+        val roots = ArrayList<ThroneFrontManeRoot>()
+        val keys = a.lockKeys
+        for ((ordinal, source) in anatomy.get(a.maneLocks).withIndex()) {
+            DescriptorRowAccess.check(values)
+            val guides = source.get(keys.path)
+            val widths = source.get(keys.widths).map { it.inMeters() }
+            require(guides.count == widths.size.toLong())
+            val adjust = source.getOrNull(keys.mouth) ?: false
+            val offset = if (adjust) registration.skin else null
+            val trace = guides.mapIndexed { station, row ->
+                val t = station.toDouble() / (guides.count - 1L)
+                val u = minOf(1.0, t / transition)
+                val point = Vec3(row[0L].inMeters() + (offset?.mouthX ?: 0.0), row[1L].inMeters(),
+                    row[2L].inMeters() + (offset?.mouthZ ?: 0.0))
+                ThroneFrontManeTrace(point, u * u * (3.0 - 2.0 * u), fit.get(k.lift).inMeters() * sin(PI * t))
+            }
+            val normal = source.get(keys.normal).let { Vec3(it[0L].value, it[1L].value, it[2L].value) }
+            val mesh = stock.blankMesh("$name.flowing_mane_$ordinal")
+            val sweep = ThroneManeSweep(widths, normal, source.get(keys.depth).inMeters(), across,
+                fit.get(k.tipDepth).value, source.getOrNull(keys.grooves) ?: fit.get(k.grooveCount),
+                fit.get(k.grooveDepth).inMeters(), fit.get(k.patina).value)
+            native(head, mesh) { fitOwner, target, fitting ->
+                fitting.front(fitOwner, target, trace, sweep, fit.get(k.rayY).inMeters(), fit.get(k.fallback).inMeters(),
+                    fit.get(k.nearestLimit).inMeters(), fit.get(k.embed).inMeters(), source.get(keys.guide), source.get(keys.side))
+            }
+            roots.add(ThroneFrontManeRoot(mesh, across + 1))
+        }
+        return roots
+    }
+
+    private suspend fun rear(name: String, head: ArtworkObject, anatomy: ConfigurationRecord,
+        a: ThroneLionAnatomy): List<ArtworkObject> {
+        val cranium = anatomy.get(a.cranium).first()
+        val key = a.volumeKeys
+        val centre = cranium.get(key.centre).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()).storedNative() }
+        val radii = cranium.get(key.radii).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()).storedNative() }
+        val range = rear.get(keys.azimuth)
+        val low = range[0L].value
+        val high = range[1L].value
+        val columns = rear.get(keys.columns)
+        val samples = rear.get(keys.samples)
+        val starts = rear.get(keys.starts)
+        val rowLifts = rear.get(keys.rowLift)
+        require(starts.count == rowLifts.count)
+        val length = rear.get(keys.length).value
+        val wave = Math.toRadians(rear.get(keys.wave).value)
+        val phase = rear.get(keys.phase).value
+        val lift = rear.get(keys.lift).inMeters()
+        val embed = rear.get(keys.embed).inMeters()
+        val tip = rear.get(keys.freeTip).inMeters()
+        val maximum = rear.get(keys.width).inMeters()
+        val across = Math.toIntExact(maxOf(12L, rear.get(keys.across)))
+        val parts = ArrayList<ArtworkObject>()
+        for ((row, polarStart) in starts.withIndex()) for (column in 0L until columns) {
+            DescriptorRowAccess.check(values)
+            val azimuth = Math.toRadians(low + (column + 0.5 + (row % 2) * phase) * (high - low) / columns)
+            val rowLift = rowLifts[row].inMeters()
+            val trace = (0L until samples).map { index ->
+                val t = index.toDouble() / (samples - 1L)
+                val polar = Math.toRadians(polarStart.value + length * t)
+                val az = azimuth + wave * sin(t * 2.0 * PI)
+                val step = Vec3(sin(polar) * cos(az), sin(polar) * sin(az), cos(polar)).storedNative()
+                val guide = centre.plusNative(Vec3(radii.x * step.x, radii.y * step.y, radii.z * step.z))
+                val normal = Vec3(step.x / radii.x, step.y / radii.y, step.z / radii.z).unitNative()
+                ThroneRearManeTrace(guide, normal, lift - embed + (rowLift + tip) * sin(PI * t))
+            }
+            val widths = (0L until samples).map {
+                val t = it.toDouble() / (samples - 1L)
+                maximum * maxOf(0.008, sin(PI * t).pow(0.65))
+            }
+            val normal = Vec3(cos(azimuth), sin(azimuth), 0.1).unitNative()
+            val sweep = ThroneManeSweep(widths, normal, rear.get(keys.depth).inMeters(), across,
+                rear.get(keys.tipDepth).value, rear.get(keys.grooves), rear.get(keys.grooveDepth).inMeters(), null)
+            val part = stock.blankMesh("$name.rear_mane.$row.${column.twoDigits()}")
+            native(head, part) { fitOwner, target, fitting ->
+                fitting.rear(fitOwner, target, trace, sweep, rear.get(keys.projection).inMeters(), rear.get(keys.coverage).value)
+            }
+            parts.add(part)
+        }
+        return parts
+    }
+
+    private suspend fun native(head: ArtworkObject, part: ArtworkObject,
+        fit: (ThroneBlenderObjectRef, ThroneBlenderObjectRef, ThroneManeNative) -> Unit) {
+        art.details.editOwnedGeometry(SpecList.of(head, part), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = ThroneNativeApi(plan, origin)
+            fit(meshes[0], meshes[1], ThroneManeNative(native, stock.giltFinishAttribute))
+        })
+    }
+}

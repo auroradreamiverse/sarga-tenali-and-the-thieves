@@ -1,0 +1,406 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeasuredEdgeFinishSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BoxSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBeadBatchMembers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricBeadBatchSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricEllipsoidSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RawBasisPrismSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Size3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.math.BigInteger
+
+internal val throneLocalSpace = CoordinateSpaceId("local")
+internal val throneClosedFinish = ClosedMeshFinish(Length.meters(1e-7), Length.meters(1e-7), 1e-12)
+
+class ThroneSampling : ConfigurationSchema() {
+    val round = required("round_segments", IntegerType(3L))
+    val smallSegments = required("small_segments", IntegerType(3L))
+    val smallRings = required("small_rings", IntegerType(2L))
+    val beadSegments = required("bead_segments", IntegerType(3L))
+    val beadRings = required("bead_rings", IntegerType(2L))
+    val bevel = required("bevel_segments", IntegerType(1L))
+    val leafSamples = required("leaf_length_samples", IntegerType(2L))
+    val leafAcross = required("leaf_width_samples", IntegerType(1L))
+    val curve = required("curve_resolution", IntegerType(1L))
+    val sculptSegments = required("sculpt_segments", IntegerType(3L))
+    val sculptRings = required("sculpt_rings", IntegerType(2L))
+    val arch = required("arch_segments", IntegerType(3L))
+    val armCorner = required("arm_border_corner_samples", IntegerType(1L))
+    val footProfile = required("foot_profile_samples_per_interval", IntegerType(1L))
+    val footPetalSamples = required("foot_petal_length_samples", IntegerType(2L))
+    val footPetalAcross = required("foot_petal_width_samples", IntegerType(1L))
+}
+
+/** The accepted saved conductor material consumes the same vertex-domain float as the source. */
+class ThroneGiltFinish : ConfigurationSchema() {
+    val attribute = required("attribute", StringType(1L))
+    val type = required("type", StringType(1L))
+    val domain = required("domain", StringType(1L))
+    val minimum = required("minimum", throneNumber)
+    val maximum = required("maximum", throneNumber)
+    val defaultValue = required("default_missing_value", throneNumber)
+    val gildingValue = required("gilding_value", throneNumber)
+    val deepRecess = required("deep_recess_value", throneNumber)
+
+    init { metadata("policy") }
+}
+
+internal data class ThroneLatheStation(val radius: Double, val z: Double)
+
+/** Create the measured solid and curve declarations under the throne's exact native roles. */
+internal class ThroneNativeStock(
+    private val art: BlenderArtwork,
+    private val root: OwnedCollectionRef,
+    private val materials: Map<String, ArtworkMaterial>,
+    sampling: ConfigurationRecord,
+    keys: ThroneSampling,
+    private val gilt: ConfigurationRecord,
+    private val giltKeys: ThroneGiltFinish,
+    private val role: (String) -> CollectionFamilyRole,
+) {
+    private val appearance = DescriptorRowAccess.context(art.measurements)
+    private val registry = requireNotNull(appearance.registry)
+    private val bevelSegments = nativeInteger(sampling.get(keys.bevel))
+    private val curveResolution = nativeInteger(sampling.get(keys.curve))
+    val round = sampling.get(keys.round)
+    val smallSegments = sampling.get(keys.smallSegments)
+    val smallRings = sampling.get(keys.smallRings)
+    val beadSegments = sampling.get(keys.beadSegments)
+    val beadRings = sampling.get(keys.beadRings)
+    private val objects = LinkedHashMap<String, ArtworkObject>()
+    private val stones = LinkedHashMap<String, ArtworkObject>()
+
+    fun owned(name: String): ArtworkObject = objects.getValue(name)
+    fun registeredStones(): List<Pair<String, ArtworkObject>> = stones.entries.map { it.key to it.value }
+    fun ownedInOrder(names: Set<String>): List<Pair<String, ArtworkObject>> {
+        require(objects.keys.containsAll(names)) { "A throne support role has not been constructed" }
+        return objects.entries.filter { it.key in names }.map { it.key to it.value }
+    }
+    val giltFinishAttribute get() = gilt.get(giltKeys.attribute)
+    val giltDeepRecess get() = gilt.get(giltKeys.deepRecess).value
+
+    private fun register(name: String, result: ArtworkObject, surface: String): ArtworkObject {
+        require(objects.putIfAbsent(name, result) == null) { "Throne member '$name' was created twice" }
+        if (name.endsWith(".stone") && surface in listOf("emerald", "ruby")) stones[name] = result
+        return result
+    }
+
+    val artwork get() = art
+
+    /**
+     * Finish each surviving native mesh in construction order. The fitted
+     * heads and front mane caps only need an outward winding. Ordinary
+     * surfaces also receive the original seam weld and degenerate-edge
+     * dissolve. Leave editable curve members in their own native data.
+     */
+    suspend fun finishSurfaces(members: List<ThroneOrnamentMember>) {
+        val retained = members.filterNot { it.temporary }.associateBy { it.role }
+        for (batch in objects.entries.filter { retained[it.key]?.curve == false }.chunked(32)) {
+            val names = batch.map { it.key }
+            val parts = batch.map { it.value }
+            art.details.editOwnedGeometry(SpecList.inline(parts), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+                require(coordinates == NativeCoordinatePolicy.Metres)
+                val native = ThroneNativeApi(plan, origin)
+                for ((index, target) in meshes.withIndex()) {
+                    val name = names[index]
+                    when {
+                        name.endsWith(".reference_fitted_head") ||
+                            name.startsWith("sculpture.arm_head.") && name.endsWith(".anatomical_sculpture") ||
+                            name.contains(".flowing_mane_") -> native.orientSolid(target)
+                        else -> native.cleanSurface(target)
+                    }
+                }
+            })
+        }
+    }
+
+    /**
+     * The centre-size box recipe retains the original ordered corners and
+     * metric face chart. Keep the bevel and weighted normals editable.
+     */
+    suspend fun box(stock: ThroneStockBox, surface: String = "gilt"): ArtworkObject {
+        val spec = BoxSpec.CentreSize(point(stock.centre), size(stock.size))
+        val part = art.solids.box(spec).use { recipe -> art.create(recipe.withMaterial(materials.getValue(surface)), role(stock.role), root) }
+        bevel(part, stock.bevel)
+        stock.patina?.let { markRecess(part, it) }
+        return register(stock.role, part, surface)
+    }
+
+    suspend fun bevel(part: ArtworkObject, radius: Double) {
+        if (radius == 0.0) return
+        art.details.finishEdges(part, MeasuredEdgeFinishSpec(length(radius), bevelSegments,
+            ArtistValues.literal("Owned measured edge profile"), ArtistValues.literal("Preserve planar normal field")))
+    }
+
+    /**
+     * The graduated arch band starts from ordered face loops and a native material
+     * slot for each face. Recalculate normals and create the source's dominant-axis
+     * metric chart on the live mesh before adding its editable bevel.
+     */
+    suspend fun mesh(name: String, vertices: List<Vec3>, faces: List<List<Int>>, surfaces: List<String>,
+        smooth: Boolean, slot: (Int) -> Int = { 0 }): ArtworkObject {
+        val data = meshData(DescriptorRowAccess.storage(art.measurements), throneLocalSpace) {
+            vertices(vertices.size.toLong()) { index ->
+                val value = vertices[Math.toIntExact(index)]
+                Point3.meters(throneLocalSpace, value.x, value.y, value.z)
+            }
+            edges(0L) { error("Blender derives edges from the supplied face loops") }
+            faces(faces.size.toLong()) { index ->
+                val face = Math.toIntExact(index)
+                Face(faces[face], slot(face), if (smooth) FaceShade.Smooth else FaceShade.Flat)
+            }
+        }
+        val target = art.createMesh(data, throneLocalSpace, role(name), root, surfaces.map(materials::getValue))
+        art.details.editOwnedGeometry(SpecList.of(target), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = ThroneNativeApi(plan, origin)
+            native.initialMetricUv(native.mesh(meshes.single()))
+        })
+        return register(name, target, surfaces.first())
+    }
+
+    /** Use the original local basis and depth for the two un-sheared upholstery skins. */
+    suspend fun prism(name: String, outline: List<ThroneArchPoint>, depth: Double, centre: Vec3, surface: String,
+        edgeRound: Double, alongU: Vec3 = Vec3(1.0, 0.0, 0.0)): ArtworkObject {
+        val outlineSpace = CoordinateSpaceId("outline")
+        val path = SpecList.inline(outline.map { ArtistValues.point2(outlineSpace, length(it.x), length(it.z)) })
+        val spec = RawBasisPrismSpec(path, length(depth), point(centre), direction(alongU), direction(Vec3(0.0, 0.0, 1.0)))
+        val part = art.solids.prism(spec).use { art.create(it.withMaterial(materials.getValue(surface)), role(name), root) }
+        bevel(part, edgeRound)
+        return register(name, part, surface)
+    }
+
+    /** Group the exact closed pearl spheres in one mesh with the native child ordinals. */
+    suspend fun beads(name: String, centres: List<Vec3>, radius: Double, namespace: String, surface: String = "pearl"): ArtworkObject {
+        val spec = MetricBeadBatchSpec(SpecList.inline(centres.map(::point)),
+            SpecList.of(length(radius)), ArtistValues.literal(beadSegments), ArtistValues.literal(beadRings))
+        val members = MetricBeadBatchMembers(NativeName("stable_bead_index"), NativeName("aurora_child_entity_ids_json"),
+            ArtistValues.literal("$namespace.$name."))
+        val result = art.forms.metricBeadBatch(spec).use {
+            art.create(it.withMaterial(materials.getValue(surface)), role(name), root, members)
+        }
+        return register(name, result, surface)
+    }
+
+    /**
+     * Set the geometry-owned gilt finish on the actual mesh without writing
+     * material nodes or changing the owning material assignment.
+     */
+    suspend fun markRecess(part: ArtworkObject, value: Double) {
+        require(gilt.get(giltKeys.type) == "FLOAT" && gilt.get(giltKeys.domain) == "POINT")
+        require(value in gilt.get(giltKeys.minimum).value..gilt.get(giltKeys.maximum).value)
+        val name = gilt.get(giltKeys.attribute)
+        art.details.editOwnedGeometry(SpecList.of(part), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = ThroneNativeApi(plan, origin)
+            val target = meshes.single()
+            native.pointFinish(native.mesh(target), name, value)
+            native.set(target, native.text("actual_gilt_recess_finish_value"), native.number(value))
+        })
+    }
+
+    /** Retain the duplicated lathe seam and its radius-dependent chart until final cleanup. */
+    suspend fun footLathe(name: String, centre: Vec3, profile: List<ThroneLatheStation>, ratio: Double): ArtworkObject {
+        val points = SpecList.inline(profile.map { station -> MetricLatheStationSpec(length(station.radius), length(station.z)) })
+        val spec = MetricLatheSpec(point(centre), points, ArtistValues.literal(round), ArtistValues.scalar(ratio))
+        val part = art.forms.metricLathe(spec).use { recipe -> art.create(recipe.withMaterial(materials.getValue("gilt")), role(name), root) }
+        return register(name, part, "gilt")
+    }
+
+    /** The fitted leaf starts as the exact unwelded rectangular pair of source skins. */
+    suspend fun leaf(name: String, centre: Vec3, axis: Vec3, leaf: ThronePetal, samples: Long, across: Long,
+        properties: RoleProperties = RoleProperties.Empty, surface: String = "gilt"): ArtworkObject {
+        val spec = SculpturalLeafSpec(point(centre), direction(axis), length(leaf.length), length(leaf.width), length(leaf.depth),
+            length(leaf.curl), ArtistValues.literal(samples), ArtistValues.literal(across))
+        val part = art.forms.sculpturalLeaf(spec).use { recipe ->
+            art.create(recipe.withMaterial(materials.getValue(surface)), role(name), root, properties)
+        }
+        return register(name, part, surface)
+    }
+
+    suspend fun tube(name: String, points: List<Vec3>, radius: Double, cyclic: Boolean, smooth: Boolean,
+        surface: String = "gilt"): ArtworkObject {
+        val spline = if (smooth) NativeTubeSpline.AutoBezier else NativeTubeSpline.Poly
+        val path = SpecList.inline(points.map { CurveTubePointSpec(point(it)) })
+        val spec = CurveTubeSpec(path, length(radius), ArtistValues.literal(cyclic), curveResolution, ArtistValues.literal(spline))
+        val part = art.forms.curveTube(spec).use { recipe ->
+            art.create(recipe.withMaterial(materials.getValue(surface)), role(name), root)
+        }
+        return register(name, part, surface)
+    }
+
+    suspend fun ellipsoid(name: String, centre: Vec3, radii: Vec3, segments: Long = smallSegments,
+        rings: Long = smallRings, surface: String = "gilt"): ArtworkObject {
+        val spec = MetricEllipsoidSpec(point(centre), size(radii), ArtistValues.literal(segments), ArtistValues.literal(rings))
+        val part = art.forms.metricEllipsoid(spec).use { recipe ->
+            art.create(recipe.withMaterial(materials.getValue(surface)), role(name), root)
+        }
+        return register(name, part, surface)
+    }
+
+    /** Rotate the toe's owned data around its physical centre while keeping identity object transforms. */
+    suspend fun rotateToe(part: ArtworkObject, centre: Vec3, radians: Double) {
+        art.details.editOwnedGeometry(SpecList.of(part), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            with(ThroneNativeApi(plan, origin)) {
+                val point = vector(centre)
+                val inverse = call(point, "__neg__")
+                val translation = qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation")
+                val fromOrigin = plan.callApi(origin, translation, arguments(listOf(ref(point))))
+                val toOrigin = plan.callApi(origin, translation, arguments(listOf(ref(inverse))))
+                val rotation = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Rotation"),
+                    arguments(listOf(number(radians), integer(4L), text("Z"))))
+                val pose = call(call(fromOrigin, "__matmul__", ref(rotation)), "__matmul__", ref(toOrigin))
+                val data = mesh(meshes.single())
+                call(data, "transform", ref(pose))
+                call(data, "update")
+            }
+        })
+    }
+
+    /**
+     * The floral motif holds its geometry in the measured local frame.
+     * Assign the source object matrix in Blender so its mesh and curve
+     * coordinates remain local and any pre-existing frame is retained.
+     */
+    suspend fun placeFrame(parts: List<ArtworkObject>, centre: Vec3, tangent: Vec3, normalOut: Vec3) {
+        art.details.editOwnedGeometry(SpecList.inline(parts), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            with(ThroneNativeApi(plan, origin)) {
+                val u = vector(tangent)
+                val normalized = call(u, "normalized")
+                val n = vector(normalOut)
+                val v = call(n, "cross", ref(normalized))
+                val negative = call(n, "__neg__")
+                val o = vector(centre)
+                val rows = (0..2).map { index ->
+                    tuple(ref(item(normalized, index)), ref(item(negative, index)), ref(item(v, index)), ref(item(o, index)))
+                } + tuple(number(0.0), number(0.0), number(0.0), number(1.0))
+                val matrix = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix"),
+                    arguments(listOf(tuple(*rows.toTypedArray()))))
+                for (target in meshes) {
+                    val pose = call(matrix, "__matmul__", ref(read(target, "matrix_world")))
+                    write(target, "matrix_world", ref(pose))
+                }
+            }
+        })
+    }
+
+    /** Rotate a local flower whorl's mesh data before applying the measured object frame. */
+    suspend fun rotateFlower(parts: List<ArtworkObject>, degrees: Double) {
+        art.details.editOwnedGeometry(SpecList.inline(parts), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            with(ThroneNativeApi(plan, origin)) {
+                val rotation = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Rotation"),
+                    arguments(listOf(number(Math.toRadians(degrees)), integer(4L), text("Y"))))
+                for (target in meshes) {
+                    val data = mesh(target)
+                    call(data, "transform", ref(rotation))
+                    call(data, "update")
+                }
+            }
+        })
+    }
+
+    /** Apply the measured recess tool's local Y rotation, followed by its radial translation. */
+    suspend fun poseRecessTool(tool: ArtworkObject, centre: Vec3, radians: Double) {
+        art.details.editOwnedGeometry(SpecList.of(tool), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            with(ThroneNativeApi(plan, origin)) {
+                val rotation = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Rotation"),
+                    arguments(listOf(number(radians), integer(4L), text("Y"))))
+                val offset = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation"),
+                    arguments(listOf(ref(vector(centre)))))
+                val transform = call(offset, "__matmul__", ref(rotation))
+                val data = mesh(meshes.single())
+                call(data, "transform", ref(transform))
+                call(data, "update")
+            }
+        })
+    }
+
+    /**
+     * Allocate the destination's admitted mesh separately. Capture from the
+     * live front object into that exact datablock and reflect its baked world
+     * geometry about the raked back plane. The front source remains editable.
+     */
+    suspend fun reflectOntoRear(source: ThroneOrnamentMember, arch: ThroneArchStock) {
+        val name = "rear.${source.role}"
+        val destination = blankMesh(name, source.material)
+        art.details.editOwnedGeometry(SpecList.of(owned(source.role), destination),
+            OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+                require(coordinates == NativeCoordinatePolicy.Metres)
+                val sourceObject = meshes[0]
+                val targetObject = meshes[1]
+                with(ThroneNativeApi(plan, origin)) {
+                    val targetData = mesh(targetObject)
+                    copyOwnedMeshContents(sourceObject, targetData, source.curve)
+                    val pose = read(sourceObject, "matrix_world")
+                    call(targetData, "transform", ref(pose))
+                    reflectWorldY(targetData, arch.back, arch.rake, arch.seatTop)
+                    if (source.role == "arch.pearl_border.0") {
+                        val key = text("aurora_child_entity_ids_json")
+                        set(targetObject, key, ref(item(sourceObject, key)))
+                    }
+                }
+            })
+    }
+
+    /** Allocate an owned mesh whose contents are supplied by a following native construction plan. */
+    suspend fun blankMesh(name: String, surface: String = "gilt"): ArtworkObject {
+        val storage = DescriptorRowAccess.storage(art.measurements)
+        val empty = meshData(storage, throneLocalSpace) {
+            vertices(0L) { error("Native construction supplies the vertices") }
+            edges(0L) { error("Native construction supplies the edges") }
+            faces(0L) { error("Native construction supplies the faces") }
+        }
+        val target = art.createMesh(empty, throneLocalSpace, role(name), root, listOf(materials.getValue(surface)))
+        return register(name, target, surface)
+    }
+
+    private fun direction(axis: Vec3) =
+        ArtistValues.scalarVector3(ArtistValues.scalar(axis.x), ArtistValues.scalar(axis.y), ArtistValues.scalar(axis.z))
+
+    private fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, appearance)
+    private fun nativeInteger(value: Long) = ArtistValues.literal(NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(value))),
+        Types.nativeIntegerAssignment, registry, appearance)
+    private fun point(value: Vec3) = ArtistValues.literal(Point3.meters(throneLocalSpace, value.x, value.y, value.z),
+        Types.point3, registry, appearance)
+    private fun size(value: Vec3) = ArtistValues.literal(Size3(Length.meters(value.x), Length.meters(value.y), Length.meters(value.z)),
+        Types.size3, registry, appearance)
+}
