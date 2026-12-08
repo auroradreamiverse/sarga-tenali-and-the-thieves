@@ -14,7 +14,7 @@ sarga {
         providerClass.set("artwork.thenali.textures.roof_timber_grain_texture.RoofTimberGrainProvider")
         extensions.add(GradleExtensions.project(
             "artwork.thenali.textures.roof_timber_grain_texture.RoofTimberGrainLibrary",
-            "artwork.thenali.roof-timber-grain-texture", "1.0.0",
+            "artwork.thenali.court-roof-timber-grain-texture", "1.0.0",
         ))
     }
 }
