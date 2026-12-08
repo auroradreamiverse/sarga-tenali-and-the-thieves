@@ -1,174 +1,242 @@
 package artwork.thenali.models.pillar_bottom_rim
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.blender.assembly.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamilyNativeNamePolicy
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
-// [TEN045-01] Original complete schema, exact saved Materials, unused reference port and single owned output.
-class PillarBottomBand : ArtistBlenderComponent<PillarBottomBandSchema>(PillarBottomBandSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-pillar-bottom-rim", "1.0.0")
-    private val stoneInput = materialInput("stone", source = ComponentOutputRef("tenali-stone-material", "1.0.0", "material"), cardinality = Cardinality.exactly(1L))
-    private val goldInput = materialInput("gold", source = ComponentOutputRef("tenali-gold-material", "1.0.0", "material"), cardinality = Cardinality.exactly(1L))
-    val in_source_0 = input(
-        "approved-source-0",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/4c96c867bfb7a2c3-board-9-FCACF.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
-    // [TEN045-02] Authored root counts remain source properties, with original numeric kinds; parts have no parameter snapshot/version.
-    private val root = componentRoot(from(schema.name), roleProperties(
-        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-bottom-rim")),
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)),
-        property("aurora_component_type", NativeMetadataType.Text, constant("model")), snapshot,
-        property("aurora_oval_count", NativeMetadataType.SourceNumeric, from(schema.geometryOvalCountTotal)),
-        property("aurora_bead_count", NativeMetadataType.SourceNumeric, from(schema.geometryBeadCount))))
-    // [TEN045-04] [TEN045-05] Pure frozen role declarations retain exact native/property identities and regional material ownership.
-    private fun partProperties(name: ValueBinding<String>, region: String) = roleProperties(
-        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-pillar-bottom-rim")),
-        property("aurora_component_type", NativeMetadataType.Text, constant("model")),
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId) + constant(".") + name),
-        property("aurora_role", NativeMetadataType.Text, name),
-        property("aurora_material_region", NativeMetadataType.Text, constant(region)))
-    private val mouldingRoles = mapOf(
-        "lower_stepped_capping" to role("lower", nativeName = constant("lower_stepped_capping"), dataName = constant("lower_stepped_capping"), properties = partProperties(constant("lower_stepped_capping"), "gold")),
-        "upper_ogee_capping" to role("upper", nativeName = constant("upper_ogee_capping"), dataName = constant("upper_ogee_capping"), properties = partProperties(constant("upper_ogee_capping"), "gold")))
-    private val backingRole = role("backing", nativeName = constant("recessed_gold_backing"), dataName = constant("recessed_gold_backing"), properties = partProperties(constant("recessed_gold_backing"), "gold"))
-    private val cutterRole = role("window-cutter", nativeName = constant("temporary_oval_windows"), dataName = constant("temporary_oval_windows"), properties = partProperties(constant("temporary_oval_windows"), "gold"))
-    private val wireRoles = (0L..3L).associateWith { face ->
-        roleFamily("wires_$face", schema.geometryOvalFaceCentersUM, rowBindings(schema.geometryOvalFaceCentersUM.elementType) {
-            val name = indexedName(constant("rounded_oval_frame_${face}_"), rowIndex())
-            roleRow(nativeName = name, dataName = name, properties = partProperties(name, "gold"))
-        })
-    }
-    private val surroundRoles = (0L..3L).associateWith { face ->
-        roleFamily("surrounds_$face", schema.geometryOvalFaceCentersUM, rowBindings(schema.geometryOvalFaceCentersUM.elementType) {
-            val name = indexedName(constant("integral_window_surround_${face}_"), rowIndex())
-            roleRow(nativeName = name, dataName = name, properties = partProperties(name, "gold"))
-        })
-    }
-    private val insetRoles = (0L..3L).associateWith { face ->
-        roleFamily("insets_$face", schema.geometryOvalFaceCentersUM, rowBindings(schema.geometryOvalFaceCentersUM.elementType) {
-            val name = indexedName(constant("polished_stone_inset_${face}_"), rowIndex())
-            roleRow(nativeName = name, properties = partProperties(name, "stone"))
-        })
-    }
-    // Original complete schema fixes eight centre entries, hence exactly seven adjacent gaps per face.
-    private val leafRoles = (0L..3L).associateWith { face ->
-        roleFamily("leaves_$face", constant(7L), indexBindings {
-            val name = indexedName(constant("central_acanthus_leaf_${face}_"), indexValue())
-            roleRow(nativeName = name, dataName = name, properties = partProperties(name, "gold"))
-        })
-    }
-    private val scrollRoles = (0L..3L).associateWith { face ->
-        listOf(-1L, 1L).associateWith { side ->
-            roleFamily("scrolls_${face}_$side", constant(7L), indexBindings {
-                val name = indexedName(constant("cast_acanthus_scroll_${face}_"), indexValue()) + constant("_$side")
-                roleRow(nativeName = name, dataName = name, properties = partProperties(name, "gold"))
-            })
-        }
-    }
-    private val beadPrototypeRole = role("bead-prototype", nativeName = constant("bead_0000"), properties = partProperties(constant("bead_0000"), "gold"))
-    private val beadRoles = roleFamily("beads", schema.beadWorkCount, nativeNamePolicy = NativeCopyAutomatic, rows = indexBindings {
-        val name = indexedName(constant("bead_"), indexValue(), minimumDigits = 4L)
-        roleRow(properties = partProperties(name, "gold"))
-    })
-    private val bandOutput = output("bottom_band", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.pillar.bottom_band")), cardinality = Cardinality.exactly(1L))
+internal const val pillarRimComponent = "tenali-court-pillar-bottom-rim"
+internal const val pillarRimVersion = "1.0.0"
+private const val pillarRimEntity = "tenali.pillar.bottom_band"
+private const val pillarRimName = "Tenali pillar bottom_band"
 
+private data class RimMember(val role: String, val region: String = "gold", val dataName: String = role)
+
+/** Keep the order of the solid native parts and the one bead prototype. */
+private fun rimMembers(values: Measurements, schema: PillarBottomMeasured): List<RimMember> = buildList {
+    val geometry = values[schema.geometry].value
+    val measures = schema.geometryFields
+    val ovals = geometry.get(measures.ovalFaceCentresM).size
+    add(RimMember("lower_stepped_capping"))
+    add(RimMember("upper_ogee_capping"))
+    add(RimMember("recessed_gold_backing"))
+
+    for (face in 0..3) for (index in 0 until ovals) {
+        add(RimMember("rounded_oval_frame_${face}_$index"))
+        add(RimMember("integral_window_surround_${face}_$index"))
+        add(RimMember("polished_stone_inset_${face}_$index", region = "stone", dataName = "Sphere"))
+    }
+    for (face in 0..3) for (index in 0 until ovals - 1) {
+        add(RimMember("cast_acanthus_scroll_${face}_${index}_-1"))
+        add(RimMember("cast_acanthus_scroll_${face}_${index}_1"))
+        add(RimMember("central_acanthus_leaf_${face}_$index"))
+    }
+    add(RimMember("bead_0000", dataName = "Sphere"))
+}
+
+/** Declare the fixed physical names on the band's independently authored parts. */
+private fun rimRoles(schema: PillarBottomMeasured) = RoleFamily("pillar-bottom-band-members", { values ->
+    val members = rimMembers(values, schema)
+    val seed = indexBindings { roleRow(constant("rim-seed"), constant("rim-seed")) }
+    DescriptorRowAccess.indexed(constant(members.size.toLong()), seed)(values).mapIndexedValues { index, _ ->
+        val part = members[Math.toIntExact(index)]
+        roleRow(constant("$pillarRimEntity.${part.role}"), constant(part.role), rimProperties(part.role, part.region),
+            dataName = constant(part.dataName))
+    }
+}, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
+
+/** The remaining beads share the prototype mesh and retain Blender's automatic copy naming. */
+private fun rimBeadCopies(schema: PillarBottomMeasured) = RoleFamily("pillar-bottom-band-bead-copies", { values ->
+    val count = values[schema.geometry].value.get(schema.geometryFields.beadCount)
+    require(count >= 0L)
+    val seed = indexBindings { roleRow(constant("rim-bead-seed")) }
+    DescriptorRowAccess.indexed(constant((count - 1L).coerceAtLeast(0L)), seed)(values).mapIndexedValues { index, _ ->
+        val role = "bead_${(index + 1L).toString().padStart(4, '0')}"
+        roleRow(constant("$pillarRimEntity.$role"), rimProperties(role, "gold"))
+    }
+}, nativeNamePolicy = RoleFamilyNativeNamePolicy.NativeCopyAutomatic,
+    validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
+
+private fun rimProperties(role: String, region: String) = roleProperties(
+    property("aurora_component_id", NativeMetadataType.Text, constant(pillarRimComponent)),
+    property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+    property("aurora_entity_id", NativeMetadataType.Text, constant("$pillarRimEntity.$role")),
+    property("aurora_role", NativeMetadataType.Text, constant(role)),
+    property("aurora_material_region", NativeMetadataType.Text, constant(region)),
+)
+
+/**
+ * Builds the gold and cream-white bottom rim as one owned collection. The
+ * window cutter is consumed inside the backing operation. Editable bevel,
+ * weighted normal and leaf backing modifiers remain on the authored parts.
+ */
+class PillarBottomBand : ArtistBlenderComponent<PillarBottomMeasured>(PillarBottomMeasured::class) {
+    val in_stone = materialInput("stone")
+    val in_gold = materialInput("gold")
+    private val root = role(pillarRimEntity, pillarRimName)
+    val out_bottom_band = collectionOutput("bottom_band", root)
+    private val cutter = role("temporary_oval_windows", "temporary_oval_windows")
+    private val roles = declareRoleFamily(rimRoles(schema), out_bottom_band.key, NativeKind.OBJECT)
+    private val beadCopies = declareRoleFamily(rimBeadCopies(schema), out_bottom_band.key, NativeKind.OBJECT)
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+
+    init { modelOutput("window_cutter", cutter, min = 0) }
+
+    /** Execute each measured native part in the same order as the source builder. */
     override fun buildChoice() = artistBuild {
-        // [TEN045-03] Admit EVERY source row, then retain the original last region-keyed material selection.
-        requireSources(measurements.settings(schema.materialRequirements))
-        val materials = measurements.rows(schema.materialBindings).associate { row ->
-            val binding = row.values
-            binding[schema.materialBindingsItemRegion] to input(sourcePort(binding[schema.materialBindingsItemInputId], ArtworkMaterial.contract))
-        }
-        val gold = materials.getValue("gold"); val stone = materials.getValue("stone")
-        val parts = mutableListOf<ArtworkModel>()
-        // [TEN045-08] Actual source key order, inclusive corners and cyclic section loft; finish before all-face smoothing.
-        for (row in measurements.rows(schema.namedProfiles)) {
-            val moulding = create(forms.roundedSquareMoulding(measurements.settings(schema.mouldings, row)), mouldingRoles.getValue(row.key))
-            appearance.assign(moulding, gold)
-            details.bevel(moulding, measurements.settings(schema.edge))
-            details.weightedNormals(moulding, measurements.settings(schema.normals))
-            shading.apply(moulding, ShadingSpec(mode = Smooth))
-            parts += moulding
-        }
-        val backing = create(forms.recessedBandBacking(measurements.settings(schema.backing)), backingRole)
-        appearance.assign(backing, gold)
-        // [TEN045-06] The source backing really receives the first pair, then clears both before the Boolean.
-        details.bevel(backing, measurements.settings(schema.edge))
-        details.weightedNormals(backing, measurements.settings(schema.normals))
-        shading.apply(backing, ShadingSpec(mode = Smooth))
-        details.removeModifiers(backing, ModifierSelection.AllCurrentInNativeOrder)
-        parts += backing
-        // [TEN045-09] ONE face-major/centre-major disconnected96-station cutter; omitted Boolean solver and no extra normal repair.
-        val centers = measurements.value(schema.geometryOvalFaceCentersUM)
-        val windows = mutableListOf<EllipticalPrismSpec>()
-        for (face in 0L..3L) for (index in 0L until centers.count) windows += measurements.settings(schema.window(face, index))
-        val cutter = create(solids.ellipticalPrisms(SpecList.fromOrdered(windows)), cutterRole)
-        appearance.assign(cutter, gold)
-        solids.difference(backing, cutter, measurements.settings(schema.windowsDifference))
-        details.bevel(backing, measurements.settings(schema.edge))
-        details.weightedNormals(backing, measurements.settings(schema.normals))
-        // [TEN045-10] Each oval creates a smooth wire, flat surround with live finishing, then a private scaled native sphere.
-        for (face in 0L..3L) for (index in 0L until centers.count) {
-            val wire = create(forms.ovalFrameWire(measurements.settings(schema.ovalWire(face, index))), wireRoles.getValue(face).at(index))
-            appearance.assign(wire, gold)
-            parts += wire
-            val surround = create(forms.ovalWindowSurround(measurements.settings(schema.surround(face, index))), surroundRoles.getValue(face).at(index))
-            appearance.assign(surround, gold)
-            details.bevel(surround, measurements.settings(schema.edge))
-            details.weightedNormals(surround, measurements.settings(schema.normals))
-            parts += surround
-            // [TEN045-07] Native sphere at origin: set dimensions/2 scale, apply SCALE ONLY, then final location/EulerZ.
-            val inset = create(solids.uvSphere(measurements.settings(schema.insetSphere)), insetRoles.getValue(face).at(index))
-            placement.apply(inset, measurements.settings(schema.insetScale))
-            transforms.bake(inset, TransformBakeSpec.ScaleOnly)
-            placement.apply(inset, measurements.settings(schema.insetPose(face, index)))
-            appearance.assign(inset, stone)
-            shading.apply(inset, ShadingSpec(mode = Smooth))
-            parts += inset
-        }
-        for (face in 0L..3L) for (index in 0L until centers.count - 1L) {
-            // [TEN045-11] [TEN045-13] Two mirrored source cubic/terminal guides; SDK owns native tangent/groove/tube topology.
-            for (side in listOf(-1L, 1L)) {
-                val guide = paths.ornamentScroll(measurements.settings(schema.scrollGuide(index, if (side < 0L) Negative else Positive)))
-                val scroll = create(forms.incisedTube(measurements.settings(schema.incisedTube(guide, face))), scrollRoles.getValue(face).getValue(side).at(index))
-                appearance.assign(scroll, gold)
-                parts += scroll
+        require(measurements[schema.entity].value == pillarRimEntity && measurements[schema.name].value == pillarRimName)
+        val context = DescriptorRowAccess.context(measurements)
+        val registry = requireNotNull(context.registry)
+        val entityProperty = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val fields = schema.materialFields
+
+        // Resolve the exact material occurrence declared by the source measurement.
+        val materials = measurements[schema.materials].value.associate { row ->
+            val region = row.get(fields.region)
+            val nativeName = when (region) {
+                "stone" -> "Tenali pillar cream-white stone"
+                "gold" -> "Tenali pillar gold"
+                else -> error("The bottom rim has no material region '$region'.")
             }
-            // [TEN045-12] Open inclusive leaf surface and its own live backing follow the two scrolls at this gap.
-            val leaf = create(forms.reliefLeaf(measurements.settings(schema.leaf(face, index))), leafRoles.getValue(face).at(index))
-            appearance.assign(leaf, gold)
-            details.solidify(leaf, measurements.settings(schema.leafBacking))
-            parts += leaf
+            val material = assets.namedMaterial(NamedMaterialLoadSpec(
+                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(nativeName),
+                ArtistValues.literal(row.get(fields.componentId)), ArtistValues.literal(row.get(fields.version)),
+                ArtistValues.literal(row.get(fields.entityId)), entityProperty,
+            ))
+            region to material.value
         }
-        // [TEN045-14] Always retain the original first native prototype, including an empty source integer range.
-        val prototype = create(solids.uvSphere(measurements.settings(schema.beadSphere)), beadPrototypeRole)
-        appearance.assign(prototype, gold)
-        shading.apply(prototype, ShadingSpec(mode = Smooth))
-        parts += prototype
-        val beads = placements.sharedObjectCopies(prototype, layouts.closedRoundedSquare(measurements.settings(schema.beadLayout)), beadRoles,
-            SharedObjectCopySpec(first = ReusePrototype, mesh = ShareUnchangedData, names = PreserveNativeCopyAutomaticV1, method = OriginalPrototypeCopiesV1))
-        // Existing prototype identity is included once; distinct objects sharing its mesh remain distinct.
-        output(bandOutput, assemblies.group(root, models = SpecList.fromOrdered(parts), sets = SpecList.of(beads)))
+        val gold = materials.getValue("gold")
+        val stone = materials.getValue("stone")
+        val layout = PillarRimFrames(measurements, schema)
+        val native = rimMembers(measurements, schema)
+        var next = 0L
+        fun member(expected: String): CollectionFamilyRole {
+            check(native[Math.toIntExact(next)].role == expected) { "Unexpected bottom rim role at ordinal $next." }
+            return roles.at(measurements, next++)
+        }
+
+        val collection = assemblies.collection(root)
+        assemblies.applyProperties(collection, roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant(pillarRimComponent)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, constant(pillarRimEntity)),
+            property("aurora_oval_count", NativeMetadataType.Integer, constant(layout.ovalCount)),
+            property("aurora_bead_count", NativeMetadataType.Integer, constant(layout.beadCount)),
+            parameters,
+        ))
+
+        // The two caps stay solid. The thin backing receives all 32 oval windows before its editable finish.
+        for ((lower, name) in listOf(true to "lower_stepped_capping", false to "upper_ogee_capping")) {
+            val cap = forms.roundedSquareMoulding(layout.moulding(lower)).use {
+                create(it.withMaterial(gold), member(name), collection)
+            }
+            details.finishMoulding(cap, layout.bevel)
+        }
+        val backing = forms.recessedBandBacking(layout.backing()).use {
+            create(it.withMaterial(gold), member("recessed_gold_backing"), collection)
+        }
+        val windows = solids.ellipticalPrisms(layout.windows()).use { create(it.withMaterial(gold), cutter) }
+        details.cutMouldingWindows(backing, windows, layout.bevel)
+
+        fun pose(centre: Vec3, face: Int = 0): PlacementSpec.DeclaredMatrix {
+            val angle = (face * PI / 2.0).toFloat().toDouble()
+            val c = cos(angle).toFloat().toDouble()
+            val s = sin(angle).toFloat().toDouble()
+            val transform = Affine3.rowMajor(pillarRimSpace, pillarRimSpace, listOf(
+                c, -s, 0.0, centre.x,
+                s, c, 0.0, centre.y,
+                0.0, 0.0, 1.0, centre.z,
+            ))
+            return PlacementSpec.DeclaredMatrix(ArtistValues.literal(transform, Types.affine3, registry, context))
+        }
+
+        // Every face gets the same ordered oval and its own independent scaled native sphere.
+        val centres = layout.ovalCentres
+        for (face in 0..3) for ((index, u) in centres.withIndex()) {
+            forms.ovalFrameWire(layout.wire(u, face)).use {
+                create(it.withMaterial(gold), member("rounded_oval_frame_${face}_$index"), collection)
+            }
+            val surround = forms.ovalWindowSurround(layout.surround(u, face)).use {
+                create(it.withMaterial(gold), member("integral_window_surround_${face}_$index"), collection)
+            }
+            details.finishOvalWindowSurround(surround, layout.bevel)
+            val inset = solids.metricUVSphere(layout.inset()).use {
+                create(it.withMaterial(stone), member("polished_stone_inset_${face}_$index"), collection)
+            }
+            val angle = face * PI / 2.0
+            val y = layout.insetOffset
+            val centre = Vec3(u * cos(angle) - y * sin(angle), u * sin(angle) + y * cos(angle), layout.ovalHeight)
+            placements.apply(inset, pose(centre, face))
+        }
+
+        // The pair of incised stems and its cast leaf occupy the gap between each pair of neighbouring ovals.
+        for (face in 0..3) for (index in 0 until centres.lastIndex) {
+            val gap = (centres[index] + centres[index + 1]) / 2.0
+            for (side in listOf(-1, 1)) {
+                forms.incisedTube(layout.scroll(gap, face, side < 0)).use {
+                    create(it.withMaterial(gold), member("cast_acanthus_scroll_${face}_${index}_$side"), collection)
+                }
+            }
+            val leaf = forms.reliefLeaf(layout.leaf(gap, face)).use {
+                create(it.withMaterial(gold), member("central_acanthus_leaf_${face}_$index"), collection)
+            }
+            details.reliefBacking(leaf, layout.leafBacking)
+        }
+
+        val prototype = solids.metricUVSphere(layout.bead()).use {
+            create(it.withMaterial(gold), member("bead_0000"), collection)
+        }
+        val points = layouts.closedRoundedSquare(layout.beadLayout()).stationsMeters
+        if (points.isNotEmpty()) {
+            val original = placements.apply(prototype, pose(points[0])).objects.single()
+            for (ordinal in 1L until points.count) {
+                placements.sharedMeshCopy(original, pose(points[ordinal]), beadCopies.at(measurements, ordinal - 1L), collection)
+            }
+        }
+
+        check(next == native.size.toLong())
+        output(out_bottom_band, assemblies.finishCollection(collection))
     }
-    // [TEN045-99] Capture the first current source-truthy owned Collection snapshot into the exact passed file.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Read the original measurements from the published bottom rim collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }

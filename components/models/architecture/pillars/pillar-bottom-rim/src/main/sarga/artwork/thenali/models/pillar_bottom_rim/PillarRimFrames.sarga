@@ -1,0 +1,154 @@
+package artwork.thenali.models.pillar_bottom_rim
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BakedQuarterTurnSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.EllipticalPrismSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.IncisedTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricUVSphereSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.NativePointPath
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.NativeTerminalArcSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.OvalFrameWireSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.OvalWindowSurroundSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RecessedBandBackingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.ReliefBackingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.ReliefLeafSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RoundedSquareMouldingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SphereMaterialStage
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.WidthHeightStation
+import aurora.dreamiverse.sarga.libraries.blender.assembly.model.ClosedRoundedSquareLayoutSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point2
+import aurora.dreamiverse.sarga.libraries.geometry.curves.model.CubicSpan2Spec
+import java.math.BigInteger
+
+internal val pillarRimSpace = CoordinateSpaceId("local")
+
+/**
+ * Bind the original lower pillar profiles and ornament stations to their
+ * Sarga-owned geometric recipes. One shared face convention drives cutters,
+ * oval frames and all cast decoration.
+ */
+internal class PillarRimFrames(values: Measurements, schema: PillarBottomMeasured) {
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val dimensions = values[schema.geometry].value
+    private val size = schema.geometryFields
+    private val resolution = values[schema.resolution].value
+    private val steps = schema.sampling
+    private val controls = values[schema.construction].value
+    private val shape = schema.constructionFields
+
+    val ovalCentres = dimensions.get(size.ovalFaceCentresM).map { it.inMeters() }
+    val ovalHeight = dimensions.get(size.ovalCentreZM).inMeters()
+    val insetOffset = controls.get(shape.insetCentreNormalM).inMeters()
+    val beadCount = dimensions.get(size.beadCount)
+    val ovalCount = dimensions.get(size.ovalCountTotal)
+    private val insetWidth = dimensions.get(size.ovalInsetWidthM)
+    private val insetHeight = dimensions.get(size.ovalInsetHeightM)
+    private val insetSize = ArtistValues.size2(length(insetWidth), length(insetHeight))
+    private val outerSize = ArtistValues.size2(length(dimensions.get(size.ovalOuterWidthM)), length(dimensions.get(size.ovalOuterHeightM)))
+    private val front = controls.get(shape.faceOffsetM)
+    private val backInner = controls.get(shape.backingFrontM).inMeters() - dimensions.get(size.cappingThicknessM).inMeters()
+    private val cornerRadius = length(controls.get(shape.profileCornerM))
+    private val cornerSamples = count(resolution.get(steps.corner))
+
+    init {
+        require(ovalCentres.size.toLong() == dimensions.get(size.ovalCountPerFace))
+        require(4L * ovalCentres.size == ovalCount)
+        require(beadCount >= 0L)
+    }
+
+    /** Keep the source's named live bevel and angle limit on each cast moulding. */
+    val bevel = BevelSpec(length(controls.get(shape.profileEdgeM)), count(resolution.get(steps.bevel)),
+        limit = EdgeLimit.AngleDefault, name = ArtistValues.literal("Measured edge radius"),
+        hardenNormals = ArtistValues.literal(true))
+
+    val leafBacking = ReliefBackingSpec(ArtistValues.literal("Cast leaf backing"),
+        length(controls.get(shape.leafBackingM)), ArtistValues.scalar(-1.0))
+
+    /** Use the two authored closed station loops in their original order. */
+    fun moulding(lower: Boolean): RoundedSquareMouldingSpec {
+        val rows = if (lower) controls.get(shape.lowerMoulding) else controls.get(shape.upperMoulding)
+        return RoundedSquareMouldingSpec(rows.mapValues { WidthHeightStation(length(it[0]), length(it[1])) }, cornerRadius, cornerSamples)
+    }
+
+    /** The eight measured backing stations return behind the frame on both ends. */
+    fun backing(): RecessedBandBackingSpec {
+        val limits = controls.get(shape.backingRangeM)
+        return RecessedBandBackingSpec(length(controls.get(shape.backingFrontM)), length(dimensions.get(size.cappingThicknessM)),
+            length(controls.get(shape.backingReturnM)), ArtistValues.lengthRange(length(limits[0]), length(limits[1])),
+            cornerRadius, cornerSamples)
+    }
+
+    /** The window Boolean consumes one face-major set of closed 96-station cutters. */
+    fun windows(): SpecList<EllipticalPrismSpec> {
+        val midpoint = length(controls.get(shape.backingFrontM))
+        val depth = length(controls.get(shape.cutterDepthM))
+        return SpecList.inline(buildList {
+            for (face in 0..3) for (u in ovalCentres) {
+                add(EllipticalPrismSpec(length(u), midpoint, length(ovalHeight), depth, insetSize, count(96L), turn(face)))
+            }
+        })
+    }
+
+    fun wire(u: Double, face: Int) = OvalFrameWireSpec(outerSize, insetSize, length(dimensions.get(size.frameWidthM)),
+        length(dimensions.get(size.frameProjectionM)), length(u), length(front), length(ovalHeight),
+        count(resolution.get(steps.oval)), count(resolution.get(steps.ovalCross)), turn(face))
+
+    fun surround(u: Double, face: Int) = OvalWindowSurroundSpec(outerSize, insetSize, length(backInner),
+        length(front.inMeters() + dimensions.get(size.frameProjectionM).inMeters() / 2.0), length(u), length(ovalHeight),
+        count(resolution.get(steps.oval)), turn(face))
+
+    /** The stone cabochon is a real native UV sphere scaled along three distinct axes. */
+    fun inset() = MetricUVSphereSpec(length(2.0), ArtistValues.size3(length(insetWidth),
+        length(dimensions.get(size.ovalInsetDepthM)), length(insetHeight)), nativeInteger(resolution.get(steps.inset)),
+        nativeInteger(resolution.get(steps.insetRings)), ArtistValues.literal(true),
+        ArtistValues.literal(SphereMaterialStage.AfterAxisScale))
+
+    fun leaf(u: Double, face: Int) = ReliefLeafSpec(length(controls.get(shape.leafWidthM)), length(controls.get(shape.leafHeightM)),
+        length(dimensions.get(size.scrollDepthM)), length(dimensions.get(size.engravingWidthM)),
+        length(dimensions.get(size.engravingDepthM)), length(u), length(front), length(controls.get(shape.leafBaseM)),
+        ArtistValues.scalar(controls.get(shape.leafTaper).value), count(resolution.get(steps.leaf)),
+        count(resolution.get(steps.leafCross)), turn(face))
+
+    /** The original two half-open cubic spans finish at the inclusive engraved terminal arc. */
+    fun scroll(u: Double, face: Int, mirrored: Boolean): IncisedTubeSpec {
+        val spans = controls.get(shape.scrollCubics).mapValues { row -> CubicSpan2Spec(row.mapValues(::point)) }
+        val terminal = NativeTerminalArcSpec(point(controls.get(shape.scrollTerminal)), length(dimensions.get(size.scrollRadiusM)),
+            ArtistValues.scalar(controls.get(shape.scrollEndStart).inDegrees()),
+            ArtistValues.scalar(controls.get(shape.scrollEndFinish).inDegrees()), count(resolution.get(steps.scrollTerminal)))
+        val guide = NativePointPath.CubicAndArc(spans, count(resolution.get(steps.scroll)), length(u),
+            length(front.inMeters() + dimensions.get(size.scrollDepthM).inMeters() / 2.0), ArtistValues.literal(mirrored), terminal)
+        return IncisedTubeSpec(guide, length(dimensions.get(size.scrollWidthM)), length(dimensions.get(size.engravingWidthM)),
+            length(dimensions.get(size.engravingDepthM)), count(resolution.get(steps.scrollCross)), turn(face))
+    }
+
+    /** The entire bead loop shares this one native sphere data object. */
+    fun bead() = MetricUVSphereSpec(length(dimensions.get(size.beadDiameterM)),
+        ArtistValues.size3(length(dimensions.get(size.beadDiameterM)), length(dimensions.get(size.beadDiameterM)),
+            length(dimensions.get(size.beadDiameterM))), nativeInteger(resolution.get(steps.bead)),
+        nativeInteger(resolution.get(steps.beadRings)), ArtistValues.literal(true))
+
+    /** Retain the source's equal arc-length spacing with no repeated end station. */
+    fun beadLayout() = ClosedRoundedSquareLayoutSpec(length(dimensions.get(size.beadWidthM)),
+        length(dimensions.get(size.beadCornerM)), length(dimensions.get(size.beadCentreZM)), count(beadCount))
+
+    private fun point(row: LargeSequence<Length>) =
+        ArtistValues.literal(Point2(pillarRimSpace, row[0], row[1]), Types.point2, registry, context)
+    private fun turn(face: Int) = BakedQuarterTurnSpec(count(face.toLong()))
+    private fun count(n: Long) = ArtistValues.literal(n)
+    private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    private fun length(value: Double) = length(Length.meters(value))
+    private fun nativeInteger(n: Long) = ArtistValues.literal(NativeIntegerAssignment(
+        OriginalNumericValue.Integer(BigInteger.valueOf(n))), Types.nativeIntegerAssignment, registry, context)
+}
