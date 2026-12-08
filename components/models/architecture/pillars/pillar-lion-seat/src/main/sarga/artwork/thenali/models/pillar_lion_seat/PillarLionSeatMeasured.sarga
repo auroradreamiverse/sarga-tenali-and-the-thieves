@@ -1,0 +1,169 @@
+package artwork.thenali.models.pillar_lion_seat
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TransformBakeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BoxSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CurvedSquareSupportSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SteppedRingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.WidthHeightStation
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Frame
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+private val seatMetres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+private val seatPair = ListType(seatMetres, minimum = 2L, maximum = 2L)
+private val seatTriple = ListType(seatMetres, minimum = 3L, maximum = 3L)
+private val seatScalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val seatCount = IntegerType.int64()
+private val seatText = StringType(1L)
+
+/** One flat corner seat preserves its native centre and scale-baked dimensions. */
+class PillarLedgeCornerSeat : ConfigurationSchema() {
+    val centre = required("center_xyz_m", seatTriple)
+    val width = required("width_m", seatMetres)
+    val depth = required("depth_m", seatMetres)
+    val height = required("height_m", seatMetres)
+}
+
+/** The saved stone occurrence used by the final casting and its temporary operands. */
+class PillarLedgeMaterial : ConfigurationSchema() {
+    val inputId = required("input_id", seatText)
+    val componentId = required("component_id", seatText)
+    val version = required("version", seatText)
+    val entity = required("entity_id", seatText)
+    val region = required("region", seatText)
+}
+
+/**
+ * The ledge's original profile, flat corner seats and curving supports share
+ * one measured coordinate space. Retain the assembly metadata for capture.
+ */
+class PillarLionSeatMeasured : ConfigurationSchema() {
+    private val values = scope("values")
+    val name = values.required("name", seatText)
+    val entity = values.required("entity_id", seatText)
+
+    private val geometry = values.scope("geometry")
+    private val seat = RecordType(PillarLedgeCornerSeat::class)
+    internal val seatFields get() = seat.schema
+    val seats = geometry.required("seats", ListType(seat, minimum = 4L, maximum = 4L))
+    val profile = geometry.required("profile_outer_width_z_m", ListType(seatPair, minimum = 2L))
+    val outerCornerRadius = geometry.required("corner_radius_m", seatMetres)
+    val innerCornerRadius = geometry.required("inner_corner_radius_m", seatMetres)
+    val openingWidth = geometry.required("opening_width_m", seatMetres)
+    val edgeRadius = geometry.required("moulding_edge_radius_m", seatMetres)
+
+    private val supports = geometry.scope("supports")
+    val supportCount = supports.required("count", seatCount)
+    val heightRange = supports.required("profile_z_range_m", seatPair)
+    val footRange = supports.required("foot_z_range_m", seatPair)
+    val lowerCentre = supports.required("lower_center_abs_xy_m", seatMetres)
+    val upperCentre = supports.required("upper_center_abs_xy_m", seatMetres)
+    val lowerWidth = supports.required("lower_width_m", seatMetres)
+    val upperWidth = supports.required("upper_width_m", seatMetres)
+    val footWidth = supports.required("foot_width_m", seatMetres)
+    val footDepth = supports.required("foot_depth_m", seatMetres)
+    val footHeight = supports.required("foot_height_m", seatMetres)
+    val supportRadius = supports.required("edge_radius_m", seatMetres)
+    val centrePower = supports.required("center_curve_power", seatScalar)
+    val widthPower = supports.required("width_curve_power", seatScalar)
+    val directions = supports.required("corner_signs", ListType(ListType(seatScalar, minimum = 2L, maximum = 2L),
+        minimum = 4L, maximum = 4L))
+
+    private val generation = values.scope("generation")
+    val cornerSegments = generation.required("corner_segments", seatCount)
+    val verticalSegments = generation.required("support_vertical_segments", seatCount)
+    val bevelSegments = generation.required("bevel_segments", seatCount)
+    val weld = generation.required("weld_distance_m", seatMetres)
+
+    private val stone = RecordType(PillarLedgeMaterial::class)
+    internal val materialFields get() = stone.schema
+    val material = values.required("material_bindings", ListType(stone, minimum = 1L, maximum = 1L))
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        geometry.metadata(
+            "width_m", "depth_m", "height_m", "local_z_range_m", "opening_depth_m", "receiving_core_width_m",
+            "interface_embed_m", "nominal_ring_wall_m", "assembly_anchor_z_m", "assembly_seat_plane_z_m",
+            "assembly_paw_plane_z_m", "ownership", "support_plane_convention",
+        )
+        values.metadata("reference_calibration")
+        constructionValues("values")
+    }
+}
+
+/** Bind the source stock and casting operands to their registered native construction recipes. */
+internal class PillarLionSeatControls(private val values: Measurements, private val schema: PillarLionSeatMeasured) {
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val space = CoordinateSpaceId("local")
+    val orderedSeats = values[schema.seats].value
+    val orderedSupports = values[schema.directions].value
+
+    init { require(orderedSupports.count == values[schema.supportCount].value) }
+
+    val bevel = BevelSpec(values[schema.edgeRadius], values[schema.bevelSegments],
+        limit = EdgeLimit.AngleDefault, name = ArtistValues.literal("Measured edge radius"),
+        hardenNormals = ArtistValues.literal(true))
+
+    /** Keep the source's cyclic annular profile and independent inner corner radius. */
+    fun ring() = SteppedRingSpec(
+        values[schema.profile].value.mapValues { WidthHeightStation(length(it[0]), length(it[1])) }, values[schema.outerCornerRadius],
+        values[schema.openingWidth], values[schema.innerCornerRadius], values[schema.cornerSegments],
+    )
+
+    /** Preserve each source cube's centre and apply only its dimensional scale. */
+    fun seat(row: ConfigurationRecord): BoxSpec.NativeCube {
+        val fields = schema.seatFields
+        return cube(row.get(fields.centre), row.get(fields.width), row.get(fields.depth), row.get(fields.height))
+    }
+
+    /** The support widens and shifts at its two authored powers before its seat is joined. */
+    fun support(x: Double, y: Double): CurvedSquareSupportSpec {
+        val height = values[schema.heightRange].value
+        return CurvedSquareSupportSpec(
+            ArtistValues.lengthRange(length(height[0]), length(height[1])), values[schema.lowerWidth],
+            values[schema.upperWidth], values[schema.supportRadius], values[schema.lowerCentre], values[schema.upperCentre],
+            values[schema.centrePower], values[schema.widthPower],
+            ArtistValues.scalarVector2(ArtistValues.scalar(x), ArtistValues.scalar(y)),
+            values[schema.verticalSegments], values[schema.cornerSegments],
+        )
+    }
+
+    /** Place the rectangular foot directly under the corresponding curved support. */
+    fun foot(x: Double, y: Double): BoxSpec.NativeCube {
+        val range = values[schema.footRange].value
+        val lower = values[schema.lowerCentre].value.inMeters()
+        val z = (range[0].inMeters() + range[1].inMeters()) / 2.0
+        return cube(LargeSequence.of(Length.meters(x * lower), Length.meters(y * lower), Length.meters(z)),
+            values[schema.footWidth].value, values[schema.footDepth].value, values[schema.footHeight].value)
+    }
+
+    private fun cube(centre: LargeSequence<Length>, width: Length, depth: Length, height: Length): BoxSpec.NativeCube {
+        val origin = Point3(space, centre[0], centre[1], centre[2])
+        val frame = Frame(origin, Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0))
+        return BoxSpec.NativeCube(ArtistValues.size3(length(width), length(depth), length(height)),
+            ArtistValues.literal(frame, Types.frame, registry, context), TransformBakeSpec.ScaleOnly)
+    }
+
+    private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+}
