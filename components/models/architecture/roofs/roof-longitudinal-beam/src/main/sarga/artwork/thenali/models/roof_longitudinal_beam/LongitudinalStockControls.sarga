@@ -1,0 +1,147 @@
+package artwork.thenali.models.roof_longitudinal_beam
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.NativeSegmentsBevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.WeightedNormalSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.AxisStoredBoxSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BeamStorageSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BeamUVSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.JointedBeamRunSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LengthEndpointPairSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LogicalPlanarUVSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LogicalUVAxisSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricUVSphereSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SignedAxis
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SphereMaterialStage
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.MeasuredRow
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.Bounds3Spec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OrderedBounds3
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Frame
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.math.BigInteger
+import kotlin.math.PI
+
+internal val longitudinalSpace = CoordinateSpaceId("local")
+
+/** Bind each selected span to its authored stock width, art field and end-block choice. */
+internal data class LongitudinalVariant(
+    val name: String,
+    val entity: String,
+    val length: Length,
+    val bodyWidth: Length,
+    val outer: Boolean,
+    val endBlock: Boolean,
+    val artworkWidth: Length,
+    val artworkHeight: Length,
+    val artworkY: Length,
+    val artworkZ: Length,
+)
+
+/**
+ * The timber and trim use explicitly ordered box extents and logical-source
+ * UVs. The registered stock recipes own the authored local Y Euler component.
+ */
+internal class LongitudinalStockControls(
+    private val values: Measurements,
+    private val schema: LongitudinalBeamMeasurements,
+) {
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val frame = ArtistValues.literal(Frame(Point3.meters(longitudinalSpace, 0.0, 0.0, 0.0),
+        Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)), Types.frame, registry, context)
+    val storage = BeamStorageSpec.EulerComponentPermutation(SignedAxis.NegativeZ, SignedAxis.PositiveY,
+        SignedAxis.PositiveX, Axis.Y, angle(PI / 2.0))
+    val uvName = ArtistValues.literal("UVMap")
+    val normals = WeightedNormalSpec(ArtistValues.literal("Preserve profile normals"), ArtistValues.literal(true))
+    private val segments = nativeCount(values[schema.bevelSegments].value)
+    private val defaultUv = ArtistValues.scalar(0.5)
+
+    fun variant(row: MeasuredRow<ConfigurationRecord>): LongitudinalVariant {
+        val fields = schema.variantFields
+        return LongitudinalVariant(row.values[fields.name], row.values[fields.entity], row.values[fields.length],
+            row.values[fields.bodyWidth], row.values[fields.outer], row.values[fields.endBlock],
+            row.values[fields.artworkWidth], row.values[fields.artworkHeight], row.values[fields.artworkY],
+            row.values[fields.artworkZ])
+    }
+
+    /** Retain the five original profile stations and their separate outer-rail widths. */
+    fun widths(variant: LongitudinalVariant): LargeSequence<Length> =
+        if (variant.outer) values[schema.outerWidths].value
+        else values[schema.profiles].value.mapValues { it.get(schema.profileFields.width) }
+
+    /** The layout owner retains omitted boundary intervals so final side and height identities stay stable. */
+    fun run(variant: LongitudinalVariant, profile: ConfigurationRecord, width: Length): JointedBeamRunSpec {
+        val z = profile.get(schema.profileFields.height)
+        return JointedBeamRunSpec(
+            length(variant.length), length(width), LengthEndpointPairSpec(length(z[0L]), length(z[1L])),
+            length(values[schema.lapHeight].value[0L]), length(values[schema.jointRange].value[1L]),
+            length(values[schema.lapStations].value[0L][1L]), values[schema.upperReserve], values[schema.capHalf],
+            values[schema.carvedTop], length(0.6), values[schema.capBodyLimit], ArtistValues.literal(variant.endBlock),
+        )
+    }
+
+    fun stockUv(variant: LongitudinalVariant, profile: Long, underside: Boolean): BeamUVSpec {
+        val u = LogicalUVAxisSpec(SignedAxis.PositiveY, length(variant.artworkY), length(variant.artworkWidth), defaultUv)
+        if (underside) {
+            val v = LogicalUVAxisSpec(SignedAxis.PositiveX, length(0.0), values[schema.fasciaWidth], defaultUv)
+            return BeamUVSpec.BoxFirstFace(BeamUVSpec.Zero, LogicalPlanarUVSpec(u, v))
+        }
+
+        return when (profile) {
+            1L -> {
+                val pigment = values[schema.pigment].value
+                val point = UVPoint2(UVCoordinate(OriginalNumericValue.Floating(pigment[0L].value)),
+                    UVCoordinate(OriginalNumericValue.Floating(pigment[1L].value)))
+                BeamUVSpec.Constant(ArtistValues.literal(point, Types.uvPoint2, registry, context))
+            }
+            2L -> BeamUVSpec.Planar(LogicalPlanarUVSpec(u, LogicalUVAxisSpec(SignedAxis.PositiveZ,
+                length(variant.artworkZ), length(variant.artworkHeight), defaultUv)))
+            else -> BeamUVSpec.Zero
+        }
+    }
+
+    /** Build the source stock from its logical bounds rather than applying a second object transform. */
+    fun box(bounds: OrderedBounds3, uv: BeamUVSpec = BeamUVSpec.Zero) = AxisStoredBoxSpec(
+        Bounds3Spec(bounds.minX, bounds.maxX, bounds.minY, bounds.maxY, bounds.minZ, bounds.maxZ, frame),
+        storage, uv, uvName,
+    )
+
+    fun box(x0: Double, x1: Double, y0: Double, y1: Double, z0: Double, z1: Double) =
+        box(OrderedBounds3(length(x0), length(x1), length(y0), length(y1), length(z0), length(z1)))
+
+    fun bevel(radius: Double) = NativeSegmentsBevelSpec(length(radius), segments,
+        limit = EdgeLimit.AngleDefault, name = ArtistValues.literal("Measured moulding edge radius"),
+        hardenNormals = ArtistValues.literal(true))
+
+    /** Create the same single scaled native ovoid used by all eight variants' gilt beads. */
+    fun bead() = MetricUVSphereSpec(values[schema.beadDiameter], size(values[schema.beadAxes].value),
+        nativeCount(values[schema.beadSegments].value), nativeCount(values[schema.beadRings].value),
+        ArtistValues.literal(true), ArtistValues.literal(SphereMaterialStage.AfterAxisScale))
+
+    fun point(x: Double, y: Double, z: Double) =
+        ArtistValues.point3(longitudinalSpace, length(x), length(y), length(z))
+
+    fun size(axes: LargeSequence<Length>) =
+        ArtistValues.size3(length(axes[0L]), length(axes[1L]), length(axes[2L]))
+
+    fun angle(value: Double) = ArtistValues.literal(Angle.radians(value), Types.angle, registry, context)
+    fun length(value: Double) = length(Length.meters(value))
+    fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    fun nativeCount(value: Long) = ArtistValues.literal(
+        NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(value))), Types.nativeIntegerAssignment, registry, context)
+}

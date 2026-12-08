@@ -1,0 +1,151 @@
+package artwork.thenali.models.roof_longitudinal_beam
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.PivotCopySpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SoffitCopySpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SoffitDirection
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BeamStorageSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BeamUVSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.NativeBooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.NativeSizedSphereSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RectangleStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RectangularStationLoftSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.ReliefSide
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SignedAxis
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.TracedFaceMapSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.TracedReliefSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.TracedVeinReliefSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.model.BeamEndStation
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.element
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.pixelCoordinateBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.pixelPoint2NestedRowsBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.pixelPoint2RowsBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.singletonSpecListBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.PixelPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import kotlin.math.PI
+
+/**
+ * Bind the original source pixels and carved recesses to the typed native
+ * operations. Both copies use the actual finished relief of their own capital.
+ */
+internal class LongitudinalCapControls(
+    private val values: Measurements,
+    private val schema: LongitudinalBeamMeasurements,
+    private val stock: LongitudinalStockControls,
+) {
+    private val yTop = values[schema.jointRange].value[1L].inMeters()
+    private val jointLength = values[schema.jointLength].value.inMeters()
+    private val cutX = values[schema.cutX].value
+    private val cutY = values[schema.cutY].value
+
+    private val pixels = TracedFaceMapSpec.bind(
+        pixelCoordinateBinding(from(element(schema.sourceRectangle, 0L))),
+        pixelCoordinateBinding(from(element(schema.sourceRectangle, 1L))),
+        pixelCoordinateBinding(from(element(schema.sourceRectangle, 2L))),
+        pixelCoordinateBinding(from(element(schema.sourceRectangle, 3L))),
+        from(schema.jointWidth), from(schema.jointHeight), from(element(schema.jointRange, 1L)),
+    )
+    private val veins = TracedVeinReliefSpec.bind(from(schema.shoulderHeight), from(schema.shoulderWidth),
+        from(schema.channelWidth), from(schema.channelDepth), from(schema.chiselDepth))
+    private val storage = BeamStorageSpec.EulerComponentPermutation.bind(
+        constant(SignedAxis.NegativeZ), constant(SignedAxis.PositiveY), constant(SignedAxis.PositiveX),
+        constant(Axis.Y), constant(Angle.radians(PI / 2.0)))
+    private val uv = BeamUVSpec.Zero.bind()
+
+    fun backing(cap: BeamEndStation): RectangularStationLoftSpec {
+        val sections = values[schema.jointStations].value.mapValues {
+            RectangleStationSpec(stock.length(it[0L]), stock.length(it[1L]), stock.length(it[2L]))
+        }
+        return RectangularStationLoftSpec(sections, stock.length(cap.position), stock.storage, BeamUVSpec.Zero, stock.uvName)
+    }
+
+    /** The exact receiving pocket consumes its cutter after the native Boolean. */
+    fun receiving(cap: BeamEndStation) = stock.box(cutX[0L].inMeters(), cutX[1L].inMeters(),
+        cap.position.inMeters() + cutY[0L].inMeters(), cap.position.inMeters() + cutY[1L].inMeters(),
+        values[schema.lapHeight].value[0L].inMeters(), values[schema.cutTop].value.inMeters())
+
+    fun receivingOperation() = difference("Actual cap half-lap receiving cut")
+
+    fun incoming(variant: LongitudinalVariant, cap: BeamEndStation) = stock.box(
+        maxOf(-variant.bodyWidth.inMeters() / 2.0, cutX[0L].inMeters()),
+        minOf(variant.bodyWidth.inMeters() / 2.0, cutX[1L].inMeters()),
+        cap.position.inMeters() - jointLength / 2.0 - 0.001,
+        cap.position.inMeters() - values[schema.upperReserve].value.inMeters(), yTop, 0.2,
+    )
+
+    fun incomingOperation() = difference("Actual incoming longitudinal upper lap")
+
+    private fun difference(name: String) = BooleanDifferenceSpec(ArtistValues.literal(name), NativeBooleanSolver.Exact,
+        ModifierDisposition.Apply, DifferenceOperandDisposal.ObjectOnlyUnlink)
+
+    /**
+     * Keep each original contour and its channels in row order. The SDK owns
+     * source-pixel projection, Catmull refinement, native CDT and the relief shell.
+     */
+    fun leaf(cap: BeamEndStation, side: ReliefSide, index: Long) = relief(
+        from(element(schema.leafOutlines, index)),
+        singletonSpecListBinding(pixelPoint2RowsBinding(from(element(schema.leafVeins, index)))),
+        cap, side, from(if (index < 5L) schema.primaryUpper else schema.primaryLower),
+    )
+
+    fun curl(cap: BeamEndStation, side: ReliefSide, index: Long) = relief(
+        from(element(schema.curlOutlines, index)),
+        singletonSpecListBinding(pixelPoint2RowsBinding(from(element(schema.curlVeins, index)))),
+        cap, side, from(schema.curlProjection),
+    )
+
+    fun knob(cap: BeamEndStation, side: ReliefSide) = relief(
+        from(schema.knobOutline), pixelPoint2NestedRowsBinding(from(schema.knobChannels)),
+        cap, side, from(schema.knobProjection),
+    )
+
+    private fun relief(outline: ValueBinding<LargeSequence<LargeSequence<FiniteScalar>>>,
+        channels: ValueBinding<LargeSequence<LargeSequence<PixelPoint2>>>, cap: BeamEndStation,
+        side: ReliefSide, projection: ValueBinding<Length>): TracedReliefSpec =
+        values.settings(TracedReliefSpec.bind(
+            pixelPoint2RowsBinding(outline), channels, pixels, constant(8L), from(schema.reliefGrid),
+            from(schema.reliefEpsilon), from(schema.reliefBaseDepth), projection,
+            constant(Length.meters(0.48)), constant(Length.meters(0.003)), constant(cap.position),
+            constant(side), veins, storage, uv, constant("UVMap"),
+        ))
+
+    /** Locate the tie by the original image rectangle, then bake only the ellipsoid scale. */
+    fun tie(cap: BeamEndStation, side: Int): NativeSizedSphereSpec {
+        val source = values[schema.sourceRectangle].value
+        val centre = values[schema.tieCentre].value
+        val width = values[schema.jointWidth].value.inMeters()
+        val height = values[schema.jointHeight].value.inMeters()
+        val y = (centre[0L].value - source[0L].value) / (source[2L].value - source[0L].value) * width - width / 2.0
+        val z = yTop - (centre[1L].value - source[1L].value) / (source[3L].value - source[1L].value) * height
+        val dimensions = values[schema.tieSize].value
+        return NativeSizedSphereSpec(
+            ArtistValues.size3(stock.length(dimensions[2L]), stock.length(dimensions[0L]), stock.length(dimensions[1L])),
+            stock.point(side * 0.54, cap.position.inMeters() + y, z), stock.nativeCount(24L), stock.nativeCount(16L),
+            ArtistValues.literal(true),
+        )
+    }
+
+    fun pivot(cap: BeamEndStation) =
+        PivotCopySpec(Axis.Z, stock.angle(PI / 2.0), stock.point(0.0, cap.position.inMeters(), 0.0))
+
+    /** The far cap uses the same privately copied geometry, turned inward on its measured footprint. */
+    fun soffit(cap: BeamEndStation) = SoffitCopySpec(
+        values[schema.soffitLength], values[schema.soffitWidth], values[schema.jointHeight], values[schema.jointWidth],
+        stock.length(yTop), values[schema.jointLength], stock.length(cap.position),
+        values[schema.soffitBack], values[schema.soffitNormalOrigin],
+        if (cap.index == 0L) SoffitDirection.Forward else SoffitDirection.Reverse,
+    )
+}

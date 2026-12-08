@@ -1,0 +1,217 @@
+package artwork.thenali.models.roof_longitudinal_beam
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.NativePrimitiveNames
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.AxisStoredBoxSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.ReliefSide
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.TracedReliefSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.model.BeamEndStation
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.EntityRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+/** The face members are ordered even when two objects have the same default sphere name. */
+internal val capitalOrnaments = (0..6).map { "leaf_$it" } + (0..3).map { "curl_$it" } +
+    listOf("fluted_lower_knob", "central_tie", "top_frame", "side_frame_-1", "side_frame_1", "tie_ears")
+
+internal fun capitalFace(index: Long, side: Int) = "joint_${index}_face_${side}_"
+internal fun capitalSoffit(index: Long) = "joint_${index}_soffit_"
+
+internal data class LongitudinalCapitalRoles(
+    val backing: RoleFamily,
+    val faces: Map<Int, RoleFamily>,
+    val pivot: Map<String, EntityRole>,
+    val soffit: Map<String, EntityRole>,
+)
+
+internal data class LongitudinalCapital(
+    val station: BeamEndStation,
+    val role: LongitudinalCapitalRoles,
+    val originals: Map<Int, List<ArtworkObject>>,
+)
+
+/** Keep the two disposable lap tools out of the published collection inventory. */
+internal fun capitalBackingRoles(name: String, cap: Long) =
+    longitudinalRoleFamily("$name-cap-$cap-backing", 3L) { index ->
+        val part = when (index) {
+            0L -> "joint_${cap}_shaped_backing"
+            1L -> "temporary_lap_cutter_$cap"
+            else -> "temporary_incoming_lap_$cap"
+        }
+        val region = when (index) {
+            1L -> "gilt"
+            2L -> "timber"
+            else -> null
+        }
+        roleRow(constant("${longitudinalEntity(name)}.$part"), constant(part), longitudinalMember(name, part, region),
+            dataName = constant(part))
+    }
+
+/** A single face has one default-named tie and sixteen explicitly named ornaments. */
+internal fun capitalFaceRoles(name: String, cap: Long, side: Int) =
+    longitudinalRoleFamily("$name-cap-$cap-face-$side", capitalOrnaments.size.toLong()) { i ->
+        val ornament = capitalOrnaments[i.toInt()]
+        val part = capitalFace(cap, side) + ornament
+        val nativeName = if (ornament == "central_tie") "Sphere" else part
+        roleRow(constant("${longitudinalEntity(name)}.$part"), constant(nativeName),
+            longitudinalMember(name, part, "gilt"), dataName = constant(nativeName))
+    }
+
+/**
+ * Create the capital core and remove both native Boolean operands at their
+ * original lifetime boundary. Populate each convex side from the traced source
+ * and keep the exact owned objects for the later copy phases.
+ */
+internal suspend fun BlenderArtwork.buildLongitudinalCapital(
+    variant: LongitudinalVariant,
+    collection: OwnedCollectionRef,
+    schema: LongitudinalBeamMeasurements,
+    stock: LongitudinalStockControls,
+    cap: LongitudinalCapControls,
+    station: BeamEndStation,
+    roles: LongitudinalCapitalRoles,
+    materials: Map<String, ArtworkMaterial>,
+): LongitudinalCapital {
+    val controls = measurements
+    val gilt = materials.getValue("gilt")
+    val backingRegion = controls[schema.backingInput].value
+    var core = forms.rectangularStationLoft(cap.backing(station)).use {
+        create(it.withMaterial(materials.getValue(backingRegion)), roles.backing.at(controls, 0L), collection,
+            longitudinalRegion(backingRegion))
+    }
+
+    val receiver = solids.axisStoredBox(cap.receiving(station)).use {
+        create(it.withMaterial(gilt), roles.backing.at(controls, 1L), collection)
+    }
+    core = solids.difference(core, receiver, cap.receivingOperation()).objects.single()
+
+    if (station.index == 0L && controls[schema.incomingPocket].value) {
+        val incoming = solids.axisStoredBox(cap.incoming(variant, station)).use {
+            create(it.withMaterial(materials.getValue("timber")), roles.backing.at(controls, 2L), collection)
+        }
+        solids.difference(core, incoming, cap.incomingOperation())
+    }
+
+    val originals = linkedMapOf<Int, List<ArtworkObject>>()
+    for (side in ReliefSide.entries) {
+        originals[side.sign] = buildCapitalFace(collection, schema, stock, cap, station, side,
+            roles.faces.getValue(side.sign), gilt)
+    }
+
+    return LongitudinalCapital(station, roles, originals)
+}
+
+/** The trace, smoothing, default tie names and unapplied frame bevels match the authored order. */
+private suspend fun BlenderArtwork.buildCapitalFace(
+    collection: OwnedCollectionRef,
+    schema: LongitudinalBeamMeasurements,
+    stock: LongitudinalStockControls,
+    cap: LongitudinalCapControls,
+    station: BeamEndStation,
+    side: ReliefSide,
+    family: RoleFamily,
+    gilt: ArtworkMaterial,
+): List<ArtworkObject> {
+    val controls = measurements
+    val objects = ArrayList<ArtworkObject>(capitalOrnaments.size)
+    suspend fun relief(spec: TracedReliefSpec) {
+        val body = forms.tracedRelief(spec).use {
+            val result = it.values
+            val properties = roleProperties(
+                resultProperty("aurora_source_contour_m", result.contour,
+                    NativeMetadataType.recipeJson(result.contour, ConfigurationFormat.JSON)),
+                property("aurora_contour_plane_y_origin_m", NativeMetadataType.expressionLength(LengthUnit.METRE),
+                    constant(station.sourceNumber)),
+                resultProperty("aurora_relief_side", result.sideNumber, NativeMetadataType.expressionNumber()),
+                resultProperty("aurora_contour_merge_epsilon_m", result.epsilonNumber,
+                    NativeMetadataType.expressionLength(LengthUnit.METRE)),
+            )
+            create(it.withMaterial(gilt), family.at(controls, objects.size.toLong()), collection, properties)
+        }
+        objects += body
+    }
+
+    for (i in 0L until 7L) relief(cap.leaf(station, side, i))
+    for (i in 0L until 4L) relief(cap.curl(station, side, i))
+    relief(cap.knob(station, side))
+
+    // Blender allocates the independent Sphere object and mesh names in this collection's insertion order.
+    val tie = cap.tie(station, side.sign).copy(names = NativePrimitiveNames.Declared)
+    forms.nativeSizedSphere(tie).use {
+        objects += create(it.withMaterial(gilt), family.at(controls, objects.size.toLong()), collection)
+    }
+
+    suspend fun frame(bounds: AxisStoredBoxSpec) {
+        val part = solids.axisStoredBox(bounds).use {
+            create(it.withMaterial(gilt), family.at(controls, objects.size.toLong()), collection)
+        }
+        details.bevel(part, stock.bevel(0.006))
+        details.weightedNormals(part, stock.normals)
+        objects += part
+    }
+
+    val y = station.position.inMeters()
+    val topHeight = controls[schema.frameTop].value.inMeters()
+    val top = controls[schema.jointRange].value[1L].inMeters() - topHeight / 2.0
+    val x = side.sign * 0.54
+    frame(stock.box(x - 0.015, x + 0.015, y - 0.6, y + 0.6, top - topHeight / 2.0, top + topHeight / 2.0))
+
+    val bottom = controls[schema.frameBottom].value.inMeters()
+    val jointLength = controls[schema.jointLength].value.inMeters()
+    val halfFrame = controls[schema.frameWidth].value.inMeters() / 2.0
+    for (end in longitudinalSides) {
+        val centre = y + end * (jointLength / 2.0 - halfFrame)
+        frame(stock.box(x - 0.015, x + 0.015, centre - halfFrame, centre + halfFrame, bottom, top))
+    }
+
+    val earX = side.sign * 0.55
+    val halfBraceWidth = controls[schema.braceWidth].value.inMeters() / 2.0
+    val halfBraceHeight = controls[schema.braceHeight].value.inMeters() / 2.0
+    val tieZ = tie.position.value.z.inMeters()
+    frame(stock.box(earX - 0.015, earX + 0.015, y - halfBraceWidth, y + halfBraceWidth,
+        tieZ - halfBraceHeight, tieZ + halfBraceHeight))
+
+    check(objects.size == capitalOrnaments.size)
+    return objects
+}
+
+/** Rigid quarter turns retain the same data and the source face's modifier stack. */
+internal suspend fun BlenderArtwork.copyLongitudinalCapitalFaces(
+    collection: OwnedCollectionRef,
+    cap: LongitudinalCapControls,
+    capital: LongitudinalCapital,
+) {
+    val spec = cap.pivot(capital.station)
+    for (side in longitudinalSides) {
+        val prefix = capitalFace(capital.station.index, side)
+        for ((i, original) in capital.originals.getValue(side).withIndex()) {
+            val role = capital.role.pivot.getValue(prefix + capitalOrnaments[i] + "_axis_Y")
+            placements.pivotCopy(original, spec, role, collection)
+        }
+    }
+}
+
+/** Only the positive face is copied to the underside, with private data baked in the soffit coordinates. */
+internal suspend fun BlenderArtwork.copyLongitudinalSoffit(
+    collection: OwnedCollectionRef,
+    cap: LongitudinalCapControls,
+    capital: LongitudinalCapital,
+) {
+    val spec = cap.soffit(capital.station)
+    val prefix = capitalSoffit(capital.station.index)
+    for ((i, original) in capital.originals.getValue(1).withIndex()) {
+        val role = capital.role.soffit.getValue(prefix + capitalOrnaments[i])
+        placements.soffitCopy(original, spec, role, collection)
+    }
+}
