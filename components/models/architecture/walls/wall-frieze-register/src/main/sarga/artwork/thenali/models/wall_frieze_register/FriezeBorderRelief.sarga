@@ -1,0 +1,129 @@
+package artwork.thenali.models.wall_frieze_register
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** Native pixel coordinates of one measured lotus outline. */
+internal data class FriezePixel(val x: Double, val y: Double)
+internal data class FriezePixelCrop(val x: Int, val y: Int, val width: Int, val height: Int)
+internal data class FriezeLobe(val angle: Double, val lengthFactor: Double, val widthFactor: Double)
+internal data class FriezePixelScale(val nativeToRecord: Double, val metresPerRecord: Double, val left: Double, val bottom: Double)
+
+private data class FriezeRasterCorner(val x: Int, val y: Int, val front: Boolean, val cell: Int?)
+
+/**
+ * Construct one closed lotus relief from the union of the measured pixel
+ * outlines. The native source uses parity at pixel centres and separates a
+ * diagonal two-cell contact into distinct vertices. The same corner order
+ * preserves its front, back and rim faces without a substituted height map.
+ */
+internal fun friezeBorderRelief(
+    crop: FriezePixelCrop,
+    outlines: List<List<FriezePixel>>,
+    lobes: List<FriezeLobe>,
+    scale: FriezePixelScale,
+    bottomZ: Double,
+    front: Double,
+    foundation: Double,
+    reliefDepth: Double,
+    checkActive: () -> Unit,
+): FriezeMesh {
+    val width = crop.width
+    val height = crop.height
+    require(width > 0 && height > 0 && scale.nativeToRecord > 0.0 && scale.metresPerRecord > 0.0)
+    val mask = BooleanArray(Math.multiplyExact(width, height))
+    for (y in 0 until height) {
+        checkActive()
+        for (x in 0 until width) mask[y * width + x] = inside(outlines, x + 0.5, y + 0.5)
+    }
+    fun present(x: Int, y: Int) = x in 0 until width && y in 0 until height && mask[y * width + x]
+
+    val vertices = ArrayList<Vec3>()
+    val faces = ArrayList<List<Int>>()
+    val corners = HashMap<FriezeRasterCorner, Int>()
+    val centreX = width / 2.0
+    val centreY = height * 0.87
+
+    fun corner(x: Int, y: Int, raised: Boolean, active: Int): Int {
+        val northWest = present(x - 1, y - 1)
+        val northEast = present(x, y - 1)
+        val southWest = present(x - 1, y)
+        val southEast = present(x, y)
+        val split = northWest && southEast && !northEast && !southWest ||
+            northEast && southWest && !northWest && !southEast
+        return corners.getOrPut(FriezeRasterCorner(x, y, raised, if (split) active else null)) {
+            val dx = x - centreX
+            val dy = centreY - y
+            val relief = if (raised) lobeRelief(dx, dy, width, height, lobes, foundation, reliefDepth) else 0.0
+            val recordX = (crop.x + x) / scale.nativeToRecord
+            val recordY = (crop.y + y) / scale.nativeToRecord
+            vertices.size.also {
+                vertices.add(Vec3((recordX - scale.left) * scale.metresPerRecord,
+                    if (raised) front - relief else front + foundation,
+                    bottomZ + (scale.bottom - recordY) * scale.metresPerRecord))
+            }
+        }
+    }
+
+    // Python sorted the occupied (x, y) tuples, yielding columns before rows.
+    for (x in 0 until width) {
+        checkActive()
+        for (y in 0 until height) {
+            if (!present(x, y)) continue
+            val active = y * width + x
+            faces.add(listOf(corner(x, y, true, active), corner(x + 1, y, true, active),
+                corner(x + 1, y + 1, true, active), corner(x, y + 1, true, active)))
+            faces.add(listOf(corner(x, y, false, active), corner(x, y + 1, false, active),
+                corner(x + 1, y + 1, false, active), corner(x + 1, y, false, active)))
+
+            fun edge(a: Int, b: Int, c: Int, d: Int) {
+                faces.add(listOf(corner(a, b, true, active), corner(c, d, true, active),
+                    corner(c, d, false, active), corner(a, b, false, active)))
+            }
+            if (!present(x - 1, y)) edge(x, y, x, y + 1)
+            if (!present(x + 1, y)) edge(x + 1, y + 1, x + 1, y)
+            if (!present(x, y - 1)) edge(x + 1, y, x, y)
+            if (!present(x, y + 1)) edge(x, y + 1, x + 1, y + 1)
+        }
+    }
+    return FriezeMesh(vertices, faces)
+}
+
+/** Toggle parity for each outline edge crossing the positive horizontal ray. */
+private fun inside(outlines: List<List<FriezePixel>>, x: Double, y: Double): Boolean {
+    var on = false
+    for (ring in outlines) for ((index, a) in ring.withIndex()) {
+        val b = ring[(index + 1) % ring.size]
+        if ((a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) on = !on
+    }
+    return on
+}
+
+/** Use the analytic measured petal crown with the original strict support bounds. */
+private fun lobeRelief(
+    dx: Double,
+    dy: Double,
+    width: Int,
+    height: Int,
+    lobes: List<FriezeLobe>,
+    foundation: Double,
+    depth: Double,
+): Double {
+    var relief = foundation
+    for ((angle, lengthFactor, widthFactor) in lobes) {
+        val along = dx * sin(angle) + dy * cos(angle)
+        val across = dx * cos(angle) - dy * sin(angle)
+        val t = along / (height * lengthFactor)
+        if (t <= 0.0 || t >= 1.0) continue
+        val sine = sin(PI * t)
+        val radius = width * widthFactor * sine.pow(0.8)
+        if (abs(across) < radius) {
+            relief = maxOf(relief, foundation + depth * sine.pow(0.6) * (1.0 - (across / radius).pow(2)).pow(0.7))
+        }
+    }
+    return relief
+}

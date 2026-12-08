@@ -1,0 +1,168 @@
+package artwork.thenali.models.wall_frieze_register
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+
+/** One source prototype in its unmodified local physical metre coordinates. */
+internal data class FriezeMesh(val vertices: List<Vec3>, val faces: List<List<Int>>)
+internal data class FriezePoint(val x: Double, val z: Double)
+internal data class FriezeSection(val fraction: Double, val scale: Double)
+
+private val carrierFaces = listOf(
+    listOf(0, 1, 2, 3), listOf(4, 7, 6, 5), listOf(0, 4, 5, 1),
+    listOf(1, 5, 6, 2), listOf(2, 6, 7, 3), listOf(3, 7, 4, 0),
+)
+
+/** Closed background and painted border strip, ordered exactly like the source indexed carrier. */
+internal fun friezeBox(width: Double, front: Double, back: Double, bottom: Double, top: Double) = FriezeMesh(
+    listOf(front, back).flatMap { y ->
+        listOf(Vec3(0.0, y, bottom), Vec3(width, y, bottom), Vec3(width, y, top), Vec3(0.0, y, top))
+    },
+    carrierFaces,
+)
+
+/**
+ * The rails and seams use their original X/Z path tangents for the circular
+ * cross section. Closed curves wrap their ends and never emit end caps.
+ */
+internal fun friezeTube(points: List<Vec3>, radius: Double, sides: Int, closed: Boolean): FriezeMesh {
+    val count = points.size
+    require(count >= if (closed) 3 else 2)
+    val vertices = buildList {
+        for ((i, point) in points.withIndex()) {
+            val a = points[if (closed || i > 0) (i - 1 + count) % count else i]
+            val b = points[if (closed || i < points.lastIndex) (i + 1) % count else i]
+            val dx = b.x - a.x
+            val dz = b.z - a.z
+            val length = hypot(dx, dz)
+            require(length > 0.0) { "A frieze rail sample needs a nonzero X/Z tangent." }
+            val nx = -dz / length
+            val nz = dx / length
+            for (j in 0 until sides) {
+                val angle = 2.0 * PI * j / sides
+                add(Vec3(point.x + radius * cos(angle) * nx, point.y + radius * sin(angle),
+                    point.z + radius * cos(angle) * nz))
+            }
+        }
+    }
+    val faces = friezeRadialFaces(count, sides, closed)
+    return FriezeMesh(vertices, faces)
+}
+
+/** The authored boss starts at the convex apex and closes with the reversed final ring. */
+internal fun friezeDome(
+    centre: FriezePoint,
+    radius: Double,
+    back: Double,
+    depth: Double,
+    sides: Int,
+    rings: Int,
+): FriezeMesh {
+    val vertices = buildList {
+        add(Vec3(centre.x, back - depth, centre.z))
+        for (ring in 1..rings) {
+            val angle = PI * ring / (2 * rings)
+            val r = radius * sin(angle)
+            val y = back - depth * cos(angle)
+            for (j in 0 until sides) {
+                val phi = 2.0 * PI * j / sides
+                add(Vec3(centre.x + r * cos(phi), y, centre.z + r * sin(phi)))
+            }
+        }
+    }
+    val faces = buildList {
+        for (j in 0 until sides) add(listOf(0, 1 + j, 1 + (j + 1) % sides))
+        for (ring in 0 until rings - 1) for (j in 0 until sides) {
+            val a = 1 + ring * sides + j
+            val b = 1 + ring * sides + (j + 1) % sides
+            add(listOf(a, a + sides, b + sides, b))
+        }
+        add((0 until sides).reversed().map { 1 + (rings - 1) * sides + it })
+    }
+    return FriezeMesh(vertices, faces)
+}
+
+/** Interpolate the original pendant profile with five Hermite samples per measured interval. */
+internal fun friezePendant(
+    x: Double,
+    top: Double,
+    bottom: Double,
+    depth: Double,
+    radius: Double,
+    sides: Int,
+    raw: List<FriezeSection>,
+    fluteCount: Int,
+    fluteAmplitude: Double,
+): FriezeMesh {
+    val profile = buildList {
+        for (i in 0 until raw.lastIndex) {
+            val (a, ra) = raw[i]
+            val (b, rb) = raw[i + 1]
+            val before = raw[maxOf(0, i - 1)].scale
+            val after = raw[minOf(raw.lastIndex, i + 2)].scale
+            val leftTangent = (rb - before) / 2.0
+            val rightTangent = (after - ra) / 2.0
+            for (j in 0 until 5) {
+                val t = j / 5.0
+                val interpolated = (2 * t * t * t - 3 * t * t + 1) * ra + (t * t * t - 2 * t * t + t) * leftTangent +
+                    (-2 * t * t * t + 3 * t * t) * rb + (t * t * t - t * t) * rightTangent
+                add(FriezeSection(a + (b - a) * t, maxOf(0.03, interpolated)))
+            }
+        }
+        add(raw.last())
+    }
+    val vertices = buildList {
+        for ((fraction, scale) in profile) for (j in 0 until sides) {
+            val angle = 2.0 * PI * j / sides
+            val flute = 1.0 - fluteAmplitude * (1.0 - cos(fluteCount * angle)) / 2.0
+            add(Vec3(x + radius * scale * flute * cos(angle), depth + radius * scale * flute * sin(angle),
+                top + (bottom - top) * fraction))
+        }
+    }
+    return FriezeMesh(vertices, friezeRadialFaces(profile.size, sides, false))
+}
+
+private fun friezeRadialFaces(count: Int, sides: Int, closed: Boolean): List<List<Int>> = buildList {
+    for (ring in 0 until (if (closed) count else count - 1)) for (j in 0 until sides) {
+        val next = (ring + 1) % count
+        val across = (j + 1) % sides
+        add(listOf(ring * sides + j, ring * sides + across, next * sides + across, next * sides + j))
+    }
+    if (!closed) {
+        add((0 until sides).reversed().toList())
+        add(List(sides) { (count - 1) * sides + it })
+    }
+}
+
+/** Return the source perimeter order for both the closing faces and the gilded petal seam. */
+internal fun friezePerimeter(rows: Int, columns: Int): List<Int> = buildList {
+    val stride = columns + 1
+    addAll(0..columns)
+    for (row in 1..rows) add(row * stride + columns)
+    for (column in columns - 1 downTo 0) add(rows * stride + column)
+    for (row in rows - 1 downTo 1) add(row * stride)
+}
+
+/** Close one measured relief between its sampled front and the matching flat back. */
+internal fun friezeRelief(front: List<Vec3>, backY: Double, rows: Int, columns: Int): FriezeMesh {
+    val count = front.size
+    val stride = columns + 1
+    require(count == (rows + 1) * stride)
+    val perimeter = friezePerimeter(rows, columns)
+    val faces = buildList {
+        for (row in 0 until rows) for (column in 0 until columns) {
+            val a = row * stride + column
+            val b = a + stride
+            add(listOf(a, b, b + 1, a + 1))
+            add(listOf(a + count, a + 1 + count, b + 1 + count, b + count))
+        }
+        for ((i, a) in perimeter.withIndex()) {
+            val b = perimeter[(i + 1) % perimeter.size]
+            add(listOf(a, a + count, b + count, b))
+        }
+    }
+    return FriezeMesh(front + front.map { Vec3(it.x, backY, it.z) }, faces)
+}

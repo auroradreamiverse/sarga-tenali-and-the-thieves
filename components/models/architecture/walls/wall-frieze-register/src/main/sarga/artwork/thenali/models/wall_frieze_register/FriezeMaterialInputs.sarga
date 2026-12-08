@@ -1,0 +1,55 @@
+package artwork.thenali.models.wall_frieze_register
+
+import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocuments
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+
+/**
+ * Select each exact saved material occurrence by its producer, output and
+ * authored native entity. The measured stone selector must agree with the
+ * actual saved material before any frieze meshes are authored.
+ */
+internal suspend fun BlenderArtwork.loadFriezeMaterials(
+    schema: FriezeMeasurements,
+    declaredInputs: Set<String>,
+): Map<String, ArtworkMaterial> {
+    val fields = schema.bindingsFields
+    val rows = measurements.rows(schema.bindings)
+    val ids = rows.map { it.values[fields.input] }
+    require(ids.size == declaredInputs.size && ids.toSet() == declaredInputs) {
+        "The frieze must bind each of its five declared material inputs exactly once."
+    }
+
+    val entityKey = NativePropertyKeys.create(MaterialTypes.descriptor)
+        .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+    val materials = LinkedHashMap<String, ArtworkMaterial>()
+    for (row in rows) {
+        val input = DescriptorRowAccess.value(measurements, row.binding(fields.input))
+        materials[input.value] = assets.namedMaterial(NamedMaterialLoadSpec(
+            input,
+            DescriptorRowAccess.value(measurements, row.binding(fields.output)),
+            DescriptorRowAccess.value(measurements, row.binding(fields.component)),
+            DescriptorRowAccess.value(measurements, row.binding(fields.version)),
+            DescriptorRowAccess.value(measurements, row.binding(fields.entity)),
+            entityKey,
+        )).value
+    }
+
+    val stone = materials.getValue("screen_stone")
+    val snapshot = stone.descriptor.properties.properties.single { it.name == "aurora_parameters_json" }.value
+    val source = JsonDocuments.decodeObject((snapshot as NativeMetadataValue.Text).value, 4_194_304, 64)
+    val finish = source["frieze_screen_finish"] as Map<*, *>
+    require(finish["attribute"] == measurements[schema.finishAttribute].value &&
+        (finish["selector_mode"] as Number).toDouble() == measurements[schema.finish].value.value) {
+        "The admitted screen stone does not supply the measured frieze finish selector."
+    }
+
+    return materials
+}

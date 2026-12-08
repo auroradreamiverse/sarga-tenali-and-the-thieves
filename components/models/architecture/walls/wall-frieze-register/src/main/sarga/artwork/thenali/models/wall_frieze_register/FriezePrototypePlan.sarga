@@ -1,0 +1,328 @@
+package artwork.thenali.models.wall_frieze_register
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+private const val gilt = "gilt_material"
+private const val stone = "screen_stone"
+private const val blue = "accent_blue"
+private const val red = "accent_red"
+private const val teal = "accent_teal"
+
+internal fun friezeOrdinal(index: Int, digits: Int = 2) = index.toString().padStart(digits, '0')
+
+/** One prototype in its original material slot and polygon shading. */
+internal data class FriezePrototype(
+    val name: String,
+    val material: String,
+    val smooth: Boolean,
+    val geometry: () -> FriezeMesh,
+)
+
+private fun ConfigurationRecord.metre(field: SchemaField<Length>) = get(field).inMeters()
+private fun ConfigurationRecord.count(field: SchemaField<Long>) = Math.toIntExact(get(field))
+
+private fun LargeSequence<FiniteScalar>.station() = FriezeSection(this[0].value, this[1].value)
+private fun LargeSequence<FiniteScalar>.pixel() = FriezePixel(this[0].value, this[1].value)
+private fun LargeSequence<Length>.point() = FriezePoint(this[0].inMeters(), this[1].inMeters())
+
+/**
+ * Register the source prototypes in their authored order without constructing
+ * any mesh while resolving member identities. The deferred body consumes only
+ * typed measurements and creates one source mesh when the native writer needs it.
+ */
+internal class FriezePrototypePlan(private val values: Measurements, private val schema: FriezeMeasurements) {
+    private val prototypes = ArrayList<FriezePrototype>()
+    private val depths = values[schema.depths].value
+    private val depth = schema.depthsFields
+    private val tessellation = values[schema.tessellation].value
+    private val samples = schema.tessellationFields
+    private val tubeSides = tessellation.count(samples.tubeSides)
+    private val latheSides = tessellation.count(samples.latheSides)
+    private val latheRows = tessellation.count(samples.latheRows)
+    private val borderY = depths.metre(depth.border)
+    private val tubeY = depths.metre(depth.tubes)
+    private val ringsY = depths.metre(depth.rings)
+    private val range = values[schema.zRange].value.point()
+    private val medallionZ = metre(schema.medallionZ)
+    private val centre = FriezePoint(values[schema.fit].value.metre(schema.fitFields.reference) / 2.0, medallionZ)
+    private val width = centre.x * 2.0
+
+    /** Follow the order of the original mesh construction down to each individual bead. */
+    fun ordered(): List<FriezePrototype> {
+        carriers()
+        scallops()
+        medallion()
+        terminals()
+        foliage()
+        borderSculpture()
+        require(prototypes.map { it.name }.toSet().size == prototypes.size) { "Frieze prototype names must be distinct." }
+        return prototypes
+    }
+
+    private fun metre(field: SchemaField<Length>) = values[field].value.inMeters()
+
+    private fun mesh(name: String, material: String, smooth: Boolean = true, geometry: () -> FriezeMesh) {
+        prototypes.add(FriezePrototype(name, material, smooth, geometry))
+    }
+
+    private fun rail(name: String, radius: Double, path: List<Vec3>) =
+        mesh(name, gilt) { friezeTube(path, radius, tubeSides, false) }
+
+    private fun ring(name: String, at: FriezePoint, radius: Double, thickness: Double, y: Double) =
+        mesh(name, gilt) {
+            val circle = tessellation.count(samples.circle)
+            val path = List(circle) { index ->
+                val angle = 2.0 * PI * index / circle
+                Vec3(at.x + radius * cos(angle), y, at.z + radius * sin(angle))
+            }
+            friezeTube(path, thickness, tubeSides, true)
+        }
+
+    private fun boss(name: String, at: FriezePoint, radius: Double, y: Double, height: Double, material: String = gilt) =
+        mesh(name, material) { friezeDome(at, radius, y, height, latheSides, latheRows) }
+
+    private fun carriers() {
+        val backgroundFront = depths.metre(depth.backgroundFront)
+        val backgroundBack = depths.metre(depth.backgroundBack)
+        mesh("gold_background", values[schema.goldMaterial].value, smooth = false) {
+            friezeBox(width, backgroundFront, backgroundBack, range.x, range.z)
+        }
+
+        val band = schema.bandsFields
+        for ((index, row) in values[schema.bands].value.withIndex()) {
+            val bottom = row.metre(band.bottom)
+            val top = bottom + row.metre(band.height)
+            mesh("floral_band_$index", blue, smooth = false) { friezeBox(width, borderY, backgroundFront, bottom, top) }
+        }
+
+        val railFields = schema.railsFields
+        for ((index, row) in values[schema.rails].value.withIndex()) {
+            val z = row.metre(railFields.z)
+            rail("horizontal_rail_${friezeOrdinal(index)}", row.metre(railFields.radius),
+                listOf(Vec3(0.0, borderY - 0.02, z), Vec3(width, borderY - 0.02, z)))
+        }
+        val upright = schema.verticalFields
+        for ((index, row) in values[schema.vertical].value.withIndex()) {
+            val x = row.metre(upright.x)
+            val path = row.get(upright.range).map { Vec3(x, borderY - 0.02, it.inMeters()) }
+            rail("vertical_rail_${friezeOrdinal(index)}", row.metre(upright.radius), path)
+        }
+
+        val bead = schema.beadsFields
+        for ((rowIndex, row) in values[schema.beads].value.withIndex()) {
+            val count = row.count(bead.count)
+            val radius = row.metre(bead.radius)
+            val z = row.metre(bead.z)
+            for (index in 0 until count) {
+                val centre = FriezePoint((index + 0.5) * width / count, z)
+                boss("border_bead_${rowIndex}_${friezeOrdinal(index, 3)}", centre, radius, borderY - 0.02, radius)
+            }
+        }
+    }
+
+    private fun scallops() {
+        val spec = values[schema.scallop].value
+        val fields = schema.scallopFields
+        val boundary = fields.boundaryFields
+        fun curve(row: ConfigurationRecord) = FriezeScallopCurve(
+            row.metre(boundary.start), row.metre(boundary.end), row.metre(boundary.centre),
+            row.metre(boundary.edge), row.get(boundary.power).value,
+        )
+        val upper = curve(spec.get(fields.upper))
+        val lower = curve(spec.get(fields.lower))
+        val rows = tessellation.count(samples.curveSteps)
+        val columns = tessellation.count(samples.petalColumns)
+        val front = depths.metre(depth.scallopFront)
+        val back = depths.metre(depth.scallopBack)
+        val crown = depths.metre(depth.scallopCrown)
+        mesh("rigid_red_scallop", red) { friezeScallop(upper, lower, rows, columns, front, back, crown) }
+
+        val rims = spec.get(fields.rims)
+        for ((index, section) in listOf("upper" to upper, "lower" to lower).withIndex()) {
+            val (key, curve) = section
+            val radius = rims[index].inMeters()
+            mesh("scallop_${key}_gold_rim", gilt) {
+                val path = List(rows + 1) { sample ->
+                    val (x, z) = curve.at(sample.toDouble() / rows)
+                    Vec3(x, tubeY, z)
+                }
+                friezeTube(path, radius, tubeSides, false)
+            }
+        }
+
+        val lipWidth = spec.metre(fields.lipWidth)
+        val lipDepth = spec.metre(fields.lipDepth)
+        mesh("scallop_lower_gold_underlip", gilt) { friezeUnderlip(lower, rows, tubeY, back, lipWidth, lipDepth) }
+    }
+
+    private fun medallion() {
+        val ringFields = schema.ringsFields
+        for ((index, row) in values[schema.rings].value.withIndex()) {
+            ring("medallion_ring_$index", centre, row.metre(ringFields.radius), row.metre(ringFields.tube), ringsY)
+        }
+
+        val fields = schema.petalFields
+        val spec = values[schema.petal].value
+        val profile = FriezePetalProfile(spec.metre(fields.root), spec.metre(fields.tip),
+            spec.get(fields.angle).value, spec.metre(fields.edge), spec.get(fields.widths).map { it.station() })
+        val rows = tessellation.count(samples.petalRows)
+        val columns = tessellation.count(samples.petalColumns)
+        val count = Math.toIntExact(values[schema.petalCount].value)
+        val base = depths.metre(depth.petalBase)
+        val crown = depths.metre(depth.petalRelief)
+        for (index in 0 until count) {
+            val angle = 2.0 * PI * index / count + profile.angleOffset
+            val number = friezeOrdinal(index)
+            fun leaf() = friezePetal(centre, angle, profile, rows, columns, base, crown)
+            mesh("ivory_petal_$number", stone) { leaf().relief }
+            mesh("petal_gold_seam_$number", gilt) { friezeTube(leaf().seam, profile.edgeRadius, tubeSides, true) }
+        }
+
+        val beads = schema.rosetteFields
+        val beadRow = values[schema.rosette].value
+        val beadCount = beadRow.count(beads.count)
+        val radius = beadRow.metre(beads.radius)
+        val radial = beadRow.metre(beads.radial)
+        for (index in 0 until beadCount) {
+            val angle = 2.0 * PI * index / beadCount
+            val position = FriezePoint(centre.x + radial * sin(angle), centre.z + radial * cos(angle))
+            boss("rosette_bead_${friezeOrdinal(index)}", position, radius, ringsY - 0.008, radius)
+        }
+        val tealDiameter = metre(schema.tealDiameter)
+        val bossDiameter = metre(schema.bossDiameter)
+        boss("teal_inset", centre, tealDiameter / 2.0, depths.metre(depth.tealEdge), depths.metre(depth.tealDome), teal)
+        boss("central_gilt_boss", centre, bossDiameter / 2.0, depths.metre(depth.boss), bossDiameter / 3.0)
+    }
+
+    private fun terminals() {
+        val button = schema.buttonsFields
+        for ((index, row) in values[schema.buttons].value.withIndex()) {
+            val position = FriezePoint(row.metre(button.x), row.metre(button.z))
+            val radius = row.metre(button.boss)
+            ring("terminal_ring_$index", position, row.metre(button.radius), 0.008, tubeY)
+            boss("terminal_button_$index", position, radius, tubeY, radius * 0.5)
+        }
+
+        val pendant = schema.pendantsFields
+        val base = values[schema.pendantProfile].value.map { it.station() }
+        val amplitude = values[schema.fluteAmplitude].value.value
+        val flutes = Math.toIntExact(values[schema.fluteCount].value)
+        val front = depths.metre(depth.pendant)
+        for ((index, row) in values[schema.pendants].value.withIndex()) {
+            val profile = when (val selected = row.find(pendant.profile)) {
+                is Presence.Present -> selected.value.map { it.station() }.ifEmpty { base }
+                Presence.Missing -> base
+            }
+            val x = row.metre(pendant.x)
+            val top = row.metre(pendant.top)
+            val bottom = row.metre(pendant.bottom)
+            val radius = row.metre(pendant.radius)
+            mesh("pendant_$index", gilt) { friezePendant(x, top, bottom, front, radius, latheSides, profile, flutes, amplitude) }
+        }
+    }
+
+    private fun pixelScale(): FriezePixelScale {
+        val fields = schema.sourceScaleFields
+        val source = values[schema.sourceScale].value
+        val frame = source.get(fields.frame)
+        val ratio = source.get(fields.native)[0].toDouble() / source.get(fields.record)[0]
+        return FriezePixelScale(ratio, source.metre(fields.factor), frame[0].value, frame[3].value)
+    }
+
+    private fun foliage() {
+        val coordinates = pixelScale()
+        val finial = schema.finialFields
+        val finialRow = values[schema.finial].value
+        val finialDepth = finialRow.metre(finial.depth)
+        for ((index, row) in finialRow.get(finial.leaves).withIndex()) {
+            val points = row.map { sample -> FriezePoint(sample[0].value, sample[1].value) }
+            mesh("central_finial_leaf_$index", gilt) {
+                val outline = friezeLeafOutline(points) { point ->
+                    FriezePoint((point.x - coordinates.left) * coordinates.metresPerRecord,
+                        range.x + (coordinates.bottom - point.z) * coordinates.metresPerRecord)
+                }
+                friezeCarvedLeaf(outline, tubeY, finialDepth) { t -> finialDepth * cos(t * PI / 2.0) }
+            }
+        }
+        val finialPosition = FriezePoint(finialRow.metre(finial.x), finialRow.metre(finial.z))
+        boss("central_finial_boss", finialPosition, finialRow.metre(finial.radius), tubeY - 0.018, 0.025)
+
+        val leaf = schema.leavesFields
+        for (row in values[schema.leaves].value) {
+            val points = row.get(leaf.outline).map { it.point() }
+            val front = row.metre(leaf.front)
+            val edge = row.metre(leaf.edge)
+            val apex = row.metre(leaf.crown)
+            mesh(row.get(leaf.name), gilt) {
+                friezeCarvedLeaf(friezeLeafOutline(points), front, apex) { t ->
+                    edge + (apex - edge) * cos(t * PI / 2.0).pow(0.8)
+                }
+            }
+        }
+
+        val palmette = schema.smallPalmettesFields
+        for ((index, row) in values[schema.smallPalmettes].value.withIndex()) {
+            val x = row.metre(palmette.x)
+            val z = row.metre(palmette.z) - 0.1 * row.metre(palmette.height)
+            boss("palmette_${index}_centre_boss", FriezePoint(x, z), 0.035, tubeY - 0.012, 0.028)
+            for ((bead, height) in row.get(palmette.beads).withIndex()) {
+                boss("palmette_${index}_bead_$bead", FriezePoint(x, height.inMeters()),
+                    if (bead == 0) 0.035 else 0.022, tubeY, 0.025)
+            }
+        }
+    }
+
+    private fun borderSculpture() {
+        val coordinates = pixelScale()
+        val fields = schema.borderFields
+        val border = values[schema.border].value
+        val front = borderY - 0.035
+        val relief = border.metre(fields.depth)
+        val largeIndices = border.get(fields.indices).toSet()
+        fun lobes(samples: LargeSequence<LargeSequence<FiniteScalar>>) =
+            samples.map { FriezeLobe(it[0].value, it[1].value, it[2].value) }
+        val large = lobes(border.get(fields.large))
+        val small = lobes(border.get(fields.small))
+
+        val profile = schema.borderProfilesFields
+        for (row in values[schema.borderProfiles].value) {
+            val rowIndex = row.count(profile.row)
+            val index = row.get(profile.index)
+            val box = row.get(profile.crop)
+            val crop = FriezePixelCrop(Math.toIntExact(box[0]), Math.toIntExact(box[1]),
+                Math.toIntExact(box[2] - box[0]), Math.toIntExact(box[3] - box[1]))
+            val outlines = row.get(profile.outlines).map { part -> part.map { it.pixel() } }
+            val foundation = row.metre(profile.foundation)
+            val lobes = if (index in largeIndices) large else small
+            val number = friezeOrdinal(Math.toIntExact(index))
+            mesh("border_${rowIndex}_lotus_${number}_sculpted_leaves", gilt) {
+                friezeBorderRelief(crop, outlines, lobes, coordinates, range.x, front, foundation, relief) {
+                    DescriptorRowAccess.check(values)
+                }
+            }
+        }
+
+        val height = border.metre(fields.height)
+        val radius = border.metre(fields.beadRadius)
+        val columns = border.get(fields.columns).map { (it.value - coordinates.left) * coordinates.metresPerRecord }
+        for ((rowIndex, sourceY) in border.get(fields.rows).withIndex()) {
+            val rowZ = range.x + (coordinates.bottom - sourceY.value) * coordinates.metresPerRecord
+            for ((column, x) in columns.withIndex()) for (bead in 0 until 3) {
+                val z = rowZ + (bead + 0.5) * height / 3.0
+                boss("border_${rowIndex}_separator_${friezeOrdinal(column)}_$bead", FriezePoint(x, z), radius, front, radius)
+            }
+        }
+    }
+}

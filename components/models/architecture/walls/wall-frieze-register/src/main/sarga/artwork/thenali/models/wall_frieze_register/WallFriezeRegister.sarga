@@ -1,97 +1,221 @@
 package artwork.thenali.models.wall_frieze_register
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptCleanupStage
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupKind
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+internal const val friezeId = "tenali-court-wall-frieze-register"
+internal const val friezeVersion = "1.0.0"
+internal const val friezeExtension = "artwork.thenali.court-wall-frieze-register"
+private const val registerName = "frieze_register"
+private const val unitName = "frieze_unit"
+private val space = CoordinateSpaceId("local")
+private val ownerKey = MetadataKey.text("aurora_component_id")
 
+private fun friezeEntity(variant: String) = "tenali.walls.model.$variant"
+private fun repeatPlan(values: Measurements, schema: FriezeMeasurements) =
+    FriezeRepeatPlan(FriezePrototypePlan(values, schema).ordered(), values, schema)
 
+/**
+ * The declared member catalogue follows the source's nested repeat and prototype
+ * order. A reference unit that shares existing data requests only an object name.
+ */
+private fun friezeMembers(variant: String, schema: FriezeMeasurements) = RoleFamily(
+    "$variant-members",
+    { measurements ->
+        val members = repeatPlan(measurements, schema).members(variant).toList()
+        val seed = indexBindings { roleRow(constant("frieze-seed"), constant("frieze-seed")) }
 
-import artwork.thenali.architecture.*
+        DescriptorRowAccess.indexed(constant(members.size.toLong()), seed)(measurements).mapIndexedValues { index, _ ->
+            val member = members[Math.toIntExact(index)]
+            val id = constant(member.entity)
+            val properties = roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, id),
+                property("aurora_component_id", NativeMetadataType.Text, constant(friezeId)),
+                property("source_unit_part", NativeMetadataType.Text, constant(member.prototype.name)),
+                property("repeat_index", NativeMetadataType.Integer, constant(member.unit.toLong())),
+            )
+            if (member.sharesRegisterData) roleRow(id, constant(member.name), properties)
+            else roleRow(id, constant(member.name), properties, dataName = constant(member.dataName))
+        }
+    },
+    validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) },
+)
 
-// Tentative artist composition;original ports,resources and complete source schema retained.
-class WallFriezeRegister : ArtistBlenderComponent<WallFriezeRegisterSchema>(WallFriezeRegisterSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-wall-frieze-register", "1.0.0")
-    val in_screen_stone = input(
-        "screen_stone",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-wall-stone-material", "1.0.0", "screen_stone"),
-        cardinality = Cardinality.exactly(1L)
+/**
+ * Publish the full thirteen-repeat court register and a separately selectable
+ * single unit. Both use the same measured source parts and admitted materials.
+ * The standalone unit uses its independently declared pitch and retains the
+ * source's data sharing wherever its measured geometry stays unchanged.
+ */
+class WallFriezeRegister : ArtistBlenderComponent<FriezeMeasurements>(FriezeMeasurements::class) {
+    val in_screen_stone = materialInput("screen_stone")
+    val in_accent_red = materialInput("accent_red")
+    val in_accent_teal = materialInput("accent_teal")
+    val in_accent_blue = materialInput("accent_blue")
+    val in_gilt_material = materialInput("gilt_material")
+    val componentInputs = mapOf(
+        "screen_stone" to in_screen_stone,
+        "accent_red" to in_accent_red,
+        "accent_teal" to in_accent_teal,
+        "accent_blue" to in_accent_blue,
+        "gilt_material" to in_gilt_material,
     )
-    val in_accent_red = input(
-        "accent_red",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_red"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_accent_teal = input(
-        "accent_teal",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_teal"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_accent_blue = input(
-        "accent_blue",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_blue"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_gilt_material = input(
-        "gilt_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_frieze_register = output(
-        "frieze_register",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.walls.model.frieze_register")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_frieze_unit = output(
-        "frieze_unit",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.walls.model.frieze_unit")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val collectionOutputs = mapOf("frieze_register" to out_frieze_register, "frieze_unit" to out_frieze_unit)
 
+    private val registerRoot = role(friezeEntity(registerName), registerName)
+    private val unitRoot = role(friezeEntity(unitName), unitName)
+    val out_frieze_register = collectionOutput(registerName, registerRoot)
+    val out_frieze_unit = collectionOutput(unitName, unitRoot)
+    val collectionOutputs = mapOf(registerName to out_frieze_register, unitName to out_frieze_unit)
+    private val registerMembers = declareRoleFamily(friezeMembers(registerName, schema), out_frieze_register.key, NativeKind.OBJECT)
+    private val unitMembers = declareRoleFamily(friezeMembers(unitName, schema), out_frieze_unit.key, NativeKind.OBJECT)
 
-    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
-    override fun buildChoice()=artistBuild {
-        val source=measurements.boundView(schema.artistBindings)
-        val materials=source.records("saved_bindings").associate { b -> b.text("input_id") to assets.materialByEntity(
-            EntityMaterialLoadSpec(inputId=b.text("input_id"),producerComponent=b.text("component_id"),producerVersion=b.text("version"),
-                output=b.text("output_name"),entity=b.text("entity_id"),entityProperty=NativePropertyKey("aurora_entity_id"),method=AppendAllThenFirstEntityV1)) }
-        assets.requireMaterialParameters(materials.getValue("screen_stone"),SpecList.of(
-            MaterialParameterMatch(FieldPath.parse("frieze_screen_finish/attribute"),from(schema.friezeFinishAttribute)),
-            MaterialParameterMatch(FieldPath.parse("frieze_screen_finish/selector_mode"),from(schema.friezeFinishMode))))
-        val artist=FriezeRegisterArtist(this,schema,materials)
-        artist.buildPrototypes()
-        for((name,eid)in listOf("frieze_register" to "tenali.walls.model.frieze_register","frieze_unit" to "tenali.walls.model.frieze_unit")) {
-            val root=assemblies.collection(role(eid,nativeName=constant(name),properties=roleProperties(
-                property("aurora_entity_id",NativeMetadataType.Text,constant(eid)),property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-wall-frieze-register")),
-                property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0")),parameters)))
-            artist.realize(name,eid,root)
-            output(collectionOutputs.getValue(name),assemblies.finishCollection(root))
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+
+    /** Realize both collections in source order before either is sealed for publication. */
+    override fun buildChoice() = artistBuild {
+        files.backupVersions(0L)
+        val materials = loadFriezeMaterials(schema, componentInputs.keys)
+        val plan = repeatPlan(measurements, schema)
+
+        val register = assemblies.collection(registerRoot)
+        assemblies.applyProperties(register, rootProperties(registerName))
+        val standaloneParts = plan.members(unitName).toList()
+        val sharedNames = standaloneParts.filter { it.sharesRegisterData }.map { it.dataName }.toSet()
+        val shared = LinkedHashMap<String, ArtworkObject>()
+        val registerRows = registerMembers.resolve(measurements)
+        val registerMeshes = ArrayList<ArtworkObject>()
+        for ((index, member) in plan.members(registerName).withIndex()) {
+            val part = createMember(schema, plan, member, materials, registerMembers, index, register)
+            if (member.dataName in sharedNames) check(shared.put(member.dataName, part) == null)
+            registerMeshes.add(part)
+        }
+        check(registerRows.rows.count == registerMeshes.size.toLong())
+        recalculateFriezeNormals(registerMeshes)
+
+        val standalone = assemblies.collection(unitRoot)
+        assemblies.applyProperties(standalone, rootProperties(unitName))
+        val unitRows = unitMembers.resolve(measurements)
+        val privateMeshes = ArrayList<ArtworkObject>()
+        val context = DescriptorRowAccess.context(measurements)
+        val registry = requireNotNull(context.registry)
+        val identity = PlacementSpec.DeclaredMatrix(ArtistValues.literal(Affine3.identity(space), Types.affine3, registry, context))
+        for ((index, member) in standaloneParts.withIndex()) {
+            if (member.sharesRegisterData) {
+                val role = unitMembers.at(measurements, index.toLong())
+                placements.sharedMeshCopy(shared.getValue(member.dataName), register, identity, role, standalone)
+            } else {
+                privateMeshes.add(createMember(schema, plan, member, materials, unitMembers, index, standalone))
+            }
+        }
+        check(unitRows.rows.count == standaloneParts.size.toLong())
+        recalculateFriezeNormals(privateMeshes)
+
+        output(out_frieze_register, assemblies.finishCollection(register))
+        output(out_frieze_unit, assemblies.finishCollection(standalone))
+    }
+
+    /** Retain the original collection metadata so either published result can supply its measured parameters. */
+    private fun rootProperties(variant: String) = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant(friezeEntity(variant))),
+        property("aurora_component_id", NativeMetadataType.Text, constant(friezeId)),
+        property("aurora_component_version", NativeMetadataType.Text, constant(friezeVersion)),
+        parameters,
+    )
+
+    /** Recover the original measured values from the native collection's saved JSON snapshot. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, ownerKey),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+}
+
+/**
+ * Transfer one baked local mesh through the SDK's indexed geometry writer.
+ * The source writes a single material slot, source-specific smooth shading,
+ * and a uniform face-domain finish only for the stone and paint surfaces.
+ */
+private suspend fun BlenderArtwork.createMember(
+    schema: FriezeMeasurements,
+    plan: FriezeRepeatPlan,
+    occurrence: FriezeOccurrence,
+    materials: Map<String, ArtworkMaterial>,
+    family: RoleFamily,
+    ordinal: Int,
+    parent: OwnedCollectionRef,
+): ArtworkObject {
+    val part = occurrence.prototype
+    val geometry = plan.geometry(occurrence, part.geometry())
+    val shade = if (part.smooth) FaceShade.Smooth else FaceShade.Flat
+    val mesh = meshData(DescriptorRowAccess.storage(measurements), space) {
+        vertices(geometry.vertices.size.toLong()) { index ->
+            val point = geometry.vertices[Math.toIntExact(index)]
+            Point3.meters(space, point.x, point.y, point.z)
+        }
+        edges(0L) { error("Blender derives edges from the supplied source polygon loops.") }
+        faces(geometry.faces.size.toLong()) { index ->
+            Face(geometry.faces[Math.toIntExact(index)], 0, shade)
+        }
+        if (part.material.startsWith("accent_") || part.material == "screen_stone") {
+            val attribute = NativeName(measurements[schema.finishAttribute].value)
+            val finishField = if (part.name == "gold_background") schema.goldFinish else schema.finish
+            val finish = measurements[finishField].value.value.toFloat().toDouble()
+            val values = LargeSequence.borrowed(geometry.faces.size.toLong(), { DescriptorRowAccess.check(measurements) }) { finish }
+            attributes(1L) { TypedAttribute(attribute, AttributeDomain.FACE, AttributeValues.Scalars(values), attribute) }
         }
     }
-    override fun captureChoice()=artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
+    return createMesh(mesh, space, family.at(measurements, ordinal.toLong()), parent, materials.getValue(part.material))
+}
+
+/** Apply the source's BMesh exterior orientation to owned parts without welding or dissolving faces. */
+private suspend fun BlenderArtwork.recalculateFriezeNormals(meshes: List<ArtworkObject>) {
+    if (meshes.isEmpty()) return
+    val normals = listOf(BlenderScriptCleanupStage(TopologyCleanupKind.RecalculateExterior, null))
+    for (batch in meshes.chunked(64)) {
+        details.editOwnedGeometry(SpecList.inline(batch), OwnedNativeGeometryPlan { builder, origin, targets, _ ->
+            for (target in targets) builder.topologyCleanup(origin, target, normals)
+        })
     }
 }
