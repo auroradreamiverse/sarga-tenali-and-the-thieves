@@ -1,0 +1,227 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.operation.AuthoredWorldSurface
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** All the primary proportions and the fine petal ridges come from the same measured rosette. */
+class TiedDrapesRosePattern : ConfigurationSchema() {
+    val backplate = required("baseplate_radius_depth_ratios", ListType(drapeScalarPair, minimum = 2L))
+    val petalFront = required("petal_front_depth_ratio", drapeScalar)
+    val root = required("petal_root_radius_ratio", drapeScalar)
+    val length = required("petal_length_radius_ratio", drapeScalar)
+    val width = required("petal_width_radius_ratio", drapeScalar)
+    val relief = required("petal_relief_depth_ratio", drapeScalar)
+    val gemFront = required("gem_front_depth_ratio", drapeScalar)
+    val bezelMajor = required("bezel_major_add_m", drapeMetres)
+    val bezelMinor = required("bezel_minor_radius_m", drapeMetres)
+    val gemDepth = required("gem_depth_ratio", drapeScalar)
+    val centreFront = required("centre_front_depth_ratio", drapeScalar)
+    val centreRadius = required("centre_radius_ratio", drapeScalar)
+    val ropeFront = required("baseplate_rope_front_offset_m", drapeMetres)
+    val cut = required("gem_cut_radius_depth_ratios", ListType(drapeScalarPair, minimum = 2L))
+    val power = required("rounded_petal_width_power", drapeScalar)
+    val sourcePower = required("original_helper_width_power", drapeScalar)
+    val ridges = required("petal_ridge_positions_s", ListType(drapeScalar, minimum = 1L))
+    val ridgeRadius = required("petal_ridge_radius_m", drapeMetres)
+    val ridgeEmbed = required("petal_ridge_embed_m", drapeMetres)
+    val ridgeRange = required("petal_ridge_t_range", drapeScalarPair)
+    val ridgeSamples = required("petal_ridge_samples", IntegerType(1L))
+    val projection = required("petal_projection_distance_m", drapeMetres)
+    val beads = required("gem_bead_count", IntegerType(1L))
+    val beadOrbit = required("gem_bead_major_add_m", drapeMetres)
+    val beadRadii = required("gem_bead_radii_xyz_m", drapeMetreTriple)
+    val beadInset = required("gem_bead_front_offset_m", drapeMetres)
+
+    init { metadata("centre_depth_ratio") }
+}
+
+internal class TiedDrapesRoseFields(values: SchemaScope) {
+    private val pattern = RecordType(TiedDrapesRosePattern::class)
+    val source = values.required("rosette_geometry", pattern)
+    val keys get() = pattern.schema
+    val petals = values.required("rosette_petal_count", IntegerType(1L))
+    val emerald = values.required("emerald_diameter_m", drapeMetres)
+    val tiebackSize = values.required("rosette_diameter_depth_m", drapeMetrePair)
+}
+
+/** The two offset skins and their longitudinal rims are kept in the source point and face order. */
+internal fun drapeLeaf(name: String, centre: Vec3, theta: Double, length: Double, width: Double,
+    depth: Double, along: Int, across: Int, power: Double, material: String, endpointPower: Double = power): TiedDrapesIndexedPart {
+    val axis = Vec3(cos(theta), 0.0, sin(theta))
+    val lateral = Vec3(axis.z, 0.0, -axis.x)
+    val forward = Vec3(0.0, -1.0, 0.0)
+    val stride = across + 1
+    val skin = (along + 1) * stride
+    val vertices = buildList {
+        for (side in listOf(1, -1)) for (row in 0..along) {
+            val t = row.toDouble() / along
+            val wave = sin(PI * t)
+            val band = width * wave.pow(if (wave > 1e-10) power else endpointPower)
+            for (column in 0..across) {
+                val s = -1.0 + 2.0 * column / across
+                add(centre + axis * (length * t) + lateral * (band * s / 2.0) +
+                    forward * (side * depth * wave * (1.0 - 0.7 * abs(s))))
+            }
+        }
+    }
+    val faces = buildList {
+        for (layer in 0..1) for (row in 0 until along) for (column in 0 until across) {
+            val a = layer * skin + row * stride + column
+            val face = listOf(a, a + 1, a + stride + 1, a + stride)
+            add(if (layer == 0) face else face.reversed())
+        }
+        for (row in 0 until along) for (column in listOf(0, across)) {
+            val a = row * stride + column
+            val b = a + stride
+            add(listOf(a, b, b + skin, a + skin))
+        }
+    }
+    return TiedDrapesIndexedPart(name, vertices, faces, material)
+}
+
+/** Brass floral groups keep the independent closed backplate, sculpted flower and faceted tieback settings. */
+internal class TiedDrapesMedallions(private val values: Measurements, fields: TiedDrapesRoseFields,
+    stockFields: TiedDrapesStockFields) {
+    private val keys = fields.keys
+    private val source = values[fields.source].value
+    private val small = values[stockFields.smallSegments].value
+    private val smallRings = values[stockFields.smallRings].value
+    private val round = values[stockFields.round].value
+    private val facets = values[stockFields.facets].value
+    private val along = Math.toIntExact(values[stockFields.leafAlong].value)
+    private val across = Math.toIntExact(values[stockFields.leafAcross].value)
+    private val petals = Math.toIntExact(values[fields.petals].value)
+    private val gemRadius = values[fields.emerald].value.inMeters() / 2.0
+    private val tieback = values[fields.tiebackSize].value
+    private val ridgePositions = source.get(keys.ridges).map { it.value }
+    private val beadCount = Math.toIntExact(source.get(keys.beads))
+    private val forward = Vec3(0.0, -1.0, 0.0)
+
+    fun tieback(name: String, knot: Vec3) =
+        TiedDrapesRosePlacement(name, knot + forward * source.get(keys.ropeFront).inMeters(),
+            tieback[0L].inMeters(), tieback[1L].inMeters(), emerald = true)
+
+    fun members(placement: TiedDrapesRosePlacement): List<TiedDrapesMember> = buildList {
+        val name = placement.name
+        add(TiedDrapesMember("$name.closed_backplate", "antique_brass"))
+        for (index in 0 until petals) {
+            val petal = "$name.petal.${index.toString().padStart(2, '0')}"
+            add(TiedDrapesMember(petal, "antique_brass"))
+            for (ridge in ridgePositions.indices) add(TiedDrapesMember("$petal.ridge.$ridge", "antique_brass"))
+        }
+        if (placement.emerald) {
+            add(TiedDrapesMember("$name.gem_bezel", "antique_brass"))
+            add(TiedDrapesMember("$name.cut_emerald", "emerald"))
+            for (bead in 0 until beadCount) add(TiedDrapesMember("$name.bezel_bead.$bead", "antique_brass"))
+        } else {
+            add(TiedDrapesMember("$name.centre", "antique_brass"))
+        }
+    }
+
+    suspend fun build(placement: TiedDrapesRosePlacement, stock: TiedDrapesStock, entity: (String) -> String) {
+        val (name, centre, diameter, totalDepth, emerald) = placement
+        val radius = diameter / 2.0
+        val petalDepth = source.get(keys.petalFront).value
+        val gemFront = source.get(keys.gemFront).value
+        val gemDepth = source.get(keys.gemDepth).value
+        val depth = totalDepth / (petalDepth + gemFront + gemDepth)
+        val front = centre.y - depth * petalDepth
+
+        val plate = source.get(keys.backplate).map { radius * it[0L].value to depth * it[1L].value }
+        stock.lathe(TiedDrapesLathe("$name.closed_backplate", centre, plate, "antique_brass", round, forward = true))
+        for (index in 0 until petals) {
+            val angle = 2.0 * PI * index / petals
+            val axis = Vec3(cos(angle), 0.0, sin(angle))
+            val p = Vec3(centre.x, front, centre.z) + axis * (radius * source.get(keys.root).value)
+            val leaf = "$name.petal.${index.toString().padStart(2, '0')}"
+            val width = radius * source.get(keys.width).value
+            val length = radius * source.get(keys.length).value
+            val power = source.get(keys.power).value
+            val part = drapeLeaf(leaf, p, angle, length, width, depth * source.get(keys.relief).value,
+                along, across, power, "antique_brass", endpointPower = source.get(keys.sourcePower).value)
+            val mesh = stock.capture(part)
+            stock.create(leaf, mesh, "antique_brass")
+
+            // Project the exact measured ridge stations onto the selected leaf triangles.
+            val capacity = DescriptorRowAccess.storage(values).capacity
+            val ridges = AuthoredWorldSurface.prepareLocal(mesh, NativeCoordinatePolicy.Metres, capacity) {
+                DescriptorRowAccess.check(values)
+            }.use { tree ->
+                val lateral = Vec3(axis.z, 0.0, -axis.x)
+                val range = source.get(keys.ridgeRange)
+                val steps = Math.toIntExact(source.get(keys.ridgeSamples))
+                val reach = source.get(keys.projection).inMeters()
+                val cord = source.get(keys.ridgeRadius).inMeters()
+                val offset = cord - source.get(keys.ridgeEmbed).inMeters()
+                ridgePositions.mapIndexed { ridge, acrossPosition ->
+                    val path = List(steps + 1) { step ->
+                        val t = range[0L].value + (range[1L].value - range[0L].value) * step / steps
+                        val band = width * sin(PI * t).pow(power)
+                        val guide = p + axis * (length * t) + lateral * (band * acrossPosition / 2.0)
+                        val hit = requireNotNull(tree.project(guide, forward, reach)) { "Ridge '$leaf' missed its petal." }
+                        hit.point + hit.normal * offset
+                    }
+                    TiedDrapesTube("$leaf.ridge.$ridge", path, cord, "antique_brass")
+                }
+            }
+            for (ridge in ridges) stock.tube(ridge, drapeProperties(drapeText("actual_petalled_surface_entity", entity(leaf))))
+        }
+
+        if (emerald) {
+            val seat = Vec3(centre.x, front - depth * gemFront, centre.z)
+            stock.indexed(bezel("$name.gem_bezel", seat, gemRadius + source.get(keys.bezelMajor).inMeters(),
+                source.get(keys.bezelMinor).inMeters()))
+            val profile = source.get(keys.cut).map { gemRadius * it[0L].value to depth * gemDepth * it[1L].value }
+            stock.lathe(TiedDrapesLathe("$name.cut_emerald", seat, profile, "emerald", facets, forward = true, smooth = false),
+                drapeProperties(drapeCount("actual_cut_facet_count", facets)))
+            val orbit = gemRadius + source.get(keys.beadOrbit).inMeters()
+            val slices = source.get(keys.beadRadii)
+            val radii = Vec3(slices[0L].inMeters(), slices[1L].inMeters(), slices[2L].inMeters())
+            val inset = source.get(keys.beadInset).inMeters()
+            for (index in 0 until beadCount) {
+                val angle = 2.0 * PI * index / beadCount
+                val point = Vec3(seat.x + orbit * cos(angle), seat.y - inset, seat.z + orbit * sin(angle))
+                stock.ellipsoid(TiedDrapesEllipsoid("$name.bezel_bead.$index", point, radii, "antique_brass", small, smallRings))
+            }
+        } else {
+            val rad = radius * source.get(keys.centreRadius).value
+            val point = Vec3(centre.x, front - depth * source.get(keys.centreFront).value, centre.z)
+            stock.ellipsoid(TiedDrapesEllipsoid("$name.centre", point, Vec3(rad, depth * gemFront, rad), "antique_brass",
+                small, smallRings))
+        }
+    }
+
+    /** The bezel is a true closed torus on the cut stone's front-facing axis. */
+    private fun bezel(name: String, centre: Vec3, major: Double, minor: Double): TiedDrapesIndexedPart {
+        val steps = Math.toIntExact(round)
+        val minorSteps = 12
+        val vertices = List(steps * minorSteps) { index ->
+            val theta = 2.0 * PI * (index / minorSteps) / steps
+            val phi = 2.0 * PI * (index % minorSteps) / minorSteps
+            val radius = major + minor * cos(phi)
+            centre + Vec3(radius * cos(theta), minor * sin(phi), radius * sin(theta))
+        }
+        val faces = buildList {
+            for (i in 0 until steps) for (j in 0 until minorSteps) {
+                val a = i * minorSteps
+                val b = ((i + 1) % steps) * minorSteps
+                val next = (j + 1) % minorSteps
+                add(listOf(a + j, a + next, b + next, b + j))
+            }
+        }
+        return TiedDrapesIndexedPart(name, vertices, faces, "antique_brass")
+    }
+}

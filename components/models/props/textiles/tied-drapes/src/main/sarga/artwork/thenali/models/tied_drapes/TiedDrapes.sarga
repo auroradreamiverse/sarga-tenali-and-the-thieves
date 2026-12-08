@@ -1,149 +1,193 @@
 package artwork.thenali.models.tied_drapes
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocuments
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
+import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.operation.RenderingSourceContracts
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+internal const val tiedDrapesComponent = "tenali-court-tied-drapes"
+internal const val tiedDrapesVersion = "1.0.0"
+private const val drapeEntity = "tenali.court.tied_drapes.complete_drape_pair"
+private const val drapeReferenceDirectory = "Storyboards/tenali-court-tied-drapes/1.0.0/images"
+private val drapeReferencePaths = listOf(
+    "Storyboards/tenali-court-royal-court-overview/1.0.0/images/imperial_court_reference_gap_aligned.png",
+    "$drapeReferenceDirectory/drapes_01_whole.png",
+    "$drapeReferenceDirectory/drapes_02_front_rear_side.png",
+    "$drapeReferenceDirectory/drapes_03_craft_and_header.png",
+    "$drapeReferenceDirectory/drapes_04_fit_flat_pattern_diagram.png",
+    "$drapeReferenceDirectory/drapes_05_court_placement.png",
+)
 
-
-
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-
-import artwork.thenali.architecture.*
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.resources.model.*
-
-// Tentative artist composition;original ports,resources and complete source schema retained.
+/** Publish the complete front and rear drapery as one assembly contribution with its original material sources. */
 class TiedDrapes : ArtistBlenderComponent<TiedDrapesSchema>(TiedDrapesSchema::class) {
-    // [TEN084-01] Component-owned identity/ports; the separate schema owns only configuration.
-    override val identity = ComponentIdentity("tenali-court-tied-drapes", "1.0.0")
-    val in_crimson_silk_material = input(
-        "crimson_silk_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-drapes-textile-material", "1.0.0", "crimson_silk"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_gold_thread_material = input(
-        "gold_thread_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-drapes-textile-material", "1.0.0", "gold_thread"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_antique_brass_material = input(
-        "antique_brass_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-furnishing-metal-material", "1.0.0", "drape_brass"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_emerald_material = input(
-        "emerald_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-seating-gem-material", "1.0.0", "drape_emerald"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_complete_drape_pair = output(
-        "complete_drape_pair",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.court.tied_drapes.complete_drape_pair")),
-        cardinality = Cardinality.exactly(1L)
-    )
+    val in_crimson_silk_material = materialInput("crimson_silk_material")
+    val in_gold_thread_material = materialInput("gold_thread_material")
+    val in_antique_brass_material = materialInput("antique_brass_material")
+    val in_emerald_material = materialInput("emerald_material")
+
+    private val reference = RenderingSourceContracts.images
+    val referenceInputs = drapeReferencePaths.mapIndexed { index, _ ->
+        artworkInputKey(
+            ports.input("approved-source-$index", reference, 1L, CardinalityMax.Finite(1L), setOf(BindingForm.EXISTING_RESOURCE)),
+            null, null,
+        ) { ArtworkProjection.resource(reference) }
+    }
+    val in_source_0 get() = referenceInputs[0]
+    val in_source_1 get() = referenceInputs[1]
+    val in_source_2 get() = referenceInputs[2]
+    val in_source_3 get() = referenceInputs[3]
+    val in_source_4 get() = referenceInputs[4]
+    val in_source_5 get() = referenceInputs[5]
+
+    private val root = role(drapeEntity, "complete_drape_pair")
+    val out_complete_drape_pair = collectionOutput("complete_drape_pair", root)
     val collectionOutputs = mapOf("complete_drape_pair" to out_complete_drape_pair)
-    val in_source_0 = input(
-        "approved-source-0",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef(
-                "component-inputs/tenali-court-seating-textile-texture/imperial_court_reference_gap_aligned.png"
-            )
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_1 = input(
-        "approved-source-1",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/68dfed531cf1c527-drapes_01_whole.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_2 = input(
-        "approved-source-2",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/232a2cae02c67c16-drapes_02_front_rear_side.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_3 = input(
-        "approved-source-3",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/tenali-court-furnishing-metal-texture/drapes_03_craft_and_header.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_4 = input(
-        "approved-source-4",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/shared/4c70505b082b8968-drapes_04_fit_flat_pattern_diagram.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_source_5 = input(
-        "approved-source-5",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/8a341603b71c3ddf-drapes_05_court_placement.png")),
-        cardinality = Cardinality.exactly(1L)
+
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("sarga_tied_drapes_configuration_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+
+    private val members = declareRoleFamily(RoleFamily("tied-drapes-members", { measured ->
+        val rows = TiedDrapesConstruction(measured.original(), schema).members()
+        val seed = indexBindings { roleRow(constant("drape-member-seed"), constant("drape-member-seed")) }
+
+        DescriptorRowAccess.indexed(constant(rows.size.toLong()), seed)(measured).mapIndexedValues { index, _ ->
+            val part = rows[Math.toIntExact(index)]
+            val entity = entity(part.name)
+            // Signed role spelling is part of the original Blender name and exported metadata.
+            roleRow(constant(entity.replace(".+", ".")), constant(part.name), roleProperties(
+                drapeText("aurora_entity_id", entity),
+                drapeText("aurora_component_id", tiedDrapesComponent),
+                drapeText("aurora_component_version", tiedDrapesVersion),
+                drapeText("aurora_component_type", "model"),
+                drapeText("aurora_material_region", part.material),
+                drapeText("aurora_whole_asset_owner", drapeEntity),
+            ), dataName = constant("${part.name}.mesh"))
+        }
+    }, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) }), out_complete_drape_pair.key, NativeKind.OBJECT)
+
+    override fun buildChoice() = artistBuild {
+        files.backupVersions(0L)
+        val selected = measurements.original()
+        val images = selected[schema.images].value
+        require(selected[schema.namespace].value == drapeEntity)
+        for ((index, port) in referenceInputs.withIndex()) {
+            val row = images[index.toLong()]
+            require(row.get(schema.imageKeys.path) == drapeReferencePaths[index])
+            require(input(port).single().contentPin.value == row.get(schema.imageKeys.digest)) {
+                "Approved drapery reference $index differs from its pinned source."
+            }
+        }
+        val admitted = assets.verifiedNamedMaterials(materialBindings(measurements))
+        val materials = admitted.entries().mapValues { (_, occurrence) -> occurrence.single() }
+        val silk = materials.getValue("crimson_silk").descriptor.properties.properties
+        for ((property, path) in listOf(
+            "aurora_geometry_region_contract_json" to "/values/saved_region_binding",
+            "aurora_geometry_surface_contract_json" to "/values/saved_geometry_surface_contract",
+        )) {
+            val stored = silk.single { it.name == property }.value
+            require(stored is NativeMetadataValue.Text &&
+                JsonDocuments.decodeObject(stored.value, 16_384, 16) ==
+                JsonDocuments.decodeObject(sourceText(selected, path), 16_384, 16)
+            ) { "Saved silk differs from the measured drapery surface contract." }
+        }
+        val collection = assemblies.collection(root)
+        assemblies.applyProperties(collection, roleProperties(
+            drapeText("aurora_entity_id", drapeEntity),
+            drapeText("aurora_component_id", tiedDrapesComponent),
+            drapeText("aurora_component_version", tiedDrapesVersion),
+            drapeText("aurora_component_type", "model"),
+            drapeText("aurora_parameters_json", sourceText(selected, "/values")),
+            drapeText("placement_interface_json", sourceText(selected, "/values/placement_interface")),
+            drapeText("actual_panel_layout", selected[schema.layout].value),
+            drapeCount("actual_cloth_panel_count", selected[schema.panels].value),
+            drapeCount("actual_emerald_rosette_count", 2L),
+            drapeCount("actual_tassel_count", 4L),
+            drapeCount("actual_header_tab_count", 4L),
+            drapeFlag("no_preview_additions", true),
+            snapshot,
+            resultProperty("aurora_source_artifacts_json", admitted.records,
+                NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys)),
+        ))
+        val resolved = members.resolve(measurements).rows.rows
+        val ordinals = resolved.withIndex().associate { it.value.value.nativeName.value to it.index.toLong() }
+        val stock = TiedDrapesStock(this, collection, materials, selected, schema.stock, selected[schema.region].value,
+            schema.regionKeys) { name -> members.at(measurements, ordinals.getValue(name)) }
+        TiedDrapesConstruction(selected, schema).build(stock, ::entity)
+        output(out_complete_drape_pair, assemblies.finishCollection(collection))
+    }
+
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    /** The named inputs resolve the original material revisions before the first mesh is emitted. */
+    private fun materialBindings(values: Measurements): LargeSequence<VerifiedMaterialBindingSpec> {
+        val fields = schema.surfaceKeys
+        val rows = values.rows(schema.surfaces)
+        require(rows.map { it.values.get(fields.input) to it.values.get(fields.region) }.toMap() == mapOf(
+            "crimson_silk_material" to "crimson_silk",
+            "gold_thread_material" to "gold_thread",
+            "antique_brass_material" to "antique_brass",
+            "emerald_material" to "emerald",
+        ))
+        val entityProperty = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val parameterProperty = MetadataKey.text("aurora_parameters_json")
+        return LargeSequence.inline(rows.map { row ->
+            val output = DescriptorRowAccess.value(values, row.binding(fields.output))
+            VerifiedMaterialBindingSpec(ArtistValues.literal(row.values.get(fields.region)), VerifiedNamedMaterialLoadSpec(
+                inputId = DescriptorRowAccess.value(values, row.binding(fields.input)),
+                nativeName = output,
+                producerComponent = DescriptorRowAccess.value(values, row.binding(fields.component)),
+                producerVersion = DescriptorRowAccess.value(values, row.binding(fields.version)),
+                output = output,
+                entity = DescriptorRowAccess.value(values, row.binding(fields.entity)),
+                parameterDigest = DescriptorRowAccess.value(values, row.binding(fields.digest)),
+                entityProperty = entityProperty,
+                parameterProperty = parameterProperty,
+            ))
+        })
+    }
+
+    private fun sourceText(values: Measurements, path: String) = SchemaSnapshots.sourceText(
+        values, values.selection(FieldPath.parse(path)), ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true,
     )
 
-    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
-    override fun buildChoice()=artistBuild {
-        val source=measurements.boundView(schema.artistBindings)
-        files.backupVersions(0L)
-        require(observations.sceneObjects().isEmpty())
-        val sourceFiles=mapOf(
-            "Storyboards/tenali-court-royal-court-overview/1.0.0/images/imperial_court_reference_gap_aligned.png" to files.source(in_source_0,ResourceRef("component-inputs/tenali-court-seating-textile-texture/imperial_court_reference_gap_aligned.png")),
-            "Storyboards/tenali-court-tied-drapes/1.0.0/images/drapes_01_whole.png" to files.source(in_source_1,ResourceRef("component-inputs/shared/68dfed531cf1c527-drapes_01_whole.png")),
-            "Storyboards/tenali-court-tied-drapes/1.0.0/images/drapes_02_front_rear_side.png" to files.source(in_source_2,ResourceRef("component-inputs/shared/232a2cae02c67c16-drapes_02_front_rear_side.png")),
-            "Storyboards/tenali-court-tied-drapes/1.0.0/images/drapes_03_craft_and_header.png" to files.source(in_source_3,ResourceRef("component-inputs/tenali-court-furnishing-metal-texture/drapes_03_craft_and_header.png")),
-            "Storyboards/tenali-court-tied-drapes/1.0.0/images/drapes_04_fit_flat_pattern_diagram.png" to files.source(in_source_4,ResourceRef("component-inputs/shared/4c70505b082b8968-drapes_04_fit_flat_pattern_diagram.png")),
-            "Storyboards/tenali-court-tied-drapes/1.0.0/images/drapes_05_court_placement.png" to files.source(in_source_5,ResourceRef("component-inputs/shared/8a341603b71c3ddf-drapes_05_court_placement.png"))
-        )
-        val admitted=assets.verifiedNamedMaterials(source.records("surface_bindings").map { b ->
-            VerifiedMaterialBindingSpec(region=b.text("region"),source=VerifiedEntityMaterialLoadSpec(
-                inputId=b.text("input_id"),producerComponent=b.text("component_id"),
-                producerVersion=b.text("version"),output=b.text("source_output"),entity=b.text("entity_id"),
-                parameterDigest=b.text("parameters_sha256"),entityProperty=MetadataKey.nativeProperty("aurora_entity_id",NativeMetadataType.Text),
-                parameterProperty=MetadataKey.nativeProperty("aurora_parameters_json",NativeMetadataType.Text),
-                method=ArtifactBytesEntityOwnerStoredParametersV1,appendPolicy=OncePerDistinctArtifactContainer)) })
-        for(s in source.records("sources"))files.requireDigest(sourceFiles.getValue(s.text("path")),s.text("sha256"))
-        val materialMap=source.records("surface_bindings").associate { it.text("region") to admitted.material(it.text("region")) }
-        val root=assemblies.collection(role(source.text("entity_namespace"),nativeName=constant(declaredOutputs.first().name),properties=roleProperties(
-            property("aurora_entity_id",NativeMetadataType.Text,constant(declaredOutputs.first().entities.first().entityId)),
-            property("aurora_component_id",NativeMetadataType.Text,constant(identity.id)),
-            property("aurora_component_version",NativeMetadataType.Text,constant(identity.version)),
-            property("aurora_component_type",NativeMetadataType.Text,constant("model")),parameters,
-            artifactReferencesProperty("aurora_source_artifacts_json",admitted.records,PythonJsonSortedUtf8),
-            property("no_preview_additions",NativeMetadataType.Boolean,constant(true)))))
-        TiedDrapesArtist(this,source,root,materialMap,identity.id,schema).compose()
-        output(collectionOutputs.values.first(),assemblies.finishCollection(root))
-    }
-    override fun captureChoice()=artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
-    }
+    private fun entity(name: String) = "$drapeEntity.$name"
 }

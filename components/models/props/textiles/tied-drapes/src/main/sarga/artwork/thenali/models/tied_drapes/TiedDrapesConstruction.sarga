@@ -1,0 +1,186 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RolePropertyBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+internal data class TiedDrapesMember(val name: String, val material: String)
+
+internal fun drapeText(name: String, value: String) = property(name, NativeMetadataType.Text, constant(value))
+internal fun drapeCount(name: String, value: Long) = property(name, NativeMetadataType.Integer, constant(value))
+internal fun drapeFlag(name: String, value: Boolean) = property(name, NativeMetadataType.Boolean, constant(value))
+internal fun drapeNumber(name: String, value: Double) = property(name, NativeMetadataType.Scalar, constant(FiniteScalar(value)))
+internal fun drapeNumbers(name: String, vararg numbers: Double) = property(name,
+    NativeMetadataType.primitiveList(ListType(drapeScalar, minimum = numbers.size.toLong(), maximum = numbers.size.toLong())),
+    constant(LargeSequence.inline(numbers.map(::FiniteScalar))))
+internal fun drapeProperties(vararg properties: RolePropertyBinding) =
+    roleProperties(*properties)
+
+/** Build both hanging panels against the shared rod in the original ownership and fitting order. */
+internal class TiedDrapesConstruction(private val values: Measurements, private val schema: TiedDrapesSchema) {
+    private val source = values[schema.region].value
+    private val borderWidth = values[schema.border].value.inMeters()
+    private val panels = Math.toIntExact(values[schema.panels].value)
+    private val carrier = TiedDrapesCarrier(values, schema.carrier)
+    private val header = TiedDrapesHeader(values, schema.header)
+    private val tabs = TiedDrapesTabs(values, schema.tabs, carrier, header)
+    private val roses = TiedDrapesMedallions(values, schema.roses, schema.stock)
+    private val rope = TiedDrapesRope(values, schema.rope)
+    private val tassels = TiedDrapesTassels(values, schema.tassel, values[schema.stock.round].value, values[schema.stock.facets].value)
+    private val petals = Math.toIntExact(values[schema.hem.flowerPetalCount].value)
+    private val leafLength = values[schema.hem.flowerLength].value.inMeters()
+    private val leafWidth = values[schema.hem.flowerWidth].value.inMeters()
+    private val leafDepth = values[schema.hem.flowerDepth].value.inMeters()
+    private val leafRoot = values[schema.hem.flowerRoot].value.inMeters()
+    private val leafOffset = values[schema.hem.flowerOffset].value.inMeters()
+    private val leafRows = Math.toIntExact(values[schema.hem.flowerAlong].value)
+    private val leafColumns = Math.toIntExact(values[schema.hem.flowerAcross].value)
+
+    private fun label(index: Int) = if (index == 0) "front" else "rear"
+    private fun flowerName(label: String, flower: Int, petal: Int) =
+        "cloth.$label.hem_flower.${flower.toString().padStart(2, '0')}.petal.$petal"
+
+    /** The same measured hem length and part counts drive the role declarations and the actual build. */
+    fun members(): List<TiedDrapesMember> = buildList {
+        add(TiedDrapesMember("header.closed_cuff", "antique_brass"))
+        for (fastener in header.fasteners()) add(TiedDrapesMember(fastener.tube.name, "antique_brass"))
+        for (rose in tabs.endRoses()) addAll(roses.members(rose))
+        for (panel in 0 until panels) {
+            val label = label(panel)
+            val hem = TiedDrapesHem(values, schema.hem, carrier.grid(panel == 0), label)
+            add(TiedDrapesMember("cloth.$label.closed_panel", "crimson_silk"))
+            addAll(hem.tubeNames().map { TiedDrapesMember(it, "gold_thread") })
+            for (flower in 0 until hem.flowerCount) for (petal in 0 until petals) {
+                add(TiedDrapesMember(flowerName(label, flower, petal), "gold_thread"))
+            }
+            for (index in 0..1) {
+                val tab = tabs.tab(panel, index)
+                add(TiedDrapesMember("${tab.name}.hollow_sleeve", "crimson_silk"))
+                for (stitch in tab.stitches()) add(TiedDrapesMember(stitch.name, "gold_thread"))
+                add(TiedDrapesMember("${tab.name}.sewn_strap", "crimson_silk"))
+                addAll(roses.members(tab.rose()))
+            }
+            val stem = "tieback.$label"
+            for (index in 0 until rope.loopCount) for (strand in 0..1) {
+                add(TiedDrapesMember("$stem.loop.$index.strand.$strand", "gold_thread"))
+            }
+            addAll(roses.members(roses.tieback("$stem.emerald_rosette", Vec3(0.0, 0.0, 0.0))))
+            for (index in 0..1) {
+                val name = "$stem.tassel.$index"
+                add(TiedDrapesMember("$name.hanging_cord", "gold_thread"))
+                add(TiedDrapesMember("$name.closed_pear_head", "antique_brass"))
+                for (collar in 0 until tassels.collarCount) {
+                    add(TiedDrapesMember("$name.collar.$collar", "antique_brass"))
+                    add(TiedDrapesMember("$name.emerald.$collar", "emerald"))
+                }
+                for (thread in 0 until tassels.threadCount) {
+                    val ordinal = thread.toString().padStart(2, '0')
+                    add(TiedDrapesMember("$name.actual_thread.$ordinal", "gold_thread"))
+                }
+            }
+        }
+    }
+
+    suspend fun build(stock: TiedDrapesStock, entity: (String) -> String) {
+        stock.tube(header.cuff())
+        for (fastener in header.fasteners()) {
+            val p = fastener.contact
+            stock.tube(fastener.tube, drapeProperties(drapeNumbers("actual_source_shaft_contact_xyz_m", p.x, p.y, p.z),
+                drapeText("source_shaft_native_sha256", fastener.shaftDigest)))
+        }
+        for (rose in tabs.endRoses()) roses.build(rose, stock, entity)
+        for (panel in 0 until panels) buildPanel(stock, entity, panel)
+    }
+
+    private suspend fun buildPanel(stock: TiedDrapesStock, entity: (String) -> String, panel: Int) {
+        val firstMember = stock.count
+        val label = label(panel)
+        val grid = carrier.grid(panel == 0)
+        val shell = TiedDrapesPanelMesh(grid, carrier.frontThickness, carrier.liningThickness, borderWidth, oneStrip = false)
+        val mesh = shell.capture(values, source, schema.regionKeys)
+        val cloth = stock.create("cloth.$label.closed_panel", mesh, "crimson_silk", clothProperties(grid))
+        val hem = TiedDrapesHem(values, schema.hem, grid, label)
+        for (tube in hem.tubes()) stock.tube(tube)
+
+        // Admit the exact ray intervals and the nearest-point regions proven by the
+        // existing bottom vertices. Keep the surface capture local to this panel.
+        val tabs = listOf(tabs.tab(panel, 0), tabs.tab(panel, 1))
+        val probes = (0 until hem.flowerCount).map(hem::flowerProbe)
+        val regions = probes.map { probe ->
+            val corner = (0..grid.across).minOf { i ->
+                drapeDistance(probe, grid.offset(grid.down, i, carrier.frontThickness))
+            }
+            DrapeProbeRegion.covering(listOf(probe), corner + 1e-5)
+        } + tabs.map { it.rayRegion() }
+        val (contacts, straps) = withDrapeProbeSurface(values, mesh, regions) { surface ->
+            probes.map(surface::nearest) to tabs.map { it.strap(surface) }
+        }
+        for ((flower, contact) in contacts.withIndex()) {
+            val centre = contact.point + contact.normal * leafOffset
+            for (petal in 0 until petals) {
+                val angle = 2.0 * PI * petal / petals
+                val root = centre + Vec3(cos(angle), 0.0, sin(angle)) * leafRoot
+                stock.indexed(drapeLeaf(flowerName(label, flower, petal), root, angle, leafLength, leafWidth, leafDepth,
+                    leafRows, leafColumns, 0.85, "gold_thread"))
+            }
+        }
+        for ((index, tab) in tabs.withIndex()) {
+            stock.indexed(tab.sleeve())
+            for (path in tab.stitches()) stock.tube(path)
+            val strap = straps[index]
+            val closed = TiedDrapesPanelMesh(strap.grid, carrier.frontThickness, carrier.liningThickness, borderWidth,
+                oneStrip = true, chart = strap.u to strap.v)
+            stock.create("${tab.name}.sewn_strap", closed.capture(values, source, schema.regionKeys), "crimson_silk",
+                clothProperties(strap.grid))
+            roses.build(tab.rose(), stock, entity)
+        }
+
+        // Fit each parallel rope independently. Both tassels and the central setting
+        // use the float-accumulated mean of the real capsule exits.
+        val knots = ArrayList<Vec3>()
+        val stem = "tieback.$label"
+        for (index in 0 until rope.loopCount) {
+            val fit = rope.fit("$stem.loop.$index", mesh, cloth, index)
+            knots.add(fit.knot)
+            for ((strand, tube) in fit.strands.withIndex()) {
+                stock.tube(tube, drapeProperties(drapeNumber("actual_continuous_twist_pitch_m", fit.pitch),
+                    drapeNumber("actual_loop_guide_length_m", fit.length), drapeCount("actual_braid_strand_index", strand.toLong())))
+            }
+        }
+        val knot = drapeNativeMean(knots)
+        roses.build(roses.tieback("$stem.emerald_rosette", knot), stock, entity)
+        for ((index, side) in listOf(-1, 1).withIndex()) {
+            val name = "$stem.tassel.$index"
+            val parts = tassels.at(name, knot, side)
+            stock.tube(parts.cord)
+            stock.lathe(parts.lathes.first())
+            for ((offset, stone) in parts.stones.withIndex()) {
+                stock.lathe(parts.lathes[offset + 1])
+                stock.ellipsoid(stone)
+            }
+            for ((thread, tube) in parts.threads.withIndex()) {
+                stock.tube(tube, drapeProperties(drapeCount("actual_tassel_thread_index", thread.toLong()),
+                    drapeText("actual_tassel_owner", name)))
+            }
+        }
+        if (panel == 1) stock.rotateRear(firstMember)
+    }
+
+    private fun clothProperties(grid: TiedDrapesCarrierGrid) = drapeProperties(
+        drapeCount("actual_metric_carrier_rows", grid.down + 1L),
+        drapeCount("actual_primary_pleat_count", values[schema.carrier.folds].value),
+        drapeFlag("actual_numeric_embroidery_region", true),
+        drapeNumbers("actual_cloth_front_lining_thickness_m", carrier.frontThickness, carrier.liningThickness),
+        drapeText("embroidery_policy", "Exact saved Material owns fine1.2mmembroidery normal relief; this mesh supplies actual metreUV and explicit front/border/lining regions. No Model shader construction or duplicate raised-height claim."),
+    )
+}

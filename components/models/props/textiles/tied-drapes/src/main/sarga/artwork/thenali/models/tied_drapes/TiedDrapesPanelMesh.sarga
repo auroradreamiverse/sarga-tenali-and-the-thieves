@@ -1,0 +1,133 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+
+internal val tiedDrapesSpace = CoordinateSpaceId("local")
+
+/** Bind each physical surface channel to the exact name authored by the saved silk material. */
+class TiedDrapesRegionBinding : ConfigurationSchema() {
+    val embroidery = required("embroidery_attribute", StringType(1L))
+    val lining = required("lining_attribute", StringType(1L))
+    val raisedGeometry = required("geometry_embroidery_attribute", StringType(1L))
+    val embroideryUv = required("embroidery_uv_layer", StringType(1L))
+
+    init {
+        metadata("type", "domain", "embroidered_region_value", "lining_value",
+            "raised_geometry_present_value", "default_missing_value", "policy")
+    }
+}
+
+/**
+ * Close the carrier with its separately measured silk and lining offsets.
+ * Flatten UV corners in the same order as the polygon loops. The two
+ * physical UV charts and the three numeric channels are captured by the
+ * SDK's mesh owner along with the vertices and original perimeter winding.
+ */
+internal class TiedDrapesPanelMesh(
+    private val grid: TiedDrapesCarrierGrid,
+    private val frontThickness: Double,
+    private val liningThickness: Double,
+    private val borderWidth: Double,
+    private val oneStrip: Boolean,
+    private val chart: Pair<DoubleArray, DoubleArray>? = null,
+) {
+    private val across = grid.across
+    private val down = grid.down
+    private val columns = across + 1
+    private val points = grid.size
+    private val skinFaces = Math.multiplyExact(across, down)
+    private val boundary = buildList {
+        for (i in 0..across) add(i)
+        for (j in 1..down) add(j * columns + across)
+        for (i in across - 1 downTo 0) add(down * columns + i)
+        for (j in down - 1 downTo 1) add(j * columns)
+    }
+    private val polygons = Math.addExact(Math.multiplyExact(skinFaces, 2), boundary.size)
+
+    private fun corner(face: Int, slot: Int): Int {
+        if (face >= 2 * skinFaces) {
+            val edge = face - 2 * skinFaces
+            val a = boundary[edge]
+            val b = boundary[(edge + 1) % boundary.size]
+            return when (slot) {
+                0 -> a
+                1 -> b
+                2 -> b + points
+                else -> a + points
+            }
+        }
+        val front = face < skinFaces
+        val cell = face % skinFaces
+        val start = cell / across * columns + cell % across
+        val local = when (if (front) 3 - slot else slot) {
+            0 -> start
+            1 -> start + 1
+            2 -> start + columns + 1
+            else -> start + columns
+        }
+        return if (front) local else local + points
+    }
+
+    fun capture(values: Measurements, binding: ConfigurationRecord, keys: TiedDrapesRegionBinding) =
+        meshData(DescriptorRowAccess.storage(values), tiedDrapesSpace) {
+            val (u, v) = chart ?: grid.uvRows()
+            fun border(index: Int): Double {
+                val rowEnd = (index / columns + 1) * columns - 1
+                val width = u[rowEnd]
+                return if (oneStrip) u[index] - (width - borderWidth) / 2.0 else minOf(u[index], width - u[index])
+            }
+
+            val count = Math.multiplyExact(points.toLong(), 2L)
+            vertices(count) { ordinal ->
+                val index = Math.toIntExact(ordinal % points)
+                val relief = if (ordinal < points) frontThickness else -liningThickness
+                val point = grid.offset(index / columns, index % columns, relief)
+                Point3.meters(tiedDrapesSpace, point.x, point.y, point.z)
+            }
+            edges(0L) { error("The SDK derives each cloth edge from its authored polygons.") }
+            faces(polygons.toLong()) { face ->
+                Face(List(4) { slot -> corner(Math.toIntExact(face), slot) }, 0, FaceShade.Smooth)
+            }
+            uvMaps(2L) { layer ->
+                val coordinates = LargeSequence.borrowed(Math.multiplyExact(polygons.toLong(), 4L),
+                    { DescriptorRowAccess.check(values) }) { loop ->
+                    val i = corner(Math.toIntExact(loop / 4L), (loop % 4L).toInt()) % points
+                    UV2(if (layer == 0L) u[i] else border(i), v[i])
+                }
+                if (layer == 0L) UVMap(NativeId("metric-carrier"), coordinates, NativeName("metric UV metres"))
+                else UVMap(NativeId("metric-embroidery"), coordinates, NativeName(binding.get(keys.embroideryUv)))
+            }
+            attributes(3L) { channel ->
+                val name = when (channel) {
+                    0L -> binding.get(keys.lining)
+                    1L -> binding.get(keys.embroidery)
+                    else -> binding.get(keys.raisedGeometry)
+                }
+                val scalars = LargeSequence.borrowed(count, { DescriptorRowAccess.check(values) }) { point ->
+                    when {
+                        channel == 0L && point >= points -> 1.0
+                        channel == 1L && point < points && border(Math.toIntExact(point)) in 0.0..(borderWidth + 1e-8) -> 1.0
+                        else -> 0.0
+                    }
+                }
+                TypedAttribute(NativeName(name), AttributeDomain.POINT, AttributeValues.Scalars(scalars))
+            }
+        }
+}

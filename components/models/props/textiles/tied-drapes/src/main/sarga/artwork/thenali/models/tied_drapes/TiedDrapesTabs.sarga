@@ -1,0 +1,215 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.operation.AuthoredWorldSurface
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.AuthoredClothSurface
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal data class TiedDrapesIndexedPart(val name: String, val vertices: List<Vec3>, val faces: List<List<Int>>,
+    val material: String, val uv: List<UV2> = emptyList(), val smooth: Boolean = true)
+
+internal class TiedDrapesTabFields(values: SchemaScope) {
+    private val header = values.scope("header_geometry")
+    val positions = values.required("header_tab_x_m", ListType(drapeMetres, minimum = 4L, maximum = 4L))
+    val flat = values.required("header_tab_flat_width_length_m", drapeMetrePair)
+    val topWidth = values.required("gathered_panel_top_width_m", drapeMetres)
+    val sleeveSegments = values.scope("resolution").required("sleeve_segments", IntegerType(3L))
+    val inner = header.required("tab_sleeve_inner_radius_m", drapeMetres)
+    val outer = header.required("tab_sleeve_outer_radius_m", drapeMetres)
+    val overlap = header.required("tab_sewn_overlap_m", drapeMetres)
+    val startDrop = header.required("strap_sleeve_start_drop_m", drapeMetres)
+    val clothEmbed = header.required("strap_cloth_embed_m", drapeMetres)
+    val across = header.required("strap_across_samples", IntegerType(2L))
+    val down = header.required("strap_down_samples", IntegerType(2L))
+    val rayOrigin = header.required("cloth_projection_origin_y_m", drapeMetres)
+    val rayLength = header.required("cloth_projection_distance_m", drapeMetres)
+    val stitch = header.required("sleeve_stitch_radius_m", drapeMetres)
+    val stitchEmbed = header.required("sleeve_stitch_embed_m", drapeMetres)
+    val roseInset = header.required("tab_rosette_front_inset_m", drapeMetres)
+    val roseDiameter = header.required("tab_rosette_diameter_m", drapeMetres)
+    val endRoseInset = header.required("end_rosette_front_inset_m", drapeMetres)
+    val endRoseDiameter = header.required("end_rosette_diameter_m", drapeMetres)
+    val roseDepth = header.required("rose_relief_m", drapeMetres)
+}
+
+internal data class TiedDrapesRosePlacement(val name: String, val centre: Vec3,
+    val diameter: Double, val depth: Double, val emerald: Boolean = false)
+internal data class TiedDrapesStrap(val grid: TiedDrapesCarrierGrid, val u: DoubleArray, val v: DoubleArray)
+
+/** True annular rod sleeves and two independently sewn straps per panel. */
+internal class TiedDrapesTabs(values: Measurements, fields: TiedDrapesTabFields, carrier: TiedDrapesCarrier,
+    private val header: TiedDrapesHeader) {
+    private val xValues = values[fields.positions].value.map { it.inMeters() }
+    private val width = values[fields.flat].value[0L].inMeters()
+    private val topWidth = values[fields.topWidth].value.inMeters()
+    private val top = carrier.top
+    private val topX = carrier.topX
+    private val drop = carrier.rightEdgeDrop
+    private val segments = Math.toIntExact(values[fields.sleeveSegments].value)
+    private val inner = values[fields.inner].value.inMeters()
+    private val outer = values[fields.outer].value.inMeters()
+    private val overlap = values[fields.overlap].value.inMeters()
+    private val startDrop = values[fields.startDrop].value.inMeters()
+    private val embed = values[fields.clothEmbed].value.inMeters()
+    private val across = Math.toIntExact(values[fields.across].value)
+    private val down = Math.toIntExact(values[fields.down].value)
+    private val rayY = values[fields.rayOrigin].value.inMeters()
+    private val rayLength = values[fields.rayLength].value.inMeters()
+    private val stitch = values[fields.stitch].value.inMeters()
+    private val stitchEmbed = values[fields.stitchEmbed].value.inMeters()
+    private val roseInset = values[fields.roseInset].value.inMeters()
+    private val roseDiameter = values[fields.roseDiameter].value.inMeters()
+    private val endInset = values[fields.endRoseInset].value.inMeters()
+    private val endDiameter = values[fields.endRoseDiameter].value.inMeters()
+    private val roseDepth = values[fields.roseDepth].value.inMeters()
+
+    private val up = Vec3(0.0, 0.0, 1.0)
+
+    fun endRoses() = listOf(-1, 1).map { side ->
+        TiedDrapesRosePlacement("header.end_rosette.${signed(side)}",
+            Vec3(side * header.radius, -endInset, header.height), endDiameter, roseDepth)
+    }
+
+    fun tab(panel: Int, index: Int): Tab {
+        val label = if (panel == 0) "front" else "rear"
+        return Tab("header.$label.tab.$index", "header.$label.tab_rosette.$index", xValues[panel * 2 + index], panel == 0)
+    }
+
+    inner class Tab(val name: String, private val roseName: String, private val x: Double, private val front: Boolean) {
+        private val edge = sqrt(header.radius * header.radius - x * x)
+        private val centre = Vec3(x, -edge, header.height)
+        private val tangent = Vec3(edge / header.radius, x / header.radius, 0.0)
+        private val normal = Vec3(tangent.y, -tangent.x, 0.0)
+
+        private fun loop(along: Double, radius: Double, index: Int): Vec3 {
+            val theta = 2.0 * PI * index / segments
+            return centre + tangent * along + up * (radius * cos(theta)) + normal * (radius * sin(theta))
+        }
+
+        fun sleeve(): TiedDrapesIndexedPart {
+            val coordinates = ArrayList<UV2>(4 * segments)
+            val vertices = buildList {
+                for (axial in listOf(-width / 2.0, width / 2.0)) for (radius in listOf(outer, inner)) {
+                    for (i in 0 until segments) {
+                        add(loop(axial, radius, i))
+                        coordinates.add(UV2(axial + width / 2.0, 2.0 * PI * i / segments * radius))
+                    }
+                }
+            }
+            val faces = buildList {
+                for (layer in 0..1) for (i in 0 until segments) {
+                    val a = layer * segments + i
+                    val b = layer * segments + (i + 1) % segments
+                    add(listOf(a, b, b + 2 * segments, a + 2 * segments))
+                }
+                for (end in 0..1) for (i in 0 until segments) {
+                    val a = end * 2 * segments + i
+                    val b = end * 2 * segments + (i + 1) % segments
+                    add(listOf(a, b, b + segments, a + segments))
+                }
+            }
+            return TiedDrapesIndexedPart("$name.hollow_sleeve", vertices, faces, "crimson_silk", coordinates)
+        }
+
+        fun stitches() = listOf(-1, 1).map { side ->
+            val radius = outer + stitch - stitchEmbed
+            val path = List(segments) { i -> loop(side * width / 2.0, radius, i) }
+            TiedDrapesTube("$name.edge_stitch.${signed(side)}", path, stitch, "gold_thread", cyclic = true)
+        }
+
+        fun rose() = TiedDrapesRosePlacement(roseName, centre + Vec3(0.0, -outer - roseInset, 0.0), roseDiameter, roseDepth)
+
+        private fun ray(column: Int): Vec3 {
+            val dx = (column.toDouble() / across - 0.5) * width
+            val slant = if (front) drop * ((x + dx - topX) / topWidth + 0.5) else 0.0
+            return Vec3(x + dx, rayY, top - overlap - slant)
+        }
+
+        fun rayRegion(): DrapeProbeRegion {
+            val a = ray(0)
+            val b = ray(across)
+            val reach = Vec3(0.0, rayLength, 0.0)
+            return DrapeProbeRegion.covering(listOf(a, b, a + reach, b + reach), 1e-5)
+        }
+
+        fun strap(surface: AuthoredWorldSurface): TiedDrapesStrap {
+            val columns = across + 1
+            val rows = down + 1
+            val size = rows * columns
+            val points = DoubleArray(size * 3)
+            val u = DoubleArray(size)
+            val v = DoubleArray(size)
+            for (column in 0..across) {
+                val dx = (column.toDouble() / across - 0.5) * width
+                val hit = requireNotNull(surface.ray(ray(column), Vec3(0.0, 1.0, 0.0), rayLength)) {
+                    "Sewn strap '$name' must contact the selected cloth at column $column."
+                }
+                val start = centre + tangent * dx + Vec3(0.0, -outer, -startDrop)
+                val target = hit.point - hit.normal * embed
+                val length = drapeDistance(start, target)
+                for (row in 0..down) {
+                    val t = row.toDouble() / down
+                    val point = drapeMix(start, target, t * t * (3.0 - 2.0 * t))
+                    val i = row * columns + column
+                    points[3 * i] = point.x
+                    points[3 * i + 1] = point.y
+                    points[3 * i + 2] = point.z
+                    u[i] = column.toDouble() / across * width
+                    v[i] = length - t * length
+                }
+            }
+            return TiedDrapesStrap(TiedDrapesCarrierGrid(across, down, points), u, v)
+        }
+    }
+
+    private fun signed(value: Int) = if (value > 0) "+$value" else value.toString()
+}
+
+/** Cover the exact ray segment or a nearest query's proven distance bound. */
+internal data class DrapeProbeRegion(val min: Vec3, val max: Vec3) {
+    fun containsPotential(a: Vec3, b: Vec3, c: Vec3): Boolean =
+        minOf(a.x, b.x, c.x) <= max.x && maxOf(a.x, b.x, c.x) >= min.x &&
+            minOf(a.y, b.y, c.y) <= max.y && maxOf(a.y, b.y, c.y) >= min.y &&
+            minOf(a.z, b.z, c.z) <= max.z && maxOf(a.z, b.z, c.z) >= min.z
+
+    companion object {
+        fun covering(points: List<Vec3>, margin: Double) = DrapeProbeRegion(
+            Vec3(points.minOf { it.x } - margin, points.minOf { it.y } - margin, points.minOf { it.z } - margin),
+            Vec3(points.maxOf { it.x } + margin, points.maxOf { it.y } + margin, points.maxOf { it.z } + margin),
+        )
+    }
+}
+
+private data class DrapeProbeTriangle(val a: Vec3, val b: Vec3, val c: Vec3)
+
+/** Walk the admitted shell once and build the SDK surface index over every possible contact triangle. */
+internal fun <R> withDrapeProbeSurface(values: Measurements, mesh: MeshData, regions: List<DrapeProbeRegion>,
+    action: (AuthoredWorldSurface) -> R): R {
+    val capacity = DescriptorRowAccess.storage(values).capacity
+    val current = { DescriptorRowAccess.check(values) }
+    return capacity.reserve("resident", 4096L).use { memory ->
+        val triangles = ArrayList<DrapeProbeTriangle>()
+        capacity.reserve("resident", 4096L).use { scan ->
+            AuthoredClothSurface.triangles(mesh, drapeIdentityMatrix, NativeCoordinatePolicy.Metres, null, scan, current) { a, b, c ->
+                if (regions.any { it.containsPotential(a, b, c) }) {
+                    memory.grow(192L)
+                    triangles.add(DrapeProbeTriangle(a, b, c))
+                }
+            }
+        }
+        AuthoredWorldSurface.fromTriangles(capacity, triangles.size.toLong(), current) { visit ->
+            for ((a, b, c) in triangles) visit(a, b, c)
+        }.use(action)
+    }
+}

@@ -1,0 +1,182 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal val drapeMetreTriple = ListType(drapeMetres, minimum = 3L, maximum = 3L)
+internal val drapeScalarTriple = ListType(drapeScalar, minimum = 3L, maximum = 3L)
+
+/** A closed native rod or cord. The artist plan uses the ordered path before native curve conversion. */
+internal data class TiedDrapesTube(
+    val name: String,
+    val points: List<Vec3>,
+    val radius: Double,
+    val material: String,
+    val cyclic: Boolean = false,
+)
+
+internal class TiedDrapesHemFields(values: SchemaScope) {
+    private val hem = values.scope("hem_geometry")
+    val stitchRadius = hem.required("edge_stitch_radius_m", drapeMetres)
+    val seamRadius = hem.required("seam_radius_m", drapeMetres)
+    val seamInset = hem.required("seam_front_offset_m", drapeMetres)
+    val fringeRadius = hem.required("fringe_radius_m", drapeMetres)
+    val fringeEmbed = hem.required("fringe_root_embed_m", drapeMetres)
+    val fringePitch = values.required("fringe_pitch_m", drapeMetres)
+    val fringeDrop = values.required("fringe_drop_m", drapeMetres)
+    val flowerPitch = values.required("hem_flower_pitch_m", drapeMetres)
+    val flowerHeight = hem.required("flower_centre_above_hem_m", drapeMetres)
+    val flowerProjection = hem.required("flower_surface_projection_front_m", drapeMetres)
+    val flowerOffset = hem.required("flower_surface_offset_m", drapeMetres)
+    val flowerPetalCount = hem.required("flower_petal_count", IntegerType(1L))
+    val flowerRoot = hem.required("flower_petal_root_m", drapeMetres)
+    val flowerLength = hem.required("flower_petal_length_m", drapeMetres)
+    val flowerWidth = hem.required("flower_petal_width_m", drapeMetres)
+    val flowerDepth = hem.required("flower_petal_relief_m", drapeMetres)
+    val flowerAlong = hem.required("flower_samples_along", IntegerType(2L))
+    val flowerAcross = hem.required("flower_samples_across", IntegerType(1L))
+}
+
+/** The two edge stitches, seam, and independent fringe hairs use the already hemmed carrier, in source order. */
+internal class TiedDrapesHem(
+    values: Measurements,
+    fields: TiedDrapesHemFields,
+    private val grid: TiedDrapesCarrierGrid,
+    private val label: String,
+) {
+    private val stitch = values[fields.stitchRadius].value.inMeters()
+    private val seam = values[fields.seamRadius].value.inMeters()
+    private val inset = values[fields.seamInset].value.inMeters()
+    private val fringe = values[fields.fringeRadius].value.inMeters()
+    private val embed = values[fields.fringeEmbed].value.inMeters()
+    private val drop = values[fields.fringeDrop].value.inMeters()
+    private val pitch = values[fields.fringePitch].value.inMeters()
+    private val flowerPitch = values[fields.flowerPitch].value.inMeters()
+    private val flowerHeight = values[fields.flowerHeight].value.inMeters()
+    private val flowerProjection = values[fields.flowerProjection].value.inMeters()
+
+    private val points = List(grid.across + 1) { column -> grid.at(grid.down, column) }
+    private val arc = DoubleArray(points.size).apply {
+        for (i in 1 until size) this[i] = this[i - 1] + drapeDistance(points[i - 1], points[i])
+    }
+    private val span = arc.last()
+    private val fringeCount = maxOf(1, Math.rint(span / pitch).toInt())
+    val flowerCount = maxOf(1, (span / flowerPitch).toInt())
+
+    private fun station(index: Int, count: Int): Vec3 {
+        val distance = (index + 0.5) * span / count
+        val b = arc.indexOfFirst { it >= distance }.coerceAtLeast(1)
+        val a = b - 1
+        val ratio = (distance - arc[a]) / (arc[b] - arc[a])
+        val first = points[a]
+        val next = points[b]
+        return Vec3(first.x + (next.x - first.x) * ratio, first.y + (next.y - first.y) * ratio,
+            first.z + (next.z - first.z) * ratio)
+    }
+
+    fun tubeNames(): List<String> = buildList {
+        add("cloth.$label.edge_stitch.left")
+        add("cloth.$label.edge_stitch.right")
+        for (i in 0 until fringeCount) add(fringeName(i))
+        add("cloth.$label.hem_gold_seam")
+    }
+
+    private fun fringeName(index: Int) = "cloth.$label.hem_fringe.${index.toString().padStart(3, '0')}"
+
+    fun tubes(): List<TiedDrapesTube> = buildList {
+        for ((key, column) in listOf("left" to 0, "right" to grid.across)) {
+            val edge = List(grid.down + 1) { row ->
+                val point = grid.at(row, column)
+                Vec3(point.x, point.y - stitch, point.z)
+            }
+            add(TiedDrapesTube("cloth.$label.edge_stitch.$key", edge, stitch, "gold_thread"))
+        }
+        for (index in 0 until fringeCount) {
+            val point = station(index, fringeCount)
+            val guides = listOf(Vec3(point.x, point.y, point.z + embed), Vec3(point.x, point.y, point.z - drop))
+            add(TiedDrapesTube(fringeName(index), guides, fringe, "gold_thread"))
+        }
+        val seamPath = points.map { point -> Vec3(point.x, point.y - inset, point.z) }
+        add(TiedDrapesTube("cloth.$label.hem_gold_seam", seamPath, seam, "gold_thread"))
+    }
+
+    /** The native cloth's nearest surface supplies the actual flower position and normal. */
+    fun flowerProbe(index: Int): Vec3 {
+        val point = station(index, flowerCount)
+        return Vec3(point.x, point.y - flowerProjection, point.z + flowerHeight)
+    }
+}
+
+/** Fasteners preserve the approved shaft points and actual local surface normals. */
+class TiedDrapesShaftAnchor : ConfigurationSchema() {
+    val contact = required("world_contact_xyz_m", drapeMetreTriple)
+    val normal = required("outward_normal_xyz", drapeScalarTriple)
+
+    init { metadata("x_m", "actual_shaft_surface_entity", "actual_ray_distance_m") }
+}
+
+internal class TiedDrapesHeaderFields(values: SchemaScope) {
+    private val anchor = RecordType(TiedDrapesShaftAnchor::class)
+    private val header = values.scope("header_geometry")
+    private val shaft = values.scope("shaft_fit")
+    val radius = values.required("header_cuff_radius_m", drapeMetres)
+    val height = values.required("header_cuff_z_m", drapeMetres)
+    val rod = values.required("header_rod_radius_m", drapeMetres)
+    val anchors = values.required("header_support_anchors", ListType(anchor, minimum = 2L, maximum = 2L))
+    val anchorKeys get() = anchor.schema
+    val segments = header.required("cuff_segments", IntegerType(3L))
+    val fastener = header.required("fastener_radius_m", drapeMetres)
+    val fastenerOverlap = header.required("fastener_cuff_overlap_m", drapeMetres)
+    val fastenerEmbed = header.required("fastener_wood_embed_m", drapeMetres)
+    val shaftDigest = shaft.required("source_sha256", StringType(1L))
+}
+
+internal data class TiedDrapesFastener(val tube: TiedDrapesTube, val contact: Vec3, val shaftDigest: String)
+
+/** Form the full common cuff and fit the two fasteners to the exact saved shaft contacts. */
+internal class TiedDrapesHeader(values: Measurements, fields: TiedDrapesHeaderFields) {
+    val radius = values[fields.radius].value.inMeters()
+    val height = values[fields.height].value.inMeters()
+    private val rod = values[fields.rod].value.inMeters()
+    private val samples = Math.toIntExact(values[fields.segments].value)
+    private val fastener = values[fields.fastener].value.inMeters()
+    private val overlap = values[fields.fastenerOverlap].value.inMeters()
+    private val embed = values[fields.fastenerEmbed].value.inMeters()
+    private val digest = values[fields.shaftDigest].value
+    private val anchors = values[fields.anchors].value.map { anchor ->
+        val key = fields.anchorKeys
+        val p = anchor.get(key.contact)
+        val n = anchor.get(key.normal)
+        Vec3(p[0L].inMeters(), p[1L].inMeters(), p[2L].inMeters()) to
+            Vec3(n[0L].value, n[1L].value, n[2L].value)
+    }
+
+    fun cuff(): TiedDrapesTube {
+        val path = List(samples) { i ->
+            val theta = 2.0 * PI * i / samples
+            Vec3(radius * sin(theta), -radius * cos(theta), height)
+        }
+        return TiedDrapesTube("header.closed_cuff", path, rod, "antique_brass", cyclic = true)
+    }
+
+    fun fasteners() = anchors.mapIndexed { index, (point, normal) ->
+        val scale = 1.0 / sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z)
+        val direction = Vec3(normal.x * scale, normal.y * scale, normal.z * scale)
+        val sign = if (point.y < 0.0) -1.0 else 1.0
+        val y = sign * sqrt(radius * radius - point.x * point.x)
+        val start = Vec3(point.x - direction.x * overlap, y - direction.y * overlap, height - direction.z * overlap)
+        val end = Vec3(point.x - direction.x * embed, point.y - direction.y * embed, point.z - direction.z * embed)
+        TiedDrapesFastener(TiedDrapesTube("header.shaft_fastener.$index", listOf(start, end), fastener, "antique_brass"),
+            point, digest)
+    }
+}

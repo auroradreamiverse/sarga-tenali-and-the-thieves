@@ -1,0 +1,215 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiArguments
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TriangleTangentUv
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricEllipsoidSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Direction3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.math.BigInteger
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Native finish authors the same per-triangle physical UV chart on all hard stock. */
+class TiedDrapesSurfaceChart : ConfigurationSchema() {
+    val primary = required("primary_axis_xyz", drapeScalarTriple)
+    val alternate = required("alternate_axis_xyz", drapeScalarTriple)
+    val threshold = required("alternate_axis_dot_threshold", drapeScalar)
+
+    init { metadata("method") }
+}
+
+internal class TiedDrapesStockFields(values: SchemaScope) {
+    private val resolution = values.scope("resolution")
+    private val chart = RecordType(TiedDrapesSurfaceChart::class)
+    val uvPolicy = values.required("metric_surface_uv_policy", chart)
+    val chartKeys get() = chart.schema
+    val curve = resolution.required("curve_resolution", IntegerType(1L))
+    val weld = resolution.required("minimum_topology_distance_m", drapeMetres)
+    val round = resolution.required("round_segments", IntegerType(3L))
+    val smallSegments = resolution.required("small_segments", IntegerType(3L))
+    val smallRings = resolution.required("small_rings", IntegerType(2L))
+    val facets = resolution.required("gem_facets", IntegerType(3L))
+    val leafAlong = resolution.required("leaf_along", IntegerType(2L))
+    val leafAcross = resolution.required("leaf_across", IntegerType(1L))
+}
+
+/** Emit project geometry through the SDK's typed private mesh, tube and finish operations. */
+internal class TiedDrapesStock(private val art: BlenderArtwork, private val root: OwnedCollectionRef,
+    private val materials: Map<String, ArtworkMaterial>, private val values: Measurements, fields: TiedDrapesStockFields,
+    private val region: ConfigurationRecord, private val regionKeys: TiedDrapesRegionBinding,
+    private val role: (String) -> CollectionFamilyRole) {
+    private val appearance = DescriptorRowAccess.context(art.measurements)
+    private val registry = requireNotNull(appearance.registry)
+    private val resolution = ArtistValues.literal(NativeIntegerAssignment(
+        OriginalNumericValue.Integer(BigInteger.valueOf(values[fields.curve].value))), Types.nativeIntegerAssignment, registry, appearance)
+    private val cleanup = ClosedMeshFinish(values[fields.weld].value, Length.meters(1e-10), 1e-15)
+    private val hardFinish: ClosedMeshFinish
+    private val objects = ArrayList<ArtworkObject>()
+    val count get() = objects.size
+
+    init {
+        val chart = values[fields.uvPolicy].value
+        val keys = fields.chartKeys
+        fun axis(from: LargeSequence<FiniteScalar>): Direction3 =
+            Direction3.of(Vec3(from[0L].value, from[1L].value, from[2L].value))
+        hardFinish = cleanup.copy(triangleUv = TriangleTangentUv(axis(chart.get(keys.primary)),
+            axis(chart.get(keys.alternate)), chart.get(keys.threshold).value, NativeName("Actual surface metres"),
+            appliedProperty = NativeName("actual_metric_triangle_uv")))
+    }
+
+    private fun finish(material: String) = if (material == "crimson_silk") cleanup else hardFinish
+    private fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, appearance)
+    private fun point(value: Vec3) = ArtistValues.point3(tiedDrapesSpace, length(value.x), length(value.y), length(value.z))
+
+    suspend fun tube(spec: TiedDrapesTube, properties: RoleProperties = RoleProperties.Empty): ArtworkObject {
+        val path = SpecList.inline(spec.points.map { CurveTubePointSpec(point(it)) })
+        val recipe = CurveTubeSpec(path, length(spec.radius), ArtistValues.literal(spec.cyclic), resolution,
+            ArtistValues.literal(NativeTubeSpline.Poly))
+        return art.createTubeMesh(recipe, role(spec.name), root, materials.getValue(spec.material), finish(spec.material), properties)
+            .also(objects::add)
+    }
+
+    suspend fun ellipsoid(shape: TiedDrapesEllipsoid, properties: RoleProperties = RoleProperties.Empty): ArtworkObject {
+        val axes = shape.radii
+        val spec = MetricEllipsoidSpec(point(shape.centre), ArtistValues.size3(length(axes.x), length(axes.y), length(axes.z)),
+            ArtistValues.literal(shape.segments), ArtistValues.literal(shape.rings))
+        val part = art.forms.metricEllipsoid(spec).use {
+            art.create(it.withMaterial(materials.getValue(shape.material)), role(shape.name), root, properties)
+        }
+        art.topology.finishClosed(part, finish(shape.material))
+        objects.add(part)
+        return part
+    }
+
+    suspend fun create(name: String, mesh: MeshData, material: String, properties: RoleProperties = RoleProperties.Empty): ArtworkObject {
+        val part = art.createMesh(mesh, tiedDrapesSpace, role(name), root, listOf(materials.getValue(material)), properties)
+        art.topology.finishClosed(part, finish(material))
+        objects.add(part)
+        return part
+    }
+
+    suspend fun indexed(shape: TiedDrapesIndexedPart, properties: RoleProperties = RoleProperties.Empty): ArtworkObject =
+        create(shape.name, capture(shape), shape.material, properties)
+
+    suspend fun lathe(shape: TiedDrapesLathe, properties: RoleProperties = RoleProperties.Empty): ArtworkObject {
+        val steps = Math.toIntExact(shape.segments)
+        val columns = steps + 1
+        val vertices = buildList {
+            for ((radius, height) in shape.profile) for (i in 0..steps) {
+                val theta = (i.toDouble() / steps - 0.5) * 2.0 * PI
+                val x = radius * cos(theta)
+                val y = radius * sin(theta)
+                val local = if (shape.forward) Vec3(x, -height, y) else Vec3(x, y, height)
+                add(shape.centre + local)
+            }
+        }
+        val faces = buildList {
+            for (row in 0 until shape.profile.lastIndex) for (i in 0 until steps) {
+                val a = row * columns + i
+                val b = a + columns
+                add(listOf(a, a + 1, b + 1, b))
+            }
+            add((0 until steps).reversed().toList())
+            add(List(steps) { shape.profile.lastIndex * columns + it })
+        }
+        return indexed(TiedDrapesIndexedPart(shape.name, vertices, faces, shape.material, smooth = shape.smooth), properties)
+    }
+
+    fun capture(shape: TiedDrapesIndexedPart): MeshData =
+        meshData(DescriptorRowAccess.storage(values), tiedDrapesSpace) {
+            vertices(shape.vertices.size.toLong()) { i ->
+                val p = shape.vertices[Math.toIntExact(i)]
+                Point3.meters(tiedDrapesSpace, p.x, p.y, p.z)
+            }
+            edges(0L) { error("Edges are derived from indexed drape faces.") }
+            faces(shape.faces.size.toLong()) { i ->
+                Face(shape.faces[Math.toIntExact(i)], 0, if (shape.smooth) FaceShade.Smooth else FaceShade.Flat)
+            }
+            val corners = shape.faces.flatten()
+            val map = LargeSequence.borrowed(corners.size.toLong(), { DescriptorRowAccess.check(values) }) {
+                if (shape.uv.isEmpty()) UV2(0.0, 0.0) else shape.uv[corners[Math.toIntExact(it)]]
+            }
+            val silk = shape.material == "crimson_silk"
+            uvMaps(if (silk) 2L else 1L) { layer ->
+                if (layer == 0L) UVMap(NativeId("metric-carrier"), map, NativeName("metric UV metres"))
+                else UVMap(NativeId("metric-embroidery"), map, NativeName(region.get(regionKeys.embroideryUv)))
+            }
+            if (silk) {
+                attributes(3L) { channel ->
+                    val name = when (channel) {
+                        0L -> region.get(regionKeys.lining)
+                        1L -> region.get(regionKeys.embroidery)
+                        else -> region.get(regionKeys.raisedGeometry)
+                    }
+                    val zero = LargeSequence.borrowed(shape.vertices.size.toLong(), { DescriptorRowAccess.check(values) }) { 0.0 }
+                    TypedAttribute(NativeName(name), AttributeDomain.POINT, AttributeValues.Scalars(zero))
+                }
+            }
+        }
+
+    /** The rear carrier is baked around the shaft first. Rotate its complete installed assembly as separate objects last. */
+    suspend fun rotateRear(first: Int) {
+        for (members in objects.subList(first, objects.size).chunked(32)) {
+            art.details.editOwnedGeometry(SpecList.inline(members), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+                require(coordinates == NativeCoordinatePolicy.Metres)
+                val math = BlenderScriptApiTarget.Qualified(BlenderScriptApiModule.Mathutils, listOf(
+                    BlenderScriptApiName("Matrix"), BlenderScriptApiName("Rotation")))
+                val rotation = plan.callApi(origin, math, BlenderScriptApiArguments(listOf(
+                    BlenderScriptApiValue.Decimal(PI), BlenderScriptApiValue.Integer(4L), BlenderScriptApiValue.Text("Z"))))
+                val key = BlenderScriptApiName("matrix_world")
+                for (mesh in meshes) {
+                    val matrix = BlenderScriptApiTarget.Member(mesh, key)
+                    val previous = plan.readApi(origin, matrix)
+                    val product = plan.callApi(origin, BlenderScriptApiTarget.Member(rotation, BlenderScriptApiName("__matmul__")),
+                        BlenderScriptApiArguments(listOf(BlenderScriptApiValue.Ref(previous))))
+                    plan.writeApi(origin, matrix, BlenderScriptApiValue.Ref(product))
+                }
+            })
+        }
+    }
+}

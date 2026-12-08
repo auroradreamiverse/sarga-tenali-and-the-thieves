@@ -1,0 +1,249 @@
+package artwork.thenali.models.tied_drapes
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal val drapeScalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+internal val drapeMetres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+internal val drapeMetrePair = ListType(drapeMetres, minimum = 2L, maximum = 2L)
+internal val drapeScalarPair = ListType(drapeScalar, minimum = 2L, maximum = 2L)
+
+/** One weighted pleat channel from the original profile. Station weights use linear interpolation only on the front. */
+class TiedDrapesFoldLayer : ConfigurationSchema() {
+    val cycles = required("cycles", drapeScalar)
+    val phase = required("phase_rad", drapeScalar)
+    val weights = required("weight_profile_t", ListType(drapeScalarPair, minimum = 2L))
+    val power = optional("shape_power", drapeScalar)
+    val rounding = optional("rounding_fraction", drapeScalar)
+}
+
+/** The measured carrier includes the shaft envelope and both panels' different cloth paths. */
+internal class TiedDrapesCarrierFields(values: SchemaScope) {
+    private val stations = ListType(drapeMetrePair, minimum = 2L)
+    private val fold = RecordType(TiedDrapesFoldLayer::class)
+    private val resolution = values.scope("resolution")
+    private val shaft = values.scope("shaft_fit")
+    private val hem = values.scope("hem_geometry")
+    private val header = values.scope("front_header_shape")
+
+    val across = resolution.required("cloth_across", IntegerType(2L))
+    val down = resolution.required("cloth_down", IntegerType(2L))
+    val top = values.required("cloth_top_z_m", drapeMetres)
+    val drop = values.required("cloth_drop_m", drapeMetres)
+    val folds = values.required("fold_count_per_panel", IntegerType(1L))
+    val amplitude = values.required("fold_amplitude_m", drapeMetres)
+    val frontThickness = values.required("cloth_thickness_m", drapeMetres)
+    val liningThickness = values.required("lining_thickness_m", drapeMetres)
+    val width = values.required("panel_width_z_profile_m", stations)
+    val frontY = values.required("front_y_z_profile_m", stations)
+    val rearY = values.required("rear_y_z_profile_m", stations)
+    val frontX = values.required("front_centre_x_z_profile_m", stations)
+    val layers = values.required("fold_layers", ListType(fold, minimum = 1L))
+    val layerKeys get() = fold.schema
+    val support = shaft.required("actual_clearance_radius_z_profile_m", stations)
+    val clearance = shaft.required("rear_surface_padding_m", drapeMetres)
+    val bendRadius = shaft.required("minimum_cloth_bend_radius_m", drapeMetres)
+    val scallopDepth = hem.required("scallop_depth_m", drapeMetres)
+    val scallopCycles = hem.required("scallop_cycles", drapeScalar)
+    val scallopStart = hem.required("scallop_fade_start_t", drapeScalar)
+    val headerDrop = header.required("right_edge_drop_m", drapeMetres)
+    val headerFade = header.required("fade_end_t", drapeScalar)
+
+    init { header.metadata("policy") }
+}
+
+private data class DrapeKnot(val t: Double, val value: Double)
+
+/** Use the precise endpoint and interpolation rules from the garment's two source curves. */
+private class DrapeProfile(private val stations: List<DrapeKnot>) {
+    fun at(t: Double, smooth: Boolean): Double {
+        for (index in 1 until stations.size) {
+            val a = stations[index - 1]
+            val b = stations[index]
+            if (t in a.t..b.t) {
+                val ratio = (t - a.t) / (b.t - a.t)
+                if (!smooth) return (1.0 - ratio) * a.value + ratio * b.value
+                return a.value + (b.value - a.value) * smoothStep(ratio)
+            }
+        }
+        return if (t < stations.first().t) stations.first().value else stations.last().value
+    }
+}
+
+private data class DrapeFold(
+    val cycles: Double,
+    val phase: Double,
+    val weights: DrapeProfile,
+    val power: Double?,
+    val rounding: Double?,
+) {
+    fun wave(turn: Double, front: Boolean): Double {
+        val raw = cos(2.0 * PI * turn * cycles + phase)
+        if (!front || power == null) return raw
+        val round = requireNotNull(rounding)
+        val baseline = round.pow(power)
+        return 2.0 * ((0.5 * (1.0 + raw) + round).pow(power) - baseline) /
+            ((1.0 + round).pow(power) - baseline) - 1.0
+    }
+}
+
+/**
+ * The open source carrier is an ordered rectangular sample. Capture its
+ * positions before offsetting cloth and lining, so the shell, edge stitches,
+ * hem arc and sewn tabs all use the same measured path.
+ */
+internal class TiedDrapesCarrier(
+    private val values: Measurements,
+    fields: TiedDrapesCarrierFields,
+) {
+    val across = Math.toIntExact(values[fields.across].value)
+    val down = Math.toIntExact(values[fields.down].value)
+    val top = values[fields.top].value.inMeters()
+    val frontThickness = values[fields.frontThickness].value.inMeters()
+    val liningThickness = values[fields.liningThickness].value.inMeters()
+
+    private val drop = values[fields.drop].value.inMeters()
+    private val folds = values[fields.folds].value
+    private val amplitude = values[fields.amplitude].value.inMeters()
+    private val clearance = values[fields.clearance].value.inMeters()
+    private val bendRadius = values[fields.bendRadius].value.inMeters()
+    private val scallop = values[fields.scallopDepth].value.inMeters()
+    private val scallopCycles = values[fields.scallopCycles].value.value
+    private val scallopStart = values[fields.scallopStart].value.value
+    private val headerDrop = values[fields.headerDrop].value.inMeters()
+    private val headerFade = values[fields.headerFade].value.value
+    private val width = sourceProfile(values[fields.width].value.map { it[0L].inMeters() to it[1L].inMeters() })
+    private val frontY = sourceProfile(values[fields.frontY].value.map { it[0L].inMeters() to it[1L].inMeters() })
+    private val rearY = sourceProfile(values[fields.rearY].value.map { it[0L].inMeters() to it[1L].inMeters() })
+    private val frontX = sourceProfile(values[fields.frontX].value.map { it[0L].inMeters() to it[1L].inMeters() })
+    private val support = sourceProfile(values[fields.support].value.map { it[0L].inMeters() to it[1L].inMeters() })
+    private val layers = values[fields.layers].value.map { row ->
+        val key = fields.layerKeys
+        DrapeFold(row.get(key.cycles).value, row.get(key.phase).value,
+            DrapeProfile(row.get(key.weights).map { DrapeKnot(it[0L].value, it[1L].value) }),
+            row.getOrNull(key.power)?.value, row.getOrNull(key.rounding)?.value)
+    }
+
+    val topX get() = frontX.at(0.0, smooth = true)
+    val rightEdgeDrop get() = headerDrop
+
+    private fun sourceProfile(items: List<Pair<Double, Double>>) =
+        DrapeProfile(items.map { DrapeKnot((top - it.second) / drop, it.first) }.sortedBy(DrapeKnot::t))
+
+    fun grid(front: Boolean): TiedDrapesCarrierGrid {
+        val columns = Math.addExact(across, 1)
+        val positions = DoubleArray(Math.multiplyExact(Math.multiplyExact(columns, Math.addExact(down, 1)), 3))
+        for (row in 0..down) {
+            DescriptorRowAccess.check(values)
+            val t = row.toDouble() / down
+            val span = width.at(t, smooth = true)
+            val x = if (front) frontX.at(t, smooth = true) else 0.0
+            val y = if (front) frontY.at(t, smooth = true) else rearY.at(t, smooth = true)
+            val z = (top - t * drop).toFloat().toDouble()
+            val fold = minOf(amplitude, (span / folds).pow(2) / (4.0 * PI * PI * bendRadius))
+            val weights = layers.map { it.weights.at(t, smooth = !front) }
+            val total = if (front) weights.sumOf { kotlin.math.abs(it) } else weights.sum()
+            val radius = if (front) 0.0 else support.at(t, smooth = true) + clearance
+            val hemFade = smoothStep(((t - scallopStart) / (1.0 - scallopStart)).coerceIn(0.0, 1.0))
+            val topFade = if (front) smoothStep(maxOf(0.0, 1.0 - t / headerFade)) else 0.0
+
+            for (column in 0..across) {
+                val u = column.toDouble() / across
+                val wave = layers.indices.sumOf { weights[it] * layers[it].wave(u, front) } / total
+                val along = (span * (u - 0.5)).toFloat()
+                val nativeX = x.toFloat() + if (front) along else -along
+
+                // Blender stores the first carrier in binary32. The rear Y projection
+                // reads that native X and then bakes the source half-turn before the hem pass.
+                val shifted = if (front) y.toFloat() - (fold * wave).toFloat()
+                    else (sqrt(maxOf(0.0, radius * radius - nativeX.toDouble() * nativeX)) + fold * (1.0 + wave)).toFloat()
+                val nativeZ = z + scallop * hemFade * 0.5 * (1.0 + cos(2.0 * PI * scallopCycles * u)) -
+                    headerDrop * u * topFade
+                val i = (row * columns + column) * 3
+
+                if (front) {
+                    positions[i] = nativeX.toDouble()
+                    positions[i + 1] = shifted.toDouble()
+                } else {
+                    val halfTurn = PI.toFloat()
+                    val rotateC = cos(halfTurn)
+                    val rotateS = sin(halfTurn)
+                    positions[i] = (nativeX * rotateC - shifted * rotateS).toDouble()
+                    positions[i + 1] = (nativeX * rotateS + shifted * rotateC).toDouble()
+                }
+                positions[i + 2] = nativeZ
+            }
+        }
+        return TiedDrapesCarrierGrid(across, down, positions)
+    }
+}
+
+/** Metric UVs retain one current arc along each row and each column of the open carrier. */
+internal class TiedDrapesCarrierGrid(val across: Int, val down: Int, private val positions: DoubleArray) {
+    private val columns = across + 1
+    val size = positions.size / 3
+
+    fun at(row: Int, column: Int): Vec3 = at(row * columns + column)
+
+    fun at(index: Int): Vec3 {
+        val i = index * 3
+        return Vec3(positions[i], positions[i + 1], positions[i + 2])
+    }
+
+    fun uvRows(): Pair<DoubleArray, DoubleArray> {
+        val u = DoubleArray(size)
+        val v = DoubleArray(size)
+        for (row in 0..down) for (column in 0..across) {
+            val i = row * columns + column
+            if (column > 0) u[i] = u[i - 1] + drapeDistance(at(i - 1), at(i))
+            if (row > 0) v[i] = v[i - columns] + drapeDistance(at(i - columns), at(i))
+        }
+        // The source flips V about each column's actual final arc.
+        for (row in 0 until down) for (column in 0..across) {
+            val i = row * columns + column
+            v[i] = v[down * columns + column] - v[i]
+        }
+        for (column in 0..across) v[down * columns + column] = 0.0
+        return u to v
+    }
+
+    fun offset(row: Int, column: Int, relief: Double): Vec3 {
+        val a = at(minOf(row + 1, down), column)
+        val b = at(maxOf(row - 1, 0), column)
+        val c = at(row, minOf(column + 1, across))
+        val d = at(row, maxOf(column - 1, 0))
+        val x0 = a.x - b.x
+        val y0 = a.y - b.y
+        val z0 = a.z - b.z
+        val x1 = c.x - d.x
+        val y1 = c.y - d.y
+        val z1 = c.z - d.z
+        val nx = y0 * z1 - z0 * y1
+        val ny = z0 * x1 - x0 * z1
+        val nz = x0 * y1 - y0 * x1
+        val factor = relief / sqrt(nx * nx + ny * ny + nz * nz)
+        val point = at(row, column)
+        return Vec3(point.x + nx * factor, point.y + ny * factor, point.z + nz * factor)
+    }
+}
+
+internal fun drapeDistance(a: Vec3, b: Vec3): Double =
+    sqrt((b.x - a.x).pow(2) + (b.y - a.y).pow(2) + (b.z - a.z).pow(2))
+
+private fun smoothStep(t: Double) = t * t * (3.0 - 2.0 * t)
