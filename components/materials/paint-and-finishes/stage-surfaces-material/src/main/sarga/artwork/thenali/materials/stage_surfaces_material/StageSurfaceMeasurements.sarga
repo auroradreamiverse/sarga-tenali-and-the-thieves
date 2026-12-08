@@ -1,0 +1,98 @@
+package artwork.thenali.materials.stage_surfaces_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+
+private val text = StringType(1L)
+private val number = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val triple = ListType(number, minimum = 3L, maximum = 3L)
+
+/** One material's original Principled values and physical volume absorption. */
+class StageSurfaceRow : ConfigurationSchema() {
+    val name = required("name", text)
+    val entity = required("entity_id", text)
+    val colour = required("base_color_linear", triple)
+    val metallic = required("metallic", number)
+    val roughness = required("roughness", number)
+    val ior = required("ior", number)
+    val coat = required("coat_weight", number)
+    val coatRoughness = required("coat_roughness", number)
+    val sheen = required("sheen_weight", number)
+    val transmission = required("transmission_weight", number)
+    val subsurface = required("subsurface_weight", number)
+    val specular = required("specular_ior_level", number)
+    val specularTint = required("specular_tint_linear", triple)
+    val sheenTint = required("sheen_tint_linear", triple)
+    val absorptionColour = required("absorption_color_linear", triple)
+    val absorptionDensity = required("absorption_density_per_m", number)
+}
+
+/**
+ * Bind the material finishes independently from the stage geometry. Stone
+ * regions identify the original mesh attribute slots while the shader owns
+ * only the finish applied when a point falls within a qualified slot.
+ */
+class StageSurfaceMeasurements : ConfigurationSchema() {
+    private val values = scope("values")
+    private val surface = RecordType(StageSurfaceRow::class)
+    internal val surfaceFields get() = surface.schema
+    val surfaces = values.required("surfaces", ListType(surface, minimum = 6L, maximum = 6L))
+
+    private val paint = values.scope("texture_binding")
+    val paintInput = paint.required("input_id", text)
+    val paintComponent = paint.required("component_id", text)
+    val paintVersion = paint.required("version", text)
+    val paintOutput = paint.required("source_output", text)
+    val paintEntity = paint.required("entity_id", text)
+    val lacquerGain = values.required("lacquer_ground_albedo_gain", number)
+    val goldMetallic = values.required("gold_paint_metallic", number)
+    val goldRoughness = values.required("gold_paint_roughness", number)
+    val lacquerRelief = values.required("relief_height_scale", number)
+    val silkWeave = values.required("silk_weave_height_scale", number)
+
+    private val stone = values.scope("stone_binding")
+    val stoneInput = stone.required("input_id", text)
+    val stoneComponent = stone.required("component_id", text)
+    val stoneVersion = stone.required("version", text)
+    val stoneOutput = stone.required("output_name", text)
+    val stoneEntity = stone.required("entity_id", text)
+    val stoneFieldEntity = stone.required("surface_group_entity_id", text)
+    val stoneParametersHash = stone.required("runtime_parameter_sha256", text)
+
+    private val finish = values.scope("stage_stone_finish")
+    val groundGain = finish.required("ground_linear_rgb_gain", triple)
+    val groundTint = finish.required("ground_neutral_tint_linear", triple)
+    val veinColour = finish.required("gold_vein_color_linear", triple)
+    val veinMetallic = finish.required("gold_vein_metallic", number)
+    val veinExponent = finish.required("vein_finish_exponent", number)
+    val stoneRoughness = finish.required("stone_roughness_offset", number)
+    val normalStrength = finish.required("normal_strength", number)
+
+    private val regions = finish.scope("geometry_regions")
+    val attributePrefix = regions.required("attribute_prefix", text)
+    val slotCount = regions.required("slot_count", IntegerType(1L))
+    val emptySlotsDisable = regions.required("empty_slots_disable", BooleanType())
+    val defaultFinish = regions.required("default_value", number)
+    val riserFinish = regions.required("riser_value", number)
+    val riserGain = regions.required("riser_ground_gain", number)
+    val riserContrast = regions.required("riser_ground_contrast", number)
+    val riserPivot = regions.required("riser_ground_pivot_linear", number)
+    val riserRoughness = regions.required("riser_roughness_offset", number)
+    val riserCoat = regions.required("riser_coat_weight", number)
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("source_design", "texture_mapping", "colour_finish_policy", "finish_refinement")
+        paint.metadata("measurement_id")
+        stone.metadata("measurement_id")
+        finish.metadata("rule")
+        regions.metadata("rule")
+        constructionValues("values")
+    }
+}

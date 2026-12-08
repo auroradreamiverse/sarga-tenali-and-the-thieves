@@ -1,0 +1,173 @@
+package artwork.thenali.materials.stage_surfaces_material
+
+import artwork.thenali.materials.floor_stone_material.stoneSurfaceInterface
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupBindings
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupCallInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.groupBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArithmeticOperand
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldDomain
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ExistingFieldProjectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupIdentityBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupNamePrefixSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupOutputSignature
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NativeNodePredicate
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.PrivateGroupProjectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.UpstreamSignatureSelectorSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.clamp
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.luminance
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.maximum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiplyColourChannels
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.power
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeAddress
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecSet
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+
+private val floorCoordinates = TextureInputSpec(SocketId("coordinates"), SocketName("Coordinates (metres)"),
+    ShaderFieldOutput.MetricVector, domain = requireNotNull(stoneSurfaceInterface.inputs.first().domain))
+private val edge = TextureInputSpec(SocketId("edge"), SocketName("Exposed edge"), ShaderFieldOutput.Scalar)
+private val bedding = TextureInputSpec(SocketId("bedding"), SocketName("Bedding"), ShaderFieldOutput.Scalar)
+private val floorColour = TypedSocketKey(SocketId("colour"), SocketName("Base color"), ShaderFieldOutput.Colour, SocketDirection.OUTPUT)
+private val floorRoughness = TypedSocketKey(SocketId("roughness"), SocketName("Roughness"), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+private val floorHeight = TypedSocketKey(SocketId("height"), SocketName("Height (metres)"), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+private val veinMask = TypedSocketKey(SocketId("vein-mask"), SocketName("Vein mask"), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+private val stoneOutputs = LargeSequence.of(floorColour, floorRoughness, floorHeight, veinMask)
+
+internal val stageStoneInterface = SurfaceGroupInterface(stoneSurfaceInterface.inputs,
+    stoneSurfaceInterface.outputs + SurfaceGroupOutputSlot.Field(veinMask.id, veinMask.name, veinMask.valueType))
+
+/** Copy the actual upstream surface and expose its one aggregate from the three veining occurrences. */
+internal suspend fun projectStageStone(
+    fields: PreparedBlenderFields,
+    source: ArtworkMaterial,
+    group: NativeAddress,
+    digest: String,
+) = fields.projectSavedGroup(PrivateGroupProjectionSpec(
+    SurfaceGroupCallInput.Material(source, MaterialGroupSelection.MatchingEntityFirst(group),
+        stoneSurfaceInterface, source.descriptor.engine),
+    GroupIdentityBinding(ArtistValues.literal("Stage-owned saved stone fields")),
+    LargeSequence.of(ExistingFieldProjectionSpec(veinMask, veinMask.name,
+        UpstreamSignatureSelectorSpec(NativeNodePredicate.ScalarMath(ScalarMathOperation.ADD),
+            ArtistValues.literal(0L), GroupNamePrefixSpec(ArtistValues.literal("stone_veining.")),
+            SpecSet.of(*listOf("YZ", "XZ", "XY").map {
+                GroupOutputSignature(ArtistValues.literal("stone_veining.$it"), SocketName("vein_mask"))
+            }.toTypedArray())))),
+    roleProperties(property("source_surface_entity_id", NativeMetadataType.Text, constant(group.localId.value)),
+        property("source_artifact_sha256", NativeMetadataType.Text, constant(digest))),
+))
+
+/**
+ * Compare the object-coordinate shading point with the original strict min/max
+ * attributes. Empty slots have coincident bounds so they contribute nothing.
+ */
+private fun stageRiserSelector(fields: PreparedBlenderFields, chart: CoordinateSpec, values: Measurements,
+    schema: StageSurfaceMeasurements): ShaderFieldSpec<FiniteScalar> {
+    require(values[schema.emptySlotsDisable].value)
+    val coordinates = fields.coordinates(chart)
+    val point = Axis.entries.map { fields.nativeLengthScalar(fields.component(coordinates, it)) }
+    val prefix = values[schema.attributePrefix].value
+    var union: ShaderFieldSpec<FiniteScalar>? = null
+
+    for (slot in 0L until values[schema.slotCount].value) {
+        val name = "$prefix.${slot.toString().padStart(2, '0')}."
+        val low = fields.attribute(AttributeFieldSpec(ArtistValues.literal(name + "min"), ShaderFieldOutput.MetricVector,
+            AttributeFieldDomain.Geometry, AttributeOutput.Vector))
+        val high = fields.attribute(AttributeFieldSpec(ArtistValues.literal(name + "max"), ShaderFieldOutput.MetricVector,
+            AttributeFieldDomain.Geometry, AttributeOutput.Vector))
+        val inside = Axis.entries.mapIndexed { index, axis ->
+            val minimum = fields.nativeLengthScalar(fields.component(low, axis))
+            val maximum = fields.nativeLengthScalar(fields.component(high, axis))
+            fields.multiply(compare(fields, ScalarMathOperation.GREATER_THAN, point[index], minimum),
+                compare(fields, ScalarMathOperation.LESS_THAN, point[index], maximum))
+        }.reduce { left, right -> fields.multiply(left, right) }
+        union = union?.let { fields.maximum(it, inside) } ?: inside
+    }
+
+    val eligible = fields.attribute(AttributeFieldSpec(ArtistValues.literal("$prefix.eligible"), ShaderFieldOutput.Scalar,
+        AttributeFieldDomain.Geometry, AttributeOutput.Factor))
+    return fields.clamp(fields.multiply(requireNotNull(union), eligible), values[schema.defaultFinish], values[schema.riserFinish])
+}
+
+private fun compare(fields: PreparedBlenderFields, operation: ScalarMathOperation,
+    left: ShaderFieldSpec<FiniteScalar>, right: ShaderFieldSpec<FiniteScalar>) =
+    fields.arithmetic(ArithmeticFieldSpec.Scalar(operation,
+        listOf(ArithmeticOperand.Exact(ShaderValue.Link(left)), ArithmeticOperand.Exact(ShaderValue.Link(right)))))
+
+/** Apply the authored charcoal and gold finish to the copied fields without changing the saved floor material. */
+internal fun stageStoneFinish(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: StageSurfaceMeasurements,
+    source: SurfaceGroupCallInput.Recipe,
+    coatWeight: Double,
+): StageSurfaceLinks {
+    val chart = CoordinateSpec.ObjectShadedCurrent
+    val coordinates = fields.coordinates(chart)
+    val sourceFields = appearance.callSurfaceGroup(SurfaceGroupCallSpec(source,
+        SurfaceGroupBindings(LargeSequence.of(groupBinding(floorCoordinates, coordinates),
+            groupBinding(edge, ArtistValues.scalar(0.0)), groupBinding(bedding, ArtistValues.scalar(0.0)))),
+        stoneOutputs, name = ArtistValues.literal("Actual saved stone fields, unchanged metric coordinates")))
+
+    val vein = fields.named(fields.power(sourceFields.output(veinMask), values[schema.veinExponent]),
+        ArtistValues.literal("Stage finish vein coverage"))
+    val dark = fields.multiplyColourChannels(sourceFields.output(floorColour), stageColour(values[schema.groundGain].value))
+    val luminance = fields.named(fields.luminance(dark), ArtistValues.literal("Stage charcoal ground luminance"))
+    val selector = stageRiserSelector(fields, chart, values, schema)
+
+    val pivot = values[schema.riserPivot]
+    val centred = fields.subtract(luminance, pivot)
+    val contrast = fields.multiplyAdd(fields.input(centred), values[schema.riserContrast], pivot)
+    val adjusted = fields.multiply(contrast, values[schema.riserGain])
+    val selected = fields.named(fields.mixColour(selector, fields.scalarToColour(luminance), fields.scalarToColour(adjusted)),
+        ArtistValues.literal("Stone-owned polished versus honed riser ground"))
+    val tinted = fields.multiplyColourChannels(selected, stageColour(values[schema.groundTint].value))
+    val colour = fields.mixColour(vein, tinted, stageColour(values[schema.veinColour].value))
+    val metallic = fields.multiply(vein, values[schema.veinMetallic])
+    val roughness = fields.add(sourceFields.output(floorRoughness), values[schema.stoneRoughness])
+    val finished = fields.multiplyAdd(fields.input(selector), values[schema.riserRoughness], fields.input(roughness))
+    val coat = fields.multiplyAdd(fields.input(selector),
+        ArtistValues.scalar(values[schema.riserCoat].value.value - coatWeight), ArtistValues.scalar(coatWeight))
+
+    val context = DescriptorRowAccess.context(values)
+    val oneMetre = ArtistValues.literal(Length.meters(1.0), Types.length, requireNotNull(context.registry), context)
+    val normal = appearance.bumpNormal(BumpSpec(sourceFields.output(floorHeight), values[schema.normalStrength], oneMetre))
+    return StageSurfaceLinks(ShaderValue.Link(colour), ShaderValue.Link(metallic), ShaderValue.Link(finished), ShaderValue.Link(coat), normal)
+}

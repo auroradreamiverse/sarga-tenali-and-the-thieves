@@ -1,0 +1,91 @@
+package artwork.thenali.materials.stage_surfaces_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ColourMixMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.SourceMeasurementView
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+
+private val brocadeColour = TypedSocketKey(SocketId("base_color"), SocketName("base_color"),
+    ShaderFieldOutput.Colour, SocketDirection.OUTPUT)
+private fun scalarSocket(name: String) =
+    TypedSocketKey(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+private val goldMask = scalarSocket("gold_mask")
+private val lacquerHeight = scalarSocket("relief_height")
+private val silkHeight = scalarSocket("weave_height")
+private val brocadeOutputs = LargeSequence.of(brocadeColour, goldMask, lacquerHeight, silkHeight)
+
+/** Require the actual metric-coordinate group and its four native output sockets. */
+internal fun stageBrocadeContract(): TextureGroupInterface = TextureGroupInterface(
+    listOf(TextureInputSlot(SocketId("coordinates"), SocketName("Coordinates (metres)"), ShaderFieldOutput.ScalarVector,
+        null, CoordinateSpaceId("stage-brocade"))),
+    brocadeOutputs.map { TextureOutputSlot(it.id, it.name, it.valueType) },
+)
+
+/**
+ * The silk retains its authored crimson colour and reads only the native weave
+ * relief. Lacquer attenuates only the crimson part of the same saved painting
+ * and links its independent physical relief.
+ */
+internal fun stageBrocadeFinish(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: StageSurfaceMeasurements,
+    row: SourceMeasurementView<ConfigurationSchema>,
+    texture: TextureInput,
+    lacquer: Boolean,
+): StageSurfaceLinks {
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val coordinates = CoordinateSpec.ScalarVectorInput(fields.coordinates(CoordinateSpec.UVDefault))
+    val source = fields.savedGroup(TextureGroupCallSpec(texture, SourceGroupSelection(texture.group), coordinates,
+        outputs = brocadeOutputs, name = ArtistValues.literal("Actual saved immutable painting / metric weave")))
+
+    val height = if (lacquer) source.output(lacquerHeight) else source.output(silkHeight)
+    val strength = if (lacquer) values[schema.lacquerRelief] else values[schema.silkWeave]
+    val normal = appearance.bumpNormal(BumpSpec(height, strength,
+        ArtistValues.literal(Length.meters(1.0), Types.length, registry, context),
+        name = ArtistValues.literal("Saved Texture physical surface relief")))
+    if (!lacquer) return StageSurfaceLinks(normal = normal)
+
+    val mask = source.output(goldMask)
+    val ground = values[schema.lacquerGain].value.value
+    val gain = fields.multiplyAdd(fields.input(mask), ArtistValues.scalar(1.0 - ground), ArtistValues.scalar(ground))
+    val colour = fields.mixColour(ArtistValues.scalar(1.0), source.output(brocadeColour), fields.scalarToColour(gain),
+        method = ColourMixMethod.NativeMultiplyRGB)
+
+    val metallic = row[schema.surfaceFields.metallic].value
+    val roughness = row[schema.surfaceFields.roughness].value
+    val metal = fields.add(fields.multiply(mask, ArtistValues.scalar(values[schema.goldMetallic].value.value - metallic)),
+        ArtistValues.scalar(metallic))
+    val rough = fields.add(fields.multiply(mask, ArtistValues.scalar(values[schema.goldRoughness].value.value - roughness)),
+        ArtistValues.scalar(roughness))
+
+    return StageSurfaceLinks(ShaderValue.Link(colour), ShaderValue.Link(metal), ShaderValue.Link(rough), normal = normal)
+}

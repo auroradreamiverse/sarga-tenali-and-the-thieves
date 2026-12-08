@@ -1,0 +1,96 @@
+package artwork.thenali.materials.stage_surfaces_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.AbsorptionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.CoatSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.DielectricSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDescriptor
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalTarget
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SheenSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SpecPatchBase
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Normal
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.SourceMeasurementView
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.LinearRgba
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.ColorInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SurfaceRecipe
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.InverseLength
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+
+/** Only the sockets driven by the saved texture or stone field receive replacements. */
+internal data class StageSurfaceLinks(
+    val colour: ShaderValue<LinearRgba> = ShaderValue.Omitted,
+    val metallic: ShaderValue<FiniteScalar> = ShaderValue.Omitted,
+    val roughness: ShaderValue<FiniteScalar> = ShaderValue.Omitted,
+    val coat: ShaderValue<FiniteScalar> = ShaderValue.Omitted,
+    val normal: ShaderFieldSpec<Normal>? = null,
+)
+
+/** Interpret the authored three-channel values as linear RGB with an opaque alpha. */
+internal fun stageColour(samples: LargeSequence<FiniteScalar>): ColorInput =
+    ObservedRgbVector(samples[0L].value, samples[1L].value, samples[2L].value).asLinearRGB()
+
+/**
+ * Bind all authored Principled controls. The emerald and ruby have a separate
+ * per-metre absorption volume. Saved relief normals feed both the main and
+ * coat sockets for the brocade and stone finishes.
+ */
+internal fun stageSurfaceRecipe(
+    appearance: BlenderArtwork.Appearance,
+    values: Measurements,
+    fields: StageSurfaceRow,
+    surface: SourceMeasurementView<ConfigurationSchema>,
+    links: StageSurfaceLinks = StageSurfaceLinks(),
+): SurfaceRecipe<MaterialDescriptor, MaterialDescriptor> {
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val name = surface[fields.name]
+    val scalar = ArtistValues::scalar
+    val base = PrincipledSpec(
+        ArtistValues.literal(name), stageColour(surface[fields.colour]), scalar(surface[fields.metallic].value),
+        scalar(surface[fields.roughness].value), scalar(surface[fields.ior].value),
+        scalar(surface[fields.transmission].value),
+        coat = CoatSpec(scalar(surface[fields.coat].value), scalar(surface[fields.coatRoughness].value)),
+        shaderName = ArtistValues.literal("Measured $name"),
+        subsurface = SubsurfaceSpec(weight = scalar(surface[fields.subsurface].value)),
+        specularTint = stageColour(surface[fields.specularTint]),
+        specularIorLevel = scalar(surface[fields.specular].value),
+    )
+
+    val absorption = surface[fields.absorptionDensity].value
+    if (absorption > 0.0) {
+        // Both transmissive source rows use the native inactive white-sheen defaults.
+        val sheen = surface[fields.sheenTint]
+        require(surface[fields.sheen].value == 0.0 && sheen.all { it.value == 1.0 })
+        val density = ArtistValues.literal(InverseLength.perMeter(absorption), Types.inverseLength, registry, context)
+        val volume = AbsorptionSpec(stageColour(surface[fields.absorptionColour]), density)
+        return appearance.dielectric(DielectricSpec(base, volume))
+    }
+
+    val patch = PrincipledSpec.patch(
+        base = SpecPatchBase.ExistingDeclared(base),
+        baseColour = links.colour,
+        metallic = links.metallic,
+        roughness = links.roughness,
+        coat = CoatSpec.patch(weight = links.coat),
+        sheen = SheenSpec.patch(weight = ShaderValue.Literal(scalar(surface[fields.sheen].value)),
+            tint = ShaderValue.Literal(stageColour(surface[fields.sheenTint]))),
+    )
+    val bump = links.normal ?: return appearance.principled(patch)
+    return appearance.principled(patch,
+        PrincipledNormalBinding(PrincipledNormalTarget.Normal, ShaderValue.Link(bump)),
+        PrincipledNormalBinding(PrincipledNormalTarget.CoatNormal, ShaderValue.Link(bump)))
+}
