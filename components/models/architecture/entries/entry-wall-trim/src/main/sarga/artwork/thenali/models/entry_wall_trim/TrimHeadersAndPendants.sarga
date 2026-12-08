@@ -1,0 +1,201 @@
+package artwork.thenali.models.entry_wall_trim
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.round
+
+/** Raised header cartouches with the exact source inset, rails, beads and measured relief motifs. */
+internal fun trimHeaders(values: Measurements, layout: TrimLayout) {
+    val schema = layout.schema
+    val fields = schema.headerFields
+    val header = values[schema.header].value
+    val height = header.get(fields.range).trimSpan()
+    val inset = header.get(fields.blueRange).trimSpan()
+    val front = header.trimLength(fields.front)
+    val back = header.trimLength(fields.back)
+    val blueY = header.trimLength(fields.blueFront)
+    val offset = header.trimLength(fields.centre)
+    val rail = header.trimLength(fields.railRadius)
+    val pitch = header.trimLength(fields.beadPitch)
+    val widthFields = fields.widthFields
+    val widths = header.get(fields.widths).toList()
+
+    for ((ordinal, x) in layout.pilasters.withIndex()) {
+        layout.checkActive()
+        val prefix = "pilaster_${trimDigits(ordinal)}_header_"
+        val centre = x + offset
+        val width = widths.firstOrNull { it.trimInt(widthFields.pilaster) == ordinal }
+        val outer = width?.trimLength(widthFields.outer) ?: header.trimLength(fields.outer)
+        val inner = width?.trimLength(widthFields.inner) ?: header.trimLength(fields.inner)
+        layout.box("${prefix}gilt_backing", TrimRectangle(centre - outer, centre + outer, height.low, height.high), front, back)
+        layout.box("${prefix}blue_face", TrimRectangle(centre - inner, centre + inner, inset.low, inset.high),
+            blueY, front, trimBlue, tileFinish = header.get(fields.blueFinish).value)
+
+        for (sign in listOf(-1, 1)) {
+            val edge = centre + sign * inner
+            layout.tube("${prefix}vertical_rim_$sign",
+                listOf(Vec3(edge, blueY - 0.005, inset.low), Vec3(edge, blueY - 0.005, inset.high)), rail)
+        }
+        val endpoints = listOf(height.low + rail, height.high - rail)
+        for ((side, z) in endpoints.withIndex()) {
+            layout.tube("${prefix}horizontal_rim_$side",
+                listOf(Vec3(centre - outer, blueY - 0.005, z), Vec3(centre + outer, blueY - 0.005, z)), rail)
+            val count = maxOf(1, (2.0 * outer / pitch).toInt())
+            val beads = List(count) { j -> Vec3(centre - outer + (j + 0.5) * 2.0 * outer / count, blueY - 0.012, z) }
+            layout.beads("${prefix}beads_$side", beads, header.trimLength(fields.beadRadius))
+        }
+
+        // Motif positions follow the pilaster centre, independently of the blue field's offset.
+        for (motif in header.get(fields.motifs)) {
+            val motifFields = fields.motifFields
+            val outline = motif.get(motifFields.outline).map { it.trimPoint() }
+            val name = prefix + motif.get(motifFields.id)
+            layout.mesh(name, smooth = true) {
+                trimHeaderMotif(x, outline, header.trimInt(fields.smoothing), header.trimInt(fields.reliefRings),
+                    header.trimLength(fields.motifFront), header.trimLength(fields.motifRelief), blueY)
+            }
+        }
+    }
+}
+
+/** Smooth the measured contour with paired corner cuts and form the closed raised dome inside it. */
+private fun trimHeaderMotif(
+    x: Double,
+    source: List<TrimPoint>,
+    smoothing: Int,
+    rings: Int,
+    front: Double,
+    relief: Double,
+    back: Double,
+): TrimMesh {
+    var outline = source
+    repeat(smoothing) {
+        outline = buildList {
+            for ((i, a) in outline.withIndex()) {
+                val b = outline[(i + 1) % outline.size]
+                add(TrimPoint(a.x * 0.75 + b.x * 0.25, a.z * 0.75 + b.z * 0.25))
+                add(TrimPoint(a.x * 0.25 + b.x * 0.75, a.z * 0.25 + b.z * 0.75))
+            }
+        }
+    }
+    val mx = outline.sumOf { it.x } / outline.size
+    val mz = outline.sumOf { it.z } / outline.size
+    val count = outline.size
+    val vertices = buildList {
+        add(Vec3(x + mx, front - relief, mz))
+        for (ring in 1..rings) {
+            val t = ring.toDouble() / rings
+            for ((px, pz) in outline) {
+                add(Vec3(x + mx + (px - mx) * t, front - relief * cos(PI * t / 2.0), mz + (pz - mz) * t))
+            }
+        }
+        for ((px, pz) in outline) add(Vec3(x + px, back, pz))
+    }
+
+    val backIndex = 1 + rings * count
+    val faces = buildList {
+        for (j in 0 until count) add(listOf(0, 1 + j, 1 + (j + 1) % count))
+        for (ring in 0 until rings - 1) for (j in 0 until count) {
+            val a = 1 + ring * count + j
+            val b = 1 + ring * count + (j + 1) % count
+            add(listOf(a, a + count, b + count, b))
+        }
+        for (j in 0 until count) {
+            val a = 1 + (rings - 1) * count + j
+            val b = 1 + (rings - 1) * count + (j + 1) % count
+            add(listOf(a, b, backIndex + (j + 1) % count, backIndex + j))
+        }
+        add((0 until count).reversed().map { backIndex + it })
+    }
+    return TrimMesh(vertices, faces)
+}
+
+/** The authored downward station, width and depth of one pendant cross-section. */
+private data class TrimPendantSection(val down: Double, val width: Double, val depth: Double)
+
+/**
+ * The source places pendants only beneath existing guard faces. Trim the open
+ * spans against actual vertical window overlap and pilaster clearances before
+ * assigning the source's ordinal, position and collar pieces.
+ */
+internal fun trimPendants(values: Measurements, variant: ConfigurationRecord, layout: TrimLayout) {
+    val schema = layout.schema
+    val selection = variant.find(schema.variantFields.pendants)
+    val pendants = originalOrBase(selection) { values[schema.pendants].value }
+    val fields = if (selection is aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence.Present)
+        schema.variantFields.pendantFields else schema.pendantFields
+    val levels = pendants.get(fields.levels)
+    if (levels.isEmpty()) return
+    val front = pendants.trimLength(fields.front)
+    val back = pendants.trimLength(fields.back)
+    val sections = pendants.get(fields.sections).map {
+        TrimPendantSection(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters())
+    }
+    val offsets = pendants.get(fields.collars).map { it.inMeters() }
+    val collarRadius = pendants.trimLength(fields.collarRadius)
+    val mount = collarRadius * pendants.get(fields.collarEmbed).value
+    val pier = pendants.trimLength(fields.pierClearance)
+    val minSpan = pendants.trimLength(fields.minimumSpan)
+    val pitch = pendants.trimLength(fields.pitch)
+
+    for (level in levels) {
+        layout.checkActive()
+        if (layout.parts.none { it.name.startsWith("guard_${level}_face_") }) continue
+        val top = layout.guards[Math.toIntExact(level)].low - layout.rules.trimLength(layout.geometry.giltMargin)
+        val bottom = top - sections.last().down
+        val occupied = layout.windows.filter { minOf(top, it.top) > maxOf(bottom, it.bottom) }
+            .map { TrimSpan(it.left, it.right) } + layout.pilasters.map { TrimSpan(it - pier, it + pier) }
+        val spans = occupied.fold(listOf(TrimSpan(0.0, layout.length)), ::trimSubtract)
+
+        for ((bay, span) in spans.withIndex()) {
+            val width = span.high - span.low
+            if (width < minSpan) continue
+            val count = maxOf(1, round(width / pitch).toInt())
+            for (j in 0 until count) {
+                val x = span.low + (j + 0.5) * width / count
+                val name = "pendant_${level}_${bay}_$j"
+                layout.mesh(name) { trimPendantMesh(x, top, front, back, sections) }
+                for ((collar, down) in offsets.withIndex()) {
+                    val (a, b) = sections.zipWithNext().first { (a, b) -> a.down <= down && down <= b.down }
+                    val t = (down - a.down) / (b.down - a.down)
+                    val half = (a.width + (b.width - a.width) * t) * 0.55
+                    val depth = a.depth + (b.depth - a.depth) * t
+                    val y = front - depth - mount
+                    val z = top - down
+                    layout.tube("${name}_collar_$collar", listOf(Vec3(x - half, y, z), Vec3(x + half, y, z)), collarRadius)
+                }
+            }
+        }
+    }
+}
+
+private fun trimPendantMesh(
+    x: Double,
+    top: Double,
+    front: Double,
+    back: Double,
+    stations: List<TrimPendantSection>,
+): TrimMesh {
+    val vertices = buildList {
+        for ((down, width, depth) in stations) {
+            val half = width / 2.0
+            val z = top - down
+            add(Vec3(x - half, front - depth, z))
+            add(Vec3(x + half, front - depth, z))
+            add(Vec3(x + half, back, z))
+            add(Vec3(x - half, back, z))
+        }
+    }
+    val faces = buildList {
+        for (station in 0 until stations.lastIndex) for (side in 0 until 4) {
+            val next = (side + 1) % 4
+            add(listOf(4 * station + side, 4 * station + next, 4 * (station + 1) + next, 4 * (station + 1) + side))
+        }
+        add(listOf(3, 2, 1, 0))
+        add(List(4) { 4 * stations.lastIndex + it })
+    }
+    return TrimMesh(vertices, faces)
+}

@@ -1,0 +1,243 @@
+package artwork.thenali.models.entry_wall_trim
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationTuple
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.TupleType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+
+internal data class TrimProfileStation(val fraction: Double, val left: Double, val right: Double, val depth: Double)
+
+private fun ConfigurationTuple.metres(type: TupleType, index: Long) = get(type.element(index, trimMetres)).inMeters()
+private fun ConfigurationTuple.fraction(type: TupleType) = get(type.element(0L, trimScalar)).value
+
+internal fun LargeSequence<ConfigurationTuple>.trimProfile(): List<TrimProfileStation> = map { tuple ->
+    val width = tuple.metres(trimProfileStation, 1L)
+    TrimProfileStation(tuple.fraction(trimProfileStation), -width, width, tuple.metres(trimProfileStation, 2L))
+}
+
+internal fun LargeSequence<ConfigurationTuple>.trimAsymmetricProfile(): List<TrimProfileStation> = map { tuple ->
+    TrimProfileStation(tuple.fraction(trimAsymmetricStation), tuple.metres(trimAsymmetricStation, 1L),
+        tuple.metres(trimAsymmetricStation, 2L), tuple.metres(trimAsymmetricStation, 3L))
+}
+
+/**
+ * Sweep the base or capital's stations and close the planar back with a single
+ * concave polygon. Joining the back with per-station quads would create the
+ * degenerate rear faces the source explicitly avoided.
+ */
+internal fun trimProfileMesh(
+    x: Double,
+    base: Double,
+    height: Double,
+    back: Double,
+    stations: List<TrimProfileStation>,
+): TrimMesh {
+    val vertices = buildList {
+        for ((fraction, left, right, depth) in stations) {
+            require(left < right) { "A trim profile station needs ordered left and right edges." }
+            val z = base + height * fraction
+            add(Vec3(x + left, -depth, z))
+            add(Vec3(x + right, -depth, z))
+            add(Vec3(x + right, back, z))
+            add(Vec3(x + left, back, z))
+        }
+    }
+
+    val faces = buildList {
+        for (i in 0 until stations.lastIndex) for (edge in listOf(0, 1, 3)) {
+            val next = (edge + 1) % 4
+            add(listOf(4 * i + edge, 4 * i + next, 4 * (i + 1) + next, 4 * (i + 1) + edge))
+        }
+        add(stations.indices.map { 4 * it + 2 } + stations.indices.reversed().map { 4 * it + 3 })
+        add(listOf(3, 2, 1, 0))
+        add(List(4) { 4 * stations.lastIndex + it })
+    }
+    return TrimMesh(vertices, faces)
+}
+
+/** The measured capital sculptures share the exact depth of the original capital support profile. */
+internal class TrimCapitalSculpture(
+    private val layout: TrimLayout,
+    capital: ConfigurationRecord,
+) {
+    private val fields = layout.schema.capitalFields
+    private val foliage = capital.get(fields.foliage)
+    private val controls = fields.foliageFields
+    private val base = capital.trimLength(fields.base)
+    private val height = capital.trimLength(fields.height)
+    private val profile = capital.get(fields.profile).trimProfile()
+    private val front = foliage.trimLength(controls.front)
+    private val embed = foliage.trimLength(controls.supportEmbed)
+
+    fun plan(prefix: String, x: Double) {
+        for (definition in foliage.get(controls.leaves)) leaf(prefix, x, definition)
+        for (definition in foliage.get(controls.scrolls)) scroll(prefix, x, definition)
+        for (definition in foliage.get(controls.collars)) collar(prefix, x, definition)
+        for (definition in foliage.get(controls.ribs)) rib(prefix, x, definition)
+    }
+
+    /** At an authored station use the inclusive preceding span, with original endpoint clamping. */
+    private fun depthAt(z: Double): Double {
+        val fraction = (z - base) / height
+        for ((a, b) in profile.zipWithNext()) {
+            if (a.fraction <= fraction && fraction <= b.fraction && b.fraction > a.fraction) {
+                return a.depth + (b.depth - a.depth) * (fraction - a.fraction) / (b.fraction - a.fraction)
+            }
+        }
+        return if (fraction < 0.0) profile.first().depth else profile.last().depth
+    }
+
+    private fun cubic(points: List<TrimPoint>, t: Double): TrimPoint {
+        val (a, b, c, d) = points
+        val s = 1.0 - t
+        fun axis(first: Double, second: Double, third: Double, fourth: Double) =
+            s * s * s * first + 3.0 * s * s * t * second + 3.0 * s * t * t * third + t * t * t * fourth
+        return TrimPoint(axis(a.x, b.x, c.x, d.x), axis(a.z, b.z, c.z, d.z))
+    }
+
+    /**
+     * Sample the authored cubic spine and the original lobe and ridge equations.
+     * Each rear sample follows the local depth of the moulded capital support.
+     */
+    private fun leaf(prefix: String, x: Double, definition: ConfigurationRecord) {
+        val field = controls.leafFields
+        val id = definition.get(field.id)
+        val points = definition.get(field.axis).map { it.trimPoint() }
+        val widths = definition.get(field.widths).map(Length::inMeters)
+        val relief = definition.trimLength(field.relief)
+        val curl = definition.trimLength(field.tipCurl)
+        val rows = foliage.trimInt(controls.leafRows)
+        val columns = foliage.trimInt(controls.leafColumns)
+        val amplitude = foliage.get(controls.marginAmplitude).value
+        val lobes = foliage.trimInt(controls.marginCount)
+        val central = foliage.get(controls.centralRidge).value
+        val lateral = foliage.get(controls.lateralRidge).value
+        val ridges = foliage.trimInt(controls.transverseRidges)
+        val sourceAxis = points.joinToString(", ", "[", "]") { "[${it.x}, ${it.z}]" }
+        val metadata = TrimSculptureMetadata(id, "curved_lobed_acanthus", sourceAxis)
+
+        layout.mesh("${prefix}capital_leaf_$id", smooth = true, sculpture = metadata) {
+            val vertices = buildList {
+                for (k in 0..rows) {
+                    layout.checkActive()
+                    val t = k.toDouble() / rows
+                    val p = cubic(points, t)
+                    val a = cubic(points, maxOf(0.0, t - 1e-4))
+                    val b = cubic(points, minOf(1.0, t + 1e-4))
+                    val dx = b.x - a.x
+                    val dz = b.z - a.z
+                    val distance = hypot(dx, dz)
+                    require(distance > 0.0) { "Capital leaf '$id' has no tangent." }
+                    val nx = -dz / distance
+                    val nz = dx / distance
+                    val station = t * widths.lastIndex
+                    val i = minOf(station.toInt(), widths.lastIndex - 1)
+                    val mix = station - i
+                    val lobe = 1.0 + amplitude * sin(PI * t) * cos(2.0 * PI * lobes * t)
+                    val width = (widths[i] * (1.0 - mix) + widths[i + 1] * mix) * lobe
+
+                    for (j in 0..columns) {
+                        val u = 2.0 * j / columns - 1.0
+                        val ridge = (1.0 - u * u) * (central + lateral * cos(ridges * PI * u).pow(2))
+                        val crown = sin(PI * t).pow(0.55) * ridge
+                        add(Vec3(x + p.x + nx * width * u, front - relief * crown - curl * t.pow(4), p.z + nz * width * u))
+                    }
+                }
+            }
+
+            val backing = vertices.map { Vec3(it.x, -depthAt(it.z) + embed, it.z) }
+            trimClosedLeaf(vertices, backing, rows, columns)
+        }
+    }
+
+    /** Preserve each Catmull–Rom interval and its one exact final control point. */
+    private fun scroll(prefix: String, x: Double, definition: ConfigurationRecord) {
+        val field = controls.scrollFields
+        val id = definition.get(field.id)
+        val raw = definition.get(field.path).map { it.trimPoint() }
+        val steps = foliage.trimInt(controls.scrollSteps)
+        val y = front - 0.015
+        val points = buildList {
+            for (i in 0 until raw.lastIndex) {
+                val a = raw[maxOf(0, i - 1)]
+                val b = raw[i]
+                val c = raw[i + 1]
+                val d = raw[minOf(raw.lastIndex, i + 2)]
+                for (k in 0 until steps) {
+                    val t = k.toDouble() / steps
+                    fun axis(p: Double, q: Double, r: Double, s: Double) =
+                        0.5 * (2.0 * q + (-p + r) * t + (2.0 * p - 5.0 * q + 4.0 * r - s) * t * t +
+                            (-p + 3.0 * q - 3.0 * r + s) * t * t * t)
+                    add(Vec3(x + axis(a.x, b.x, c.x, d.x), y, axis(a.z, b.z, c.z, d.z)))
+                }
+            }
+            add(Vec3(x + raw.last().x, y, raw.last().z))
+        }
+
+        layout.tube("${prefix}capital_scroll_$id", points, definition.trimLength(field.radius),
+            TrimSculptureMetadata(id, "rolled_volute"))
+    }
+
+    /** Keep the distinct profiles of filled and pierced collars and close only the authored rims. */
+    private fun collar(prefix: String, x: Double, definition: ConfigurationRecord) {
+        val field = controls.collarFields
+        val id = definition.get(field.id)
+        val centre = definition.get(field.centre).trimPoint()
+        val radii = definition.get(field.radii).trimPoint()
+        val relief = definition.trimLength(field.relief)
+        val hole = definition.get(field.innerRadius).value
+        val pierced = hole != 0.0
+        val sides = foliage.trimInt(controls.collarSides)
+        val rings = foliage.trimInt(controls.collarRings)
+
+        layout.mesh("${prefix}capital_collar_$id", smooth = true, sculpture = TrimSculptureMetadata(id, "collar_rosette")) {
+            val surface = buildList {
+                for (ring in 0..rings) {
+                    val f = ring.toDouble() / rings
+                    val radius = hole + (1.0 - hole) * f
+                    val crown = if (pierced) sin(PI * f) else (1.0 - radius * radius)
+                    for (j in 0 until sides) {
+                        val angle = 2.0 * PI * j / sides
+                        add(Vec3(x + centre.x + radii.x * radius * cos(angle), front - relief * crown,
+                            centre.z + radii.z * radius * sin(angle)))
+                    }
+                }
+            }
+            val count = surface.size
+            val faces = buildList {
+                for (ring in 0 until rings) for (j in 0 until sides) {
+                    val a = ring * sides + j
+                    val b = ring * sides + (j + 1) % sides
+                    val c = a + sides
+                    val d = b + sides
+                    add(listOf(a, b, d, c))
+                    add(listOf(a + count, c + count, d + count, b + count))
+                }
+                for (ring in if (pierced) listOf(0, rings) else listOf(rings)) for (j in 0 until sides) {
+                    val a = ring * sides + j
+                    val b = ring * sides + (j + 1) % sides
+                    add(listOf(a, a + count, b + count, b))
+                }
+            }
+            TrimMesh(surface + surface.map { Vec3(it.x, -depthAt(it.z) + embed, it.z) }, faces)
+        }
+    }
+
+    private fun rib(prefix: String, x: Double, definition: ConfigurationRecord) {
+        val field = controls.ribFields
+        val id = definition.get(field.id)
+        val points = definition.get(field.path).map {
+            val point = it.trimVector()
+            Vec3(x + point.x, point.y, point.z)
+        }
+        layout.tube("${prefix}capital_rib_$id", points, definition.trimLength(field.radius),
+            TrimSculptureMetadata(id, "profiled_moulding_rib"))
+    }
+}

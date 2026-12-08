@@ -1,0 +1,246 @@
+package artwork.thenali.models.entry_wall_trim
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+internal const val trimBlue = "accent_blue"
+internal const val trimGilt = "gilt_material"
+internal const val trimWeldMetres = 1e-8
+
+internal fun LargeSequence<Length>.trimSpan() = TrimSpan(this[0L].inMeters(), this[1L].inMeters())
+internal fun LargeSequence<Length>.trimPoint() = TrimPoint(this[0L].inMeters(), this[1L].inMeters())
+internal fun LargeSequence<Length>.trimVector() = Vec3(this[0L].inMeters(), this[1L].inMeters(), this[2L].inMeters())
+internal fun ConfigurationRecord.trimLength(field: SchemaField<Length>) = get(field).inMeters()
+internal fun ConfigurationRecord.trimInt(field: SchemaField<Long>) = Math.toIntExact(get(field))
+
+/** The absent override retains the base value. An explicit empty list is a real authored override. */
+internal fun <T : Any> originalOrBase(selected: Presence<T>, base: () -> T): T = when (selected) {
+    is Presence.Present -> selected.value
+    Presence.Missing -> base()
+}
+
+internal fun trimDigits(ordinal: Int, digits: Int = 2) = ordinal.toString().padStart(digits, '0')
+
+/** The corner-domain field is evaluated on actual cut mesh coordinates, before the final mounting shift. */
+internal sealed interface TrimArtworkCoordinates {
+    data class Horizontal(val bottom: Double, val clampTo: Double? = null) : TrimArtworkCoordinates
+    data class Vertical(val left: Double, val originZ: Double) : TrimArtworkCoordinates
+}
+
+/** Native sculpture properties present only on the source pieces that authored them. */
+internal data class TrimSculptureMetadata(val role: String, val kind: String, val axisJson: String? = null)
+
+/** One original part keeps its material and shading intent independently of construction or clipping. */
+internal data class TrimPart(
+    val name: String,
+    val material: String,
+    val smooth: Boolean,
+    val artwork: TrimArtworkCoordinates?,
+    val tileFinish: Double?,
+    val sculpture: TrimSculptureMetadata?,
+    val exclusions: List<TrimRectangle>,
+    val mesh: () -> TrimMesh,
+)
+
+/**
+ * The project owns this measured network and the decisions about which parts it
+ * makes. Only the native mesh construction, Boolean cuts and channel writes
+ * cross the typed Blender boundary.
+ */
+internal class TrimLayout(
+    private val values: Measurements,
+    val schema: TrimMeasurements,
+    private val variant: ConfigurationRecord,
+) {
+    private val variantFields = schema.variantFields
+    val rules = values[schema.geometry].value
+    val geometry = schema.geometryFields
+    val length = metre(schema.length)
+    val guards = variant.get(variantFields.guards).map { it.trimSpan() }
+    val pilasters = originalOrBase(variant.find(variantFields.pilasters)) { values[schema.pilasters].value }.map { it.inMeters() }
+    val windowIds = variant.get(variantFields.windowIds).toList()
+
+    private val clearance = rules.trimLength(geometry.clearance)
+    val windows = variant.get(variantFields.windows).map { bounds ->
+        TrimRectangle(bounds[0L].inMeters() - clearance, bounds[1L].inMeters() + clearance,
+            bounds[2L].inMeters() - clearance, bounds[3L].inMeters() + clearance)
+    }
+    private val exclusions = windows + listOf(schema.friezeExclusion, schema.muralExclusion).map { field ->
+        val (low, high) = values[field].value.trimSpan()
+        TrimRectangle(0.0, length, low, high)
+    }
+    private val tessellation = values[schema.tessellation].value
+    private val tessellationFields = schema.tessellationFields
+    private val sides = tessellation.trimInt(tessellationFields.tubeSides)
+    private val sphereSides = tessellation.trimInt(tessellationFields.sphereSides)
+    private val sphereRings = tessellation.trimInt(tessellationFields.sphereRings)
+    private val leafRows = tessellation.trimInt(tessellationFields.leafRows)
+    private val leafColumns = tessellation.trimInt(tessellationFields.leafColumns)
+    val parts = ArrayList<TrimPart>()
+    var fullyExcluded = 0L
+        private set
+    private val overlapTolerance = rules.trimLength(geometry.overlapTolerance)
+
+    init {
+        require(windows.size == windowIds.size && windowIds.distinct().size == windowIds.size) {
+            "Each source aperture must have an exact unique window identity."
+        }
+    }
+
+    fun metre(field: SchemaField<Length>) = values[field].value.inMeters()
+    fun checkActive() = DescriptorRowAccess.check(values)
+
+    fun mesh(
+        name: String,
+        material: String = trimGilt,
+        smooth: Boolean = false,
+        artwork: TrimArtworkCoordinates? = null,
+        tileFinish: Double? = null,
+        sculpture: TrimSculptureMetadata? = null,
+        envelope: TrimRectangle? = null,
+        create: () -> TrimMesh,
+    ) {
+        val possible = if (envelope == null) windows else windows.filter {
+            envelope.overlaps(it, -trimWeldMetres)
+        }
+        val candidates = if (possible.isEmpty()) emptyList() else {
+            // Reserve no output identity for a solid mathematically inside its first admitted cutter.
+            // Recheck the actual bounds in Blender for all partially intersecting pieces.
+            val native = trimBounds(create().vertices) { it.toFloat().toDouble() }
+            val intersecting = possible.filter { native.overlaps(it, maxOf(0.0, overlapTolerance - trimWeldMetres)) }
+            val first = intersecting.firstOrNull()
+            if (first != null && native.strictlyInside(first, trimWeldMetres) &&
+                native.overlaps(first, overlapTolerance + trimWeldMetres)) {
+                fullyExcluded = Math.incrementExact(fullyExcluded)
+                return
+            }
+            intersecting
+        }
+        parts.add(TrimPart(name, material, smooth, artwork, tileFinish, sculpture, candidates, create))
+    }
+
+    fun box(
+        name: String,
+        rect: TrimRectangle,
+        front: Double,
+        back: Double,
+        material: String = trimGilt,
+        artwork: TrimArtworkCoordinates? = null,
+        tileFinish: Double? = null,
+    ) {
+        if (rect.right - rect.left < 1e-7 || rect.top - rect.bottom < 1e-7) return
+        mesh(name, material, artwork = artwork, tileFinish = tileFinish, envelope = rect.nativeEnvelope()) { trimBox(rect, front, back) }
+    }
+
+    fun tube(name: String, points: List<Vec3>, radius: Double, sculpture: TrimSculptureMetadata? = null) {
+        mesh(name, smooth = true, sculpture = sculpture, envelope = trimBounds(points).expanded(radius).nativeEnvelope()) {
+            trimTube(points, radius, sides)
+        }
+    }
+
+    fun beads(name: String, centres: List<Vec3>, radius: Double) {
+        mesh(name, smooth = true, envelope = trimBounds(centres).expanded(radius).nativeEnvelope()) {
+            trimBeads(centres, radius, sphereSides, sphereRings, ::checkActive)
+        }
+    }
+
+    fun lens(name: String, base: TrimPoint, tip: TrimPoint, width: Double, front: Double, depth: Double) {
+        val widthPower = rules.get(geometry.leafWidthPower).value
+        val crownPower = rules.get(geometry.leafCrownPower).value
+        val back = rules.trimLength(geometry.leafBackThickness)
+        val envelope = TrimRectangle(minOf(base.x, tip.x), maxOf(base.x, tip.x), minOf(base.z, tip.z), maxOf(base.z, tip.z))
+            .expanded(width).nativeEnvelope()
+        mesh(name, smooth = true, envelope = envelope) {
+            trimLens(base, tip, width, front, depth, leafRows, leafColumns, widthPower, crownPower, back)
+        }
+    }
+
+    /**
+     * The broad guards use a single physical artwork row. Where a guard exceeds
+     * it, the two edge pieces sample the first or last authored row, while
+     * independently owned mural/frieze bands and window frames remain clear.
+     */
+    fun guards() {
+        val separate = values[schema.separateGuards].value.toSet()
+        val (front, back) = values[schema.faceDepth].value.trimSpan()
+        val fieldHeight = values[schema.artworkPeriod].value[1L].inMeters()
+        val margin = rules.trimLength(geometry.giltMargin)
+        val epsilon = rules.trimLength(geometry.artworkEpsilon)
+        val edgeFront = rules.trimLength(geometry.edgeFront)
+        val edgeBack = metre(schema.faceBack)
+
+        for ((level, range) in guards.withIndex()) {
+            checkActive()
+            if (level.toLong() in separate) continue
+            val (z0, z1) = range
+            val visible = trimVisibleRectangles(TrimRectangle(0.0, length, z0, z1), exclusions)
+            for ((j, rect) in visible.withIndex()) {
+                val (left, right, bottom, top) = rect
+                val prefix = "guard_${level}_face_${trimDigits(j)}"
+                if (z1 - z0 > fieldHeight + clearance) {
+                    val fieldBottom = (z0 + z1 - fieldHeight) / 2.0
+                    val fieldTop = fieldBottom + fieldHeight
+                    val chunks = listOf(
+                        Triple(bottom, minOf(top, fieldBottom), epsilon),
+                        Triple(maxOf(bottom, fieldBottom), minOf(top, fieldTop), null),
+                        Triple(maxOf(bottom, fieldTop), top, fieldHeight - epsilon),
+                    )
+                    for ((chunk, field) in chunks.withIndex()) {
+                        val (lo, hi, clamp) = field
+                        box("${prefix}_$chunk", TrimRectangle(left, right, lo, hi), front, back, trimBlue,
+                            TrimArtworkCoordinates.Horizontal(fieldBottom, clamp))
+                    }
+                } else {
+                    box(prefix, rect, front, back, trimBlue, TrimArtworkCoordinates.Horizontal(z0))
+                }
+
+                val edges = listOf(TrimSpan(bottom - margin, bottom), TrimSpan(top, top + margin))
+                for ((edge, depth) in edges.withIndex()) {
+                    val edgeRect = TrimRectangle(left, right, depth.low, depth.high)
+                    for ((segment, gilt) in trimVisibleRectangles(edgeRect, exclusions).withIndex()) {
+                        box("guard_${level}_gilt_edge_${trimDigits(j)}_${edge}_$segment", gilt, edgeFront, edgeBack)
+                    }
+                }
+                guardRails(level, j, rect, margin)
+            }
+        }
+    }
+
+    /** Respect the full rail and bead radii when partitioning the spans around apertures. */
+    private fun guardRails(level: Int, ordinal: Int, rect: TrimRectangle, margin: Double) {
+        val rail = metre(schema.railRadius)
+        val bead = metre(schema.beadRadius)
+        val pitch = metre(schema.beadPitch)
+        val front = metre(schema.ornamentFront)
+        val beadY = front - rules.trimLength(geometry.beadFrontOffset)
+        val radius = maxOf(rail, bead)
+        val positions = listOf(rect.bottom - margin + rail, rect.top + margin - rail)
+
+        for ((side, z) in positions.withIndex()) {
+            var spans = listOf(TrimSpan(rect.left, rect.right))
+            for (cut in exclusions) {
+                if (z + radius > cut.bottom && z - radius < cut.top) {
+                    spans = trimSubtract(spans, TrimSpan(cut.left - radius, cut.right + radius))
+                }
+            }
+
+            for ((segment, span) in spans.withIndex()) {
+                val (lo, hi) = span
+                if (hi - lo <= 2.0 * radius) continue
+                val suffix = "${trimDigits(ordinal)}_${side}_${trimDigits(segment)}"
+                tube("guard_${level}_rail_$suffix", listOf(Vec3(lo, front, z), Vec3(hi, front, z)), rail)
+
+                val inside = hi - lo - 2.0 * radius
+                val count = maxOf(1, (inside / pitch).toInt())
+                val centres = List(count) { i -> Vec3(lo + radius + (i + 0.5) * inside / count, beadY, z) }
+                beads("guard_${level}_beads_$suffix", centres, bead)
+            }
+        }
+    }
+}

@@ -1,0 +1,159 @@
+package artwork.thenali.models.entry_wall_trim
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.TupleType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+internal val trimMetres = LengthType(LengthUnit.METRE, PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding))
+internal val trimScalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+internal val trimName = StringType(1L)
+internal val trimPositiveCount = IntegerType(1L)
+internal val trimPair = ListType(trimMetres, minimum = 2L, maximum = 2L)
+internal val trimTriple = ListType(trimMetres, minimum = 3L, maximum = 3L)
+internal val trimQuad = ListType(trimMetres, minimum = 4L, maximum = 4L)
+internal val trimProfileStation = TupleType(trimScalar, trimMetres, trimMetres)
+internal val trimAsymmetricStation = TupleType(trimScalar, trimMetres, trimMetres, trimMetres)
+
+/** Cubic axis and sampled width profile for one original acanthus leaf. */
+class TrimCapitalLeaf : ConfigurationSchema() {
+    val id = required("id", trimName)
+    val axis = required("axis_x_z_offsets_m", ListType(trimPair, minimum = 4L, maximum = 4L))
+    val widths = required("width_profile_m", ListType(trimMetres, minimum = 2L))
+    val relief = required("relief_m", trimMetres)
+    val tipCurl = required("tip_curl_m", trimMetres)
+
+    init { metadata("source_axis_native_px") }
+}
+
+/** Authored Catmull–Rom controls for one volute and its circular cross-section. */
+class TrimCapitalScroll : ConfigurationSchema() {
+    val id = required("id", trimName)
+    val path = required("curve_x_z_offsets_m", ListType(trimPair, minimum = 2L))
+    val radius = required("radius_m", trimMetres)
+
+    init { metadata("source_curve_native_px") }
+}
+
+/** Closed raised collar, with the original optional centre hole. */
+class TrimCapitalCollar : ConfigurationSchema() {
+    val id = required("id", trimName)
+    val centre = required("centre_x_z_offset_m", trimPair)
+    val radii = required("radii_x_z_m", trimPair)
+    val innerRadius = required("inner_radius_fraction", trimScalar)
+    val relief = required("relief_m", trimMetres)
+
+    init { metadata("source_centre_native_px") }
+}
+
+/** Ordered local XYZ points for one raised profiled moulding rib. */
+class TrimCapitalRib : ConfigurationSchema() {
+    val id = required("id", trimName)
+    val path = required("path_xyz_offsets_m", ListType(trimTriple, minimum = 2L))
+    val radius = required("radius_m", trimMetres)
+
+    init { metadata("source_path_native_px") }
+}
+
+/**
+ * Sampling and support controls for all capital sculptures. Each collection of
+ * source pieces is ordered separately and keeps its recorded identity.
+ */
+class TrimCapitalFoliage : ConfigurationSchema() {
+    private val leafType = RecordType(TrimCapitalLeaf::class)
+    private val scrollType = RecordType(TrimCapitalScroll::class)
+    private val collarType = RecordType(TrimCapitalCollar::class)
+    private val ribType = RecordType(TrimCapitalRib::class)
+    internal val leafFields get() = leafType.schema
+    internal val scrollFields get() = scrollType.schema
+    internal val collarFields get() = collarType.schema
+    internal val ribFields get() = ribType.schema
+
+    val front = required("front_y_m", trimMetres)
+    val supportEmbed = required("support_embed_m", trimMetres)
+    val leafRows = required("leaf_longitudinal_segments", trimPositiveCount)
+    val leafColumns = required("leaf_transverse_segments", trimPositiveCount)
+    val marginAmplitude = required("margin_lobe_amplitude", trimScalar)
+    val marginCount = required("margin_lobe_count", trimPositiveCount)
+    val centralRidge = required("central_ridge_weight", trimScalar)
+    val lateralRidge = required("lateral_ridge_weight", trimScalar)
+    val transverseRidges = required("transverse_ridge_count", trimPositiveCount)
+    val scrollSteps = required("scroll_segments_per_span", trimPositiveCount)
+    val collarSides = required("collar_angular_segments", trimPositiveCount)
+    val collarRings = required("collar_radial_segments", trimPositiveCount)
+    val leaves = required("leaves", ListType(leafType))
+    val scrolls = required("scrolls", ListType(scrollType))
+    val collars = required("collars", ListType(collarType))
+    val ribs = required("ribs", ListType(ribType))
+
+    init { metadata("source_png_sha256") }
+}
+
+/** A terminal capital profile and the source-scale sculpture it supports. */
+class TrimCapital : ConfigurationSchema() {
+    private val foliageType = RecordType(TrimCapitalFoliage::class)
+    internal val foliageFields get() = foliageType.schema
+
+    val base = required("z_base_m", trimMetres)
+    val height = required("height_m", trimMetres)
+    val back = required("back_y_m", trimMetres)
+    val profile = required("profile_z_width_depth", ListType(trimProfileStation, minimum = 2L))
+    val foliage = required("foliage", foliageType)
+}
+
+/** Repeated relief flowers in the pilaster base moulding. */
+class TrimBaseFlowers : ConfigurationSchema() {
+    val count = required("count", trimPositiveCount)
+    val pitch = required("pitch_m", trimMetres)
+    val z = required("z_m", trimMetres)
+    val petals = required("petal_count", trimPositiveCount)
+    val petalRadius = required("petal_radius_m", trimMetres)
+    val petalHalfWidth = required("petal_halfwidth_to_radius", trimScalar)
+    val front = required("front_y_m", trimMetres)
+    val relief = required("relief_m", trimMetres)
+    val bossY = required("boss_y_m", trimMetres)
+    val bossRadius = required("boss_radius_m", trimMetres)
+}
+
+/** Full stepped base profile, with exact support depths and an independent rosette tile. */
+class TrimBase : ConfigurationSchema() {
+    private val flowerType = RecordType(TrimBaseFlowers::class)
+    internal val flowerFields get() = flowerType.schema
+
+    val profile = required("profile_z_width_depth", ListType(trimProfileStation, minimum = 2L))
+    val height = required("height_m", trimMetres)
+    val reliefZ = required("relief_centre_z_m", trimMetres)
+    val reliefRadius = required("relief_radius_m", trimMetres)
+    val back = required("back_y_m", trimMetres)
+    val faceFront = required("relief_front_y_m", trimMetres)
+    val faceBack = required("relief_back_y_m", trimMetres)
+    val supportY = required("relief_support_y_m", trimMetres)
+    val leafY = required("relief_leaf_front_y_m", trimMetres)
+    val bossY = required("relief_boss_y_m", trimMetres)
+    val rim = required("relief_rim_width_m", trimMetres)
+    val flowers = required("moulding_rosette", flowerType)
+}
+
+/** Ordered shaft relief sites share one radius, leaf count and cut depth. */
+class TrimShaftRosettes : ConfigurationSchema() {
+    val radius = required("radius_m", trimMetres)
+    val petals = required("petals", trimPositiveCount)
+    val relief = required("relief_m", trimMetres)
+    val centres = required("centres_z_m", ListType(trimMetres))
+}
+
+/** A measured asymmetric override for one pilaster, addressing its original ordinal and profile kind. */
+class TrimPilasterOverride : ConfigurationSchema() {
+    val ordinal = required("pilaster_index", IntegerType(0L))
+    val kind = required("kind", trimName)
+    val profile = required("profile_z_left_right_depth", ListType(trimAsymmetricStation, minimum = 2L))
+    val xOffset = optional("sculpture_x_offset_m", trimMetres)
+}

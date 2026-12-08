@@ -1,0 +1,148 @@
+package artwork.thenali.models.entry_wall_trim
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Layout of the painted pilaster faces, stepped profiles and the original raised ornament. */
+internal class TrimPilasters(
+    private val values: Measurements,
+    private val layout: TrimLayout,
+) {
+    private val schema = layout.schema
+    private val rules = layout.rules
+    private val geometry = layout.geometry
+    private val capital = values[schema.capital].value
+    private val base = values[schema.base].value
+    private val capitalFields = schema.capitalFields
+    private val baseFields = schema.baseFields
+    private val shaftRosettes = values[schema.shaftRosettes].value
+    private val rosetteFields = schema.rosetteFields
+    private val sculpture = TrimCapitalSculpture(layout, capital)
+    private val front = layout.metre(schema.shaftFront)
+    private val back = layout.metre(schema.shaftBack)
+    private val overrides = values[schema.overrides].value.toList()
+    private val overrideFields = schema.overrideFields
+
+    fun plan() {
+        for ((ordinal, x) in layout.pilasters.withIndex()) {
+            layout.checkActive()
+            val prefix = "pilaster_${trimDigits(ordinal)}_"
+            shaft(prefix, x)
+            val baseOverride = profileOverride(ordinal, "base")
+            val capitalOverride = profileOverride(ordinal, "capital")
+
+            val baseProfile = baseOverride?.get(overrideFields.profile)?.trimAsymmetricProfile()
+                ?: base.get(baseFields.profile).trimProfile()
+            layout.mesh("${prefix}base_profile") {
+                trimProfileMesh(x, 0.0, base.trimLength(baseFields.height), base.trimLength(baseFields.back), baseProfile)
+            }
+
+            val capitalProfile = capitalOverride?.get(overrideFields.profile)?.trimAsymmetricProfile()
+                ?: capital.get(capitalFields.profile).trimProfile()
+            layout.mesh("${prefix}capital_profile") {
+                trimProfileMesh(x, capital.trimLength(capitalFields.base), capital.trimLength(capitalFields.height),
+                    capital.trimLength(capitalFields.back), capitalProfile)
+            }
+            val sculptureX = if (capitalOverride == null) x else x + capitalOverride.trimLength(overrideFields.xOffset)
+            sculpture.plan(prefix, sculptureX)
+
+            rosetteTiles(prefix, x)
+            baseFlowers(prefix, x)
+        }
+    }
+
+    private fun profileOverride(ordinal: Int, kind: String): ConfigurationRecord? =
+        overrides.firstOrNull { it.trimInt(overrideFields.ordinal) == ordinal && it.get(overrideFields.kind) == kind }
+
+    /** Preserve each painted shaft fragment and both adjacent gilt mounts and rails in source order. */
+    private fun shaft(prefix: String, x: Double) {
+        val half = layout.metre(schema.shaftWidth) / 2.0
+        val outer = layout.metre(schema.shaftOuter)
+        val (low, high) = values[schema.shaftRange].value.trimSpan()
+        val trellis = values[schema.trellis].value
+        val origin = trellis.trimLength(schema.trellisFields.origin)
+        val intervals = trimVisibleRectangles(TrimRectangle(maxOf(0.0, x - half), minOf(layout.length, x + half), low, high),
+            layout.windows)
+        val mountFront = front + rules.trimLength(geometry.mountFrontOffset)
+        val mountBack = front + rules.trimLength(geometry.mountBackOffset)
+        val railY = front - rules.trimLength(geometry.shaftRimOffset)
+        val rail = layout.metre(schema.shaftRail)
+
+        for ((ordinal, rect) in intervals.withIndex()) {
+            val suffix = trimDigits(ordinal)
+            layout.box("${prefix}painted_shaft_$suffix", rect, front, back, trimBlue,
+                TrimArtworkCoordinates.Vertical(x - half, origin))
+
+            layout.box("${prefix}shaft_gilt_mount_${suffix}_-1",
+                TrimRectangle(x - outer, x - half, rect.bottom, rect.top), mountFront, mountBack)
+            layout.box("${prefix}shaft_gilt_mount_${suffix}_1",
+                TrimRectangle(x + half, x + outer, rect.bottom, rect.top), mountFront, mountBack)
+
+            for (sign in listOf(-1, 1)) {
+                val edge = x + sign * outer
+                layout.tube("${prefix}shaft_rim_${suffix}_$sign",
+                    listOf(Vec3(edge, railY, rect.bottom), Vec3(edge, railY, rect.top)), rail)
+            }
+        }
+    }
+
+    /** Keep each tile's mounting box, blue selector, separately carved petals and boss. */
+    private fun rosetteTiles(prefix: String, x: Double) {
+        val centres = listOf(base.trimLength(baseFields.reliefZ)) + shaftRosettes.get(rosetteFields.centres).map { it.inMeters() }
+        val petals = shaftRosettes.trimInt(rosetteFields.petals)
+        val depth = shaftRosettes.trimLength(rosetteFields.relief)
+        for ((index, z) in centres.withIndex()) {
+            if (layout.windows.any { it.contains(x, z) }) continue
+            val radius = if (index == 0) base.trimLength(baseFields.reliefRadius) else shaftRosettes.trimLength(rosetteFields.radius)
+            val tile = radius * rules.get(geometry.tileHalfWidth).value
+            val rim = if (index == 0) base.trimLength(baseFields.rim) else rules.trimLength(geometry.tileRimWidth)
+            val faceFront = if (index == 0) base.trimLength(baseFields.faceFront) else front - rules.trimLength(geometry.tileFrontOffset)
+            val faceBack = if (index == 0) base.trimLength(baseFields.faceBack) else front - rules.trimLength(geometry.tileBackOffset)
+            val support = if (index == 0) base.trimLength(baseFields.supportY) else front
+            val leafY = if (index == 0) base.trimLength(baseFields.leafY) else front - rules.trimLength(geometry.rosetteLeafOffset)
+            val bossY = if (index == 0) base.trimLength(baseFields.bossY) else front - rules.trimLength(geometry.rosetteBossOffset)
+            layout.box("${prefix}rosette_mount_$index",
+                TrimRectangle(x - tile - rim, x + tile + rim, z - tile - rim, z + tile + rim), faceBack, support)
+            layout.box("${prefix}rosette_blue_$index", TrimRectangle(x - tile, x + tile, z - tile, z + tile),
+                faceFront, faceBack, trimBlue, tileFinish = rules.get(geometry.tileFinish).value)
+
+            for (petal in 0 until petals) {
+                val angle = 2.0 * PI * petal / petals
+                layout.lens("${prefix}rosette_${index}_petal_${trimDigits(petal)}", TrimPoint(x, z),
+                    TrimPoint(x + radius * cos(angle), z + radius * sin(angle)),
+                    radius * rules.get(geometry.rosetteLeafWidth).value, leafY, depth)
+            }
+            layout.beads("${prefix}rosette_boss_$index", listOf(Vec3(x, bossY, z)), radius * rules.get(geometry.rosetteBossRadius).value)
+        }
+    }
+
+    /** Source base flowers use individual petals followed by a single mesh for the entire boss row. */
+    private fun baseFlowers(prefix: String, x: Double) {
+        val flowers = base.get(baseFields.flowers)
+        val fields = baseFields.flowerFields
+        val count = flowers.trimInt(fields.count)
+        val petals = flowers.trimInt(fields.petals)
+        val pitch = flowers.trimLength(fields.pitch)
+        val z = flowers.trimLength(fields.z)
+        val radius = flowers.trimLength(fields.petalRadius)
+        val width = radius * flowers.get(fields.petalHalfWidth).value
+        val y = flowers.trimLength(fields.front)
+        val relief = flowers.trimLength(fields.relief)
+        val bossY = flowers.trimLength(fields.bossY)
+        val centres = ArrayList<Vec3>(count)
+        for (index in 0 until count) {
+            val xc = x + (index - (count - 1) / 2.0) * pitch
+            centres.add(Vec3(xc, bossY, z))
+            for (petal in 0 until petals) {
+                val angle = 2.0 * PI * petal / petals
+                layout.lens("${prefix}base_moulding_flower_${index}_petal_${trimDigits(petal)}", TrimPoint(xc, z),
+                    TrimPoint(xc + radius * cos(angle), z + radius * sin(angle)), width, y, relief)
+            }
+        }
+        layout.beads("${prefix}base_moulding_flower_bosses", centres, flowers.trimLength(fields.bossRadius))
+    }
+}

@@ -1,0 +1,141 @@
+package artwork.thenali.models.entry_wall_trim
+
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptCleanupStage
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshXzCutCount
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshXzExclusion
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshXzFinishSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshXzProjection
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupKind
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinates
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+
+private val trimSpace = CoordinateSpaceId("local")
+private val exclusionCount = NativeName("constructive_window_cut_count")
+
+/**
+ * Transfer each surviving part through Sarga's owned native mesh edits. The
+ * project supplies positions, roles, selectors and cut rectangles. Blender
+ * supplies the exact post-cut corners before the common vertex translation.
+ */
+internal class TrimArtwork(
+    private val art: BlenderArtwork,
+    private val layout: TrimLayout,
+    private val parent: OwnedCollectionRef,
+    private val collectionName: NativeName,
+    private val materials: Map<String, ArtworkMaterial>,
+    private val family: RoleFamily,
+) {
+    private val values = art.measurements
+    private val schema = layout.schema
+    private val storage = DescriptorRowAccess.storage(values)
+    private val geometry = layout.geometry
+    private val artworkMetric = NativeName(values[schema.artworkMetric].value)
+    private val artworkGate = NativeName(values[schema.artworkGate].value)
+    private val floralAttribute = NativeName(values[schema.floralAttribute].value)
+    private val mountAttribute = NativeName(values[schema.mountAttribute].value)
+    private val extensionAttribute = NativeName(layout.rules.get(geometry.extensionAttribute))
+    private val mountParts = values[schema.mountParts].value.toList()
+    private val mountMaterial = values[schema.mountMaterial].value
+    private val mountFinish = values[schema.mountFinish].value.value
+    private val extensionFinish = layout.rules.get(geometry.extensionFinish).value
+    private val offset = values[schema.mountY].value
+    private val depth = layout.rules.get(geometry.depthPadding)
+    private val tolerance = layout.rules.get(geometry.overlapTolerance)
+    private val trellis = values[schema.trellis].value
+    private val trellisAttribute = NativeName(trellis.get(schema.trellisFields.attribute))
+    private val trellisFinish = trellis.get(schema.trellisFields.selector).value
+
+    init {
+        require(layout.rules.get(geometry.solver) == "EXACT") { "The trim source requires Blender's exact Boolean solver." }
+    }
+
+    /** Preserve each admitted member name and its original insertion order after full exclusions. */
+    suspend fun realize() {
+        val declared = family.resolve(values)
+        for ((ordinal, part) in layout.parts.withIndex()) create(part, ordinal.toLong())
+
+        check(declared.rows.count == layout.parts.size.toLong()) { "Trim role rows changed during realization." }
+    }
+
+    private suspend fun create(part: TrimPart, ordinal: Long) {
+        val raw = part.mesh()
+        val mesh = meshData(storage, trimSpace) {
+            vertices(raw.vertices.size.toLong()) { index ->
+                val position = raw.vertices[Math.toIntExact(index)]
+                Point3.meters(trimSpace, position.x, position.y, position.z)
+            }
+            edges(0L) { error("The SDK derives the edges from the supplied polygon loops.") }
+            faces(raw.faces.size.toLong()) { index ->
+                Face(raw.faces[Math.toIntExact(index)], 0, FaceShade.Flat)
+            }
+        }
+
+        val substrate = mountParts.any { it in part.name }
+        val clamp = (part.artwork as? TrimArtworkCoordinates.Horizontal)?.clampTo
+        val properties = buildList {
+            add(property("artwork_edge_extension", NativeMetadataType.Boolean, constant(clamp != null)))
+            part.sculpture?.let { sculpture ->
+                add(property("source_sculpture_role", NativeMetadataType.Text, constant(sculpture.role)))
+                add(property("source_sculpture_kind", NativeMetadataType.Text, constant(sculpture.kind)))
+                sculpture.axisJson?.let { add(property("source_axis_xz_json", NativeMetadataType.Text, constant(it))) }
+            }
+        }
+        val material = materials.getValue(if (substrate) mountMaterial else part.material)
+        val target = art.createMesh(mesh, trimSpace, family.at(values, ordinal), parent, listOf(material),
+            roleProperties(*properties.toTypedArray()))
+
+        val faceValues = LinkedHashMap<NativeName, Double>()
+        fun selector(name: NativeName, value: Double) {
+            require(faceValues.put(name, value) == null) { "Trim part '${part.name}' repeats native selector '${name.value}'." }
+        }
+        val projection = when (val mapping = part.artwork) {
+            is TrimArtworkCoordinates.Horizontal -> MeshXzProjection(artworkMetric, artworkGate, Length.meters(0.0),
+                Length.meters(mapping.bottom), fixedV = clamp?.let(Length::meters))
+            is TrimArtworkCoordinates.Vertical -> MeshXzProjection(artworkMetric, artworkGate, Length.meters(mapping.left),
+                Length.meters(mapping.originZ), vertical = true)
+            null -> null
+        }
+        if (projection != null) selector(floralAttribute, 1.0)
+        if (part.artwork is TrimArtworkCoordinates.Vertical) selector(trellisAttribute, trellisFinish)
+        if (substrate) selector(mountAttribute, mountFinish)
+        if (clamp != null) selector(extensionAttribute, extensionFinish)
+        part.tileFinish?.let { selector(mountAttribute, it) }
+
+        val excludedEarlier = if (ordinal == 0L) layout.fullyExcluded else 0L
+        val count = if (part.exclusions.isEmpty() && excludedEarlier == 0L) null
+            else MeshXzCutCount(collectionName, exclusionCount, excludedEarlier)
+        val finish = MeshXzFinishSpec(part.exclusions.map {
+            MeshXzExclusion(Length.meters(it.left), Length.meters(it.right), Length.meters(it.bottom), Length.meters(it.top))
+        }, depth, tolerance, projection, faceValues, part.smooth, offset, count)
+
+        // All three source BMesh operations run on the same live mesh before the first exact cut.
+        art.details.editOwnedGeometry(SpecList.of(target), OwnedNativeGeometryPlan { builder, origin, targets, coordinates ->
+            val member = targets.single()
+            val weld = NativeCoordinates.writeLength(Length.meters(trimWeldMetres), coordinates)
+            val dissolve = NativeCoordinates.writeLength(Length.meters(1e-10), coordinates)
+            builder.topologyCleanup(origin, member, listOf(
+                BlenderScriptCleanupStage(TopologyCleanupKind.WeldWithin, weld),
+                BlenderScriptCleanupStage(TopologyCleanupKind.DissolveDegenerate, dissolve),
+                BlenderScriptCleanupStage(TopologyCleanupKind.RecalculateExterior, null),
+            ))
+            builder.finishMeshXz(origin, member, finish, coordinates)
+        })
+    }
+}
