@@ -1,419 +1,70 @@
 package artwork.thenali.materials.seating_gem_material
 
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.ConfigurationSchema
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.IntegerType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.InverseLengthType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.LengthType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.ListType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.RecordType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.ScalarType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.StringType
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.FieldPath
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourceNumericKind
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourcePrefixRun
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourceProperty
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.SourceShape
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.LengthUnit
+private val gemText = StringType(1L)
+private val gemScalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val gemColour = ListType(gemScalar, minimum = 3L, maximum = 3L)
+private val gemLength = LengthType(LengthUnit.METRE, PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding))
 
-// Registered colour source codecs preserve source hex/RGB layout and decode only at schema admission.
-// [TEN077-01] Schema owns all typed fields and the complete frozen required/branch/tuple/range contract.
+/** One saved stage material is selected by its exact port, native entity and stored settings digest. */
+class SeatingGemSource : ConfigurationSchema() {
+    val input = required("input_id", gemText)
+    val component = required("component_id", gemText)
+    val version = required("version", gemText)
+    val output = required("source_output", gemText)
+    val entity = required("entity_id", gemText)
+    val parameterDigest = required("parameters_sha256", gemText)
+
+    init { metadata("measurement_id") }
+}
+
+/**
+ * The authored socket values for one private material copy. Colour triples
+ * are already linear and absorption density is declared per physical metre.
+ */
+class SeatingGemSurface : ConfigurationSchema() {
+    val name = required("name", gemText)
+    val entity = required("entity_id", gemText)
+    val source = required("source_input", gemText)
+    val baseColour = required("base_color_linear", gemColour)
+    val specularTint = required("specular_tint_linear", gemColour)
+    val metallic = required("metallic", gemScalar)
+    val ior = required("ior", gemScalar)
+    val roughness = required("roughness", gemScalar)
+    val transmission = required("transmission_weight", gemScalar)
+    val coat = required("coat_weight", gemScalar)
+    val coatRoughness = required("coat_roughness", gemScalar)
+    val subsurface = required("subsurface_weight", gemScalar)
+    val subsurfaceScale = required("subsurface_scale_m", gemLength)
+    val specular = required("specular_ior_level", gemScalar)
+    val absorptionColour = required("absorption_color_linear", gemColour)
+    val absorptionDensity = required("absorption_density_per_m", gemScalar)
+}
+
+/** The measured jewellery finishes preserve all four rows and all three source occurrences. */
 class SeatingGemMaterialSchema : ConfigurationSchema() {
-    val visual_authority = field("values.visual_authority", StringType(), required = false)
-    val source_bindings_record = RecordType("source_bindings")
-    val source_bindings__input_id = source_bindings_record.field("input_id", InputPortRefType(ArtworkMaterial.contract), presence = FieldPresence
-        .OPTIONAL)
-    val source_bindings__component_id = source_bindings_record.field("component_id", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val source_bindings__version = source_bindings_record.field("version", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val source_bindings__source_output = source_bindings_record.field("source_output", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val source_bindings__entity_id = source_bindings_record.field("entity_id", QualifiedEntityIdType(), presence = FieldPresence
-        .OPTIONAL)
-    val source_bindings__measurement_id = source_bindings_record.field("measurement_id", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val source_bindings__parameters_sha256 = source_bindings_record.field("parameters_sha256", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val source_bindings = field(
-        "values.source_bindings",
-        ListType(source_bindings_record, minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val input_annotation_contract = field("values.input_annotation_contract", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val surfaces_record = RecordType("surfaces")
-    val surfaces__name = surfaces_record.field("name", StringType(), required = false)
-    val surfaces__entity_id = surfaces_record.field("entity_id", StringType(), required = false)
-    val surfaces__source_input = surfaces_record.field("source_input", StringType(), presence = FieldPresence
-        .OPTIONAL)
-    val surfaces__base_color_linear = surfaces_record.field(
-        "base_color_linear",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val surfaces__metallic = surfaces_record.field("metallic", ScalarType.binary64(PrecisionConversion.AllowRounding), presence =
-        FieldPresence.OPTIONAL)
-    val surfaces__ior = surfaces_record.field("ior", ScalarType.binary64(PrecisionConversion.AllowRounding), presence = FieldPresence
-        .OPTIONAL)
-    val surfaces__roughness = surfaces_record.field("roughness", ScalarType.binary64(PrecisionConversion.AllowRounding), presence =
-        FieldPresence.OPTIONAL)
-    val surfaces__transmission_weight = surfaces_record.field(
-        "transmission_weight",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val surfaces__coat_weight = surfaces_record.field(
-        "coat_weight",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val surfaces__coat_roughness = surfaces_record.field(
-        "coat_roughness",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val surfaces__subsurface_weight = surfaces_record.field(
-        "subsurface_weight",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val surfaces__subsurface_scale_m = surfaces_record.field(
-        "subsurface_scale_m",
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val surfaces__specular_ior_level = surfaces_record.field(
-        "specular_ior_level",
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val surfaces__absorption_color_linear = surfaces_record.field(
-        "absorption_color_linear",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    // Planned Common InverseLengthType: per-metre file scalar maps to canonical InverseLength.
-    val surfaces__absorption_density_per_m = surfaces_record.field(
-        "absorption_density_per_m",
-        InverseLengthType(LengthUnit.METRE),
-        required = false
-    )
-    val surfaces__specular_tint_linear = surfaces_record.field(
-        "specular_tint_linear",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val surfaces = field(
-        "values.surfaces",
-        ListType(surfaces_record, minimum = 4L, maximum = 4L),
-        required = false
-    )
-    val finish_refinement = field("values.finish_refinement", StringType(), required = false)
-    val mounted_finish_calibration_record = RecordType("mounted_finish_calibration")
-    val mounted_finish_calibration__source_path = mounted_finish_calibration_record.field("source_path", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val mounted_finish_calibration__source_sha256 = mounted_finish_calibration_record.field("source_sha256", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val mounted_finish_calibration__ruby_source_body_median_rgb_255 = mounted_finish_calibration_record.field(
-        "ruby_source_body_median_rgb_255",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val mounted_finish_calibration__emerald_reference_body_rgb_255 = mounted_finish_calibration_record.field(
-        "emerald_reference_body_rgb_255",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
-        required = false
-    )
-    val mounted_finish_calibration__ruby_body_roi_px = mounted_finish_calibration_record.field(
-        "ruby_body_roi_px",
-        ListType(IntegerType(), minimum = 4L, maximum = 4L),
-        required = false
-    )
-    val mounted_finish_calibration__note = mounted_finish_calibration_record.field("note", StringType(), presence =
-        FieldPresence.OPTIONAL)
-    val mounted_finish_calibration__emerald_source_body_roi_px = mounted_finish_calibration_record.field(
-        "emerald_source_body_roi_px",
-        ListType(IntegerType(), minimum = 4L, maximum = 4L),
-        required = false
-    )
-    val mounted_finish_calibration__emerald_actual_body_roi_px = mounted_finish_calibration_record.field(
-        "emerald_actual_body_roi_px",
-        ListType(IntegerType(), minimum = 4L, maximum = 4L),
-        required = false
-    )
-    val mounted_finish_calibration = field(
-        "values.mounted_finish_calibration",
-        mounted_finish_calibration_record,
-        required = false
-    )
-    /* [TEN077-03/05] Fixed output roles bind their original ordered source rows.
-     * No value is copied from a preset. Native inherited-node edits belong to 06 p13. */
-    val emeraldBaseColour = field("values.surfaces.0.base_color_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val emeraldSpecularTint = field("values.surfaces.0.specular_tint_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val emeraldDensity = field("values.surfaces.0.absorption_density_per_m", InverseLengthType(LengthUnit.METRE))
-    val emeraldAbsorptionColour = field("values.surfaces.0.absorption_color_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val emeraldMetallic = field("values.surfaces.0.metallic", ScalarType.binary64())
-    val emeraldRoughness = field("values.surfaces.0.roughness", ScalarType.binary64())
-    val emeraldIor = field("values.surfaces.0.ior", ScalarType.binary64())
-    val emeraldTransmission = field("values.surfaces.0.transmission_weight", ScalarType.binary64())
-    val emeraldCoatWeight = field("values.surfaces.0.coat_weight", ScalarType.binary64())
-    val emeraldCoatRoughness = field("values.surfaces.0.coat_roughness", ScalarType.binary64())
-    val emeraldSubsurfaceWeight = field("values.surfaces.0.subsurface_weight", ScalarType.binary64())
-    val emeraldSpecularIorLevel = field("values.surfaces.0.specular_ior_level", ScalarType.binary64())
-    val emeraldSubsurfaceScale = field("values.surfaces.0.subsurface_scale_m", LengthType(LengthUnit.METRE))
-    val emeraldName = field("values.surfaces.0.name", StringType())
-    val emeraldEntity = field("values.surfaces.0.entity_id", StringType())
-    val emeraldCoat = CoatSpec.patch(weight = from(emeraldCoatWeight), roughness = from(emeraldCoatRoughness))
-    val emeraldSubsurface = SubsurfaceSpec.patch(weight = from(emeraldSubsurfaceWeight), scale = from(emeraldSubsurfaceScale))
-    val emeraldPatch = PrincipledPatchSpec.bind(shaderName = constant("Measured ") + from(emeraldName), baseColour = from(emeraldBaseColour), specularTint = from(emeraldSpecularTint),
-        metallic = from(emeraldMetallic), roughness = from(emeraldRoughness), ior = from(emeraldIor), transmission = from(emeraldTransmission),
-        coat = emeraldCoat, subsurface = emeraldSubsurface, specularIorLevel = from(emeraldSpecularIorLevel),
-        sheen = SheenSpec.patch(weight = constant(0.0)),
-        emission = EmissionSpec.patch(strength = constant(0.0)))
-    val emeraldAbsorption = AbsorptionSpec.bind(colour = from(emeraldAbsorptionColour), density = from(emeraldDensity))
+    private val sourceType = RecordType(SeatingGemSource::class)
+    private val surfaceType = RecordType(SeatingGemSurface::class)
+    internal val sourceFields get() = sourceType.schema
+    internal val surfaceFields get() = surfaceType.schema
+    private val values = scope("values")
 
-    val rubyBaseColour = field("values.surfaces.1.base_color_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val rubySpecularTint = field("values.surfaces.1.specular_tint_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val rubyDensity = field("values.surfaces.1.absorption_density_per_m", InverseLengthType(LengthUnit.METRE))
-    val rubyAbsorptionColour = field("values.surfaces.1.absorption_color_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val rubyMetallic = field("values.surfaces.1.metallic", ScalarType.binary64())
-    val rubyRoughness = field("values.surfaces.1.roughness", ScalarType.binary64())
-    val rubyIor = field("values.surfaces.1.ior", ScalarType.binary64())
-    val rubyTransmission = field("values.surfaces.1.transmission_weight", ScalarType.binary64())
-    val rubyCoatWeight = field("values.surfaces.1.coat_weight", ScalarType.binary64())
-    val rubyCoatRoughness = field("values.surfaces.1.coat_roughness", ScalarType.binary64())
-    val rubySubsurfaceWeight = field("values.surfaces.1.subsurface_weight", ScalarType.binary64())
-    val rubySpecularIorLevel = field("values.surfaces.1.specular_ior_level", ScalarType.binary64())
-    val rubySubsurfaceScale = field("values.surfaces.1.subsurface_scale_m", LengthType(LengthUnit.METRE))
-    val rubyName = field("values.surfaces.1.name", StringType())
-    val rubyEntity = field("values.surfaces.1.entity_id", StringType())
-    val rubyCoat = CoatSpec.patch(weight = from(rubyCoatWeight), roughness = from(rubyCoatRoughness))
-    val rubySubsurface = SubsurfaceSpec.patch(weight = from(rubySubsurfaceWeight), scale = from(rubySubsurfaceScale))
-    val rubyPatch = PrincipledPatchSpec.bind(shaderName = constant("Measured ") + from(rubyName), baseColour = from(rubyBaseColour), specularTint = from(rubySpecularTint),
-        metallic = from(rubyMetallic), roughness = from(rubyRoughness), ior = from(rubyIor), transmission = from(rubyTransmission),
-        coat = rubyCoat, subsurface = rubySubsurface, specularIorLevel = from(rubySpecularIorLevel),
-        sheen = SheenSpec.patch(weight = constant(0.0)),
-        emission = EmissionSpec.patch(strength = constant(0.0)))
-    val rubyAbsorption = AbsorptionSpec.bind(colour = from(rubyAbsorptionColour), density = from(rubyDensity))
+    val sources = values.required("source_bindings", ListType(sourceType, minimum = 3L, maximum = 3L))
+    val surfaces = values.required("surfaces", ListType(surfaceType, minimum = 4L, maximum = 4L))
 
-    val pearlBaseColour = field("values.surfaces.2.base_color_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val pearlSpecularTint = field("values.surfaces.2.specular_tint_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val pearlDensity = field("values.surfaces.2.absorption_density_per_m", InverseLengthType(LengthUnit.METRE))
-    val pearlAbsorptionColour = field("values.surfaces.2.absorption_color_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val pearlMetallic = field("values.surfaces.2.metallic", ScalarType.binary64())
-    val pearlRoughness = field("values.surfaces.2.roughness", ScalarType.binary64())
-    val pearlIor = field("values.surfaces.2.ior", ScalarType.binary64())
-    val pearlTransmission = field("values.surfaces.2.transmission_weight", ScalarType.binary64())
-    val pearlCoatWeight = field("values.surfaces.2.coat_weight", ScalarType.binary64())
-    val pearlCoatRoughness = field("values.surfaces.2.coat_roughness", ScalarType.binary64())
-    val pearlSubsurfaceWeight = field("values.surfaces.2.subsurface_weight", ScalarType.binary64())
-    val pearlSpecularIorLevel = field("values.surfaces.2.specular_ior_level", ScalarType.binary64())
-    val pearlSubsurfaceScale = field("values.surfaces.2.subsurface_scale_m", LengthType(LengthUnit.METRE))
-    val pearlName = field("values.surfaces.2.name", StringType())
-    val pearlEntity = field("values.surfaces.2.entity_id", StringType())
-    val pearlCoat = CoatSpec.patch(weight = from(pearlCoatWeight), roughness = from(pearlCoatRoughness))
-    val pearlSubsurface = SubsurfaceSpec.patch(weight = from(pearlSubsurfaceWeight), scale = from(pearlSubsurfaceScale))
-    val pearlPatch = PrincipledPatchSpec.bind(shaderName = constant("Measured ") + from(pearlName), baseColour = from(pearlBaseColour), specularTint = from(pearlSpecularTint),
-        metallic = from(pearlMetallic), roughness = from(pearlRoughness), ior = from(pearlIor), transmission = from(pearlTransmission),
-        coat = pearlCoat, subsurface = pearlSubsurface, specularIorLevel = from(pearlSpecularIorLevel),
-        sheen = SheenSpec.patch(weight = constant(0.0)),
-        emission = EmissionSpec.patch(strength = constant(0.0)))
-    val pearlAbsorption = AbsorptionSpec.bind(colour = from(pearlAbsorptionColour), density = from(pearlDensity))
-
-    val drapeEmeraldBaseColour = field("values.surfaces.3.base_color_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val drapeEmeraldSpecularTint = field("values.surfaces.3.specular_tint_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val drapeEmeraldDensity = field("values.surfaces.3.absorption_density_per_m", InverseLengthType(LengthUnit.METRE))
-    val drapeEmeraldAbsorptionColour = field("values.surfaces.3.absorption_color_linear", ColorType.linearRGB(alpha = AlphaPolicy.OpaqueOne))
-    val drapeEmeraldMetallic = field("values.surfaces.3.metallic", ScalarType.binary64())
-    val drapeEmeraldRoughness = field("values.surfaces.3.roughness", ScalarType.binary64())
-    val drapeEmeraldIor = field("values.surfaces.3.ior", ScalarType.binary64())
-    val drapeEmeraldTransmission = field("values.surfaces.3.transmission_weight", ScalarType.binary64())
-    val drapeEmeraldCoatWeight = field("values.surfaces.3.coat_weight", ScalarType.binary64())
-    val drapeEmeraldCoatRoughness = field("values.surfaces.3.coat_roughness", ScalarType.binary64())
-    val drapeEmeraldSubsurfaceWeight = field("values.surfaces.3.subsurface_weight", ScalarType.binary64())
-    val drapeEmeraldSpecularIorLevel = field("values.surfaces.3.specular_ior_level", ScalarType.binary64())
-    val drapeEmeraldSubsurfaceScale = field("values.surfaces.3.subsurface_scale_m", LengthType(LengthUnit.METRE))
-    val drapeEmeraldName = field("values.surfaces.3.name", StringType())
-    val drapeEmeraldEntity = field("values.surfaces.3.entity_id", StringType())
-    val drapeEmeraldCoat = CoatSpec.patch(weight = from(drapeEmeraldCoatWeight), roughness = from(drapeEmeraldCoatRoughness))
-    val drapeEmeraldSubsurface = SubsurfaceSpec.patch(weight = from(drapeEmeraldSubsurfaceWeight), scale = from(drapeEmeraldSubsurfaceScale))
-    val drapeEmeraldPatch = PrincipledPatchSpec.bind(shaderName = constant("Measured ") + from(drapeEmeraldName), baseColour = from(drapeEmeraldBaseColour), specularTint = from(drapeEmeraldSpecularTint),
-        metallic = from(drapeEmeraldMetallic), roughness = from(drapeEmeraldRoughness), ior = from(drapeEmeraldIor), transmission = from(drapeEmeraldTransmission),
-        coat = drapeEmeraldCoat, subsurface = drapeEmeraldSubsurface, specularIorLevel = from(drapeEmeraldSpecularIorLevel),
-        sheen = SheenSpec.patch(weight = constant(0.0)),
-        emission = EmissionSpec.patch(strength = constant(0.0)))
-    val drapeEmeraldAbsorption = AbsorptionSpec.bind(colour = from(drapeEmeraldAbsorptionColour), density = from(drapeEmeraldDensity))
-
-    val emeraldSourceRow = lastMatchingRecordBinding(from(source_bindings), source_bindings__input_id, constant("emerald", type = source_bindings__input_id.type))
-    val emeraldSourceEntity = from(member(emeraldSourceRow, source_bindings__entity_id))
-    val rubySourceRow = lastMatchingRecordBinding(from(source_bindings), source_bindings__input_id, constant("ruby", type = source_bindings__input_id.type))
-    val rubySourceEntity = from(member(rubySourceRow, source_bindings__entity_id))
-    val pearlSourceRow = lastMatchingRecordBinding(from(source_bindings), source_bindings__input_id, constant("pearl", type = source_bindings__input_id.type))
-    val pearlSourceEntity = from(member(pearlSourceRow, source_bindings__entity_id))
-
-    val sourceOccurrences = DeclaredInputOccurrenceRef.rows(source_bindings, rowBindings(source_bindings_record) {
-        DeclaredInputOccurrenceRef.bind(port = fromRow(source_bindings__input_id),
-            output = fromRow(source_bindings__source_output),
-            selection = EntitySelection.ById.bind(id = fromRow(source_bindings__entity_id)))
-    })
-
-    // 02 p18: admittedInputBinding resolves only this frozen declared port in the managed root.
-    // Logical source rows retain order/duplicates; no artist source decoder or hash loop.
-    val sourceRequirements = SourceRequirement.rows(source_bindings, rowBindings(source_bindings_record) {
-        SourceRequirement.bind(source = admittedInputBinding(fromRow(source_bindings__input_id)),
-            expectations = SourceExpectations.bind(checks = specRows(
-            SourceCheck.MetadataEquals.bind(key = ArtifactSourceKey.ProducerComponentId, expected = fromRow(source_bindings__component_id)),
-            SourceCheck.MetadataEquals.bind(key = ArtifactSourceKey.ProducerVersion, expected = fromRow(source_bindings__version)),
-            SourceCheck.MetadataEquals.bind(key = ArtifactSourceKey.EntityId, expected = fromRow(source_bindings__entity_id)),
-            SourceCheck.MetadataEquals.bind(key = ArtifactSourceKey.OutputId, expected = fromRow(source_bindings__source_output)),
-            SourceCheck.MetadataEquals.bind(key = MetadataKey.nativeProperty<String>("aurora_component_id"), expected = fromRow(source_bindings__component_id)),
-            SourceCheck.ConfigurationHash.bind(key = MetadataKey.configurationSnapshot("aurora_parameters_json",
-                SchemaProjection.DeclaredProducerRecord(SchemaSelection("values"))), expected = fromRow(source_bindings__parameters_sha256),
-                codec = CanonicalConfigurationCodec.PythonSortedCompactUtf8Sha256))))
-    })
-
-    private val sourceShape0 = SourceShape.Text()
-    private val sourceShape1 = SourceShape.Reject
-    private val sourceShape2 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("input_id", sourceShape0),
-            SourceProperty("component_id", sourceShape0),
-            SourceProperty("version", sourceShape0),
-            SourceProperty("source_output", sourceShape0),
-            SourceProperty("entity_id", sourceShape0),
-            SourceProperty("measurement_id", sourceShape0),
-            SourceProperty("parameters_sha256", sourceShape0)
-        ),
-        required = setOf(
-            "input_id",
-            "component_id",
-            "version",
-            "source_output",
-            "entity_id",
-            "measurement_id",
-            "parameters_sha256"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape3 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape2, 3L)),
-        items = sourceShape1,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape4 = SourceShape.Numeric(kind = SourceNumericKind.NUMBER)
-    private val sourceShape5 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape4, 3L)),
-        items = sourceShape1,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape6 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("name", sourceShape0),
-            SourceProperty("entity_id", sourceShape0),
-            SourceProperty("source_input", sourceShape0),
-            SourceProperty("base_color_linear", sourceShape5),
-            SourceProperty("metallic", sourceShape4),
-            SourceProperty("ior", sourceShape4),
-            SourceProperty("roughness", sourceShape4),
-            SourceProperty("transmission_weight", sourceShape4),
-            SourceProperty("coat_weight", sourceShape4),
-            SourceProperty("coat_roughness", sourceShape4),
-            SourceProperty("subsurface_weight", sourceShape4),
-            SourceProperty("subsurface_scale_m", sourceShape4),
-            SourceProperty("specular_ior_level", sourceShape4),
-            SourceProperty("absorption_color_linear", sourceShape5),
-            SourceProperty("absorption_density_per_m", sourceShape4),
-            SourceProperty("specular_tint_linear", sourceShape5)
-        ),
-        required = setOf(
-            "name",
-            "entity_id",
-            "source_input",
-            "base_color_linear",
-            "metallic",
-            "ior",
-            "roughness",
-            "transmission_weight",
-            "coat_weight",
-            "coat_roughness",
-            "subsurface_weight",
-            "subsurface_scale_m",
-            "specular_ior_level",
-            "absorption_color_linear",
-            "absorption_density_per_m",
-            "specular_tint_linear"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape7 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape6, 4L)),
-        items = sourceShape1,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape8 = SourceShape.Numeric(kind = SourceNumericKind.INTEGER)
-    private val sourceShape9 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape8, 4L)),
-        items = sourceShape1,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape10 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("source_path", sourceShape0),
-            SourceProperty("source_sha256", sourceShape0),
-            SourceProperty("ruby_source_body_median_rgb_255", sourceShape5),
-            SourceProperty("emerald_reference_body_rgb_255", sourceShape5),
-            SourceProperty("ruby_body_roi_px", sourceShape9),
-            SourceProperty("note", sourceShape0),
-            SourceProperty("emerald_source_body_roi_px", sourceShape9),
-            SourceProperty("emerald_actual_body_roi_px", sourceShape9)
-        ),
-        required = setOf(
-            "source_path",
-            "source_sha256",
-            "ruby_source_body_median_rgb_255",
-            "emerald_reference_body_rgb_255",
-            "ruby_body_roi_px",
-            "note",
-            "emerald_source_body_roi_px",
-            "emerald_actual_body_roi_px"
-        ),
-        additionalProperties = sourceShape1
-    )
-    private val sourceShape11 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("visual_authority", sourceShape0),
-            SourceProperty("source_bindings", sourceShape3),
-            SourceProperty("input_annotation_contract", sourceShape0),
-            SourceProperty("surfaces", sourceShape7),
-            SourceProperty("finish_refinement", sourceShape0),
-            SourceProperty("mounted_finish_calibration", sourceShape10)
-        ),
-        required = setOf(
-            "visual_authority",
-            "source_bindings",
-            "input_annotation_contract",
-            "surfaces",
-            "finish_refinement",
-            "mounted_finish_calibration"
-        ),
-        additionalProperties = sourceShape1
-    )
     init {
-        fixed("schema_version", IntegerType(), 1L)
-        field("measurement_id", StringType())
-        fixed("component.id", StringType(), "tenali-court-seating-gem-material")
-        fixed("component.version", StringType(), "1.0.0")
-        constrainSource(FieldPath.parse("values"), sourceShape11)
-        rejectUndeclaredAttributes()
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("visual_authority", "input_annotation_contract", "finish_refinement", "mounted_finish_calibration")
+        constructionValues("values")
     }
 }

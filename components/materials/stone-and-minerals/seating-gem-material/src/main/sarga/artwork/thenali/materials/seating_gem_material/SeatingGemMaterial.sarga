@@ -1,100 +1,187 @@
 package artwork.thenali.materials.seating_gem_material
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.AbsorptionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.CoatSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.EmissionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialEditCopy
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialEditSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ResolvedMaterialAppearance
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SheenSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.VolumePatch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.PrincipledBsdf
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.InverseLength
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.SourceMeasurementView
 
-/** Exact declared saved material ports and original source measurements.
- * Each owned finish is a private copy with only its measured socket patch.
- * Remove inherited absorption; insert measured absorption only at positive
- * density. The SDK retains every unrelated node, source identity and native resource.
- * Native node searching, copying, metadata and slot mechanics are absent from this file.
+internal const val seatingGemId = "tenali-court-seating-gem-material"
+internal const val seatingGemVersion = "1.0.0"
+internal const val seatingGemExtension = "artwork.thenali.court-seating-gem-material"
+private const val seatingEntity = "tenali.court.furnishings.material.seating_gem_material"
+private val parametersKey = MetadataKey.text("aurora_parameters_json")
+private val ownerKey = MetadataKey.text("aurora_component_id")
+
+private fun linearGem(samples: LargeSequence<FiniteScalar>) =
+    ObservedRgbVector(samples[0L].value, samples[1L].value, samples[2L].value).asLinearRGB()
+
+/** Keep each copied shader's graph and patch only the sockets explicitly authored on the measured row. */
+private fun gemPatch(surface: SourceMeasurementView<ConfigurationSchema>, fields: SeatingGemSurface, scale: LengthInput) =
+    PrincipledSpec.patch(
+        baseColour = ShaderValue.Literal(linearGem(surface[fields.baseColour])),
+        metallic = gemScalarValue(surface, fields.metallic),
+        roughness = gemScalarValue(surface, fields.roughness),
+        ior = gemScalarValue(surface, fields.ior),
+        transmission = gemScalarValue(surface, fields.transmission),
+        coat = CoatSpec.patch(weight = gemScalarValue(surface, fields.coat), roughness = gemScalarValue(surface, fields.coatRoughness)),
+        sheen = SheenSpec.patch(weight = ShaderValue.Literal(ArtistValues.scalar(0.0))),
+        emission = EmissionSpec.patch(strength = ShaderValue.Literal(ArtistValues.scalar(0.0))),
+        subsurface = SubsurfaceSpec.patch(weight = gemScalarValue(surface, fields.subsurface),
+            scale = ShaderValue.Literal(scale)),
+        specularTint = ShaderValue.Literal(linearGem(surface[fields.specularTint])),
+        specularIorLevel = gemScalarValue(surface, fields.specular),
+    )
+
+private fun gemScalarValue(surface: SourceMeasurementView<ConfigurationSchema>, field: SchemaField<FiniteScalar>) =
+    ShaderValue.Literal(ArtistValues.scalar(surface[field].value))
+
+/**
+ * Make four local jewellery materials from the three exact saved stage
+ * materials. The drape and seating emerald have independent editable graphs.
  */
-// [TEN077-01] Bind the full separate schema; framework owns all configuration parsing and publication.
 class SeatingGemMaterial : ArtistBlenderComponent<SeatingGemMaterialSchema>(SeatingGemMaterialSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-seating-gem-material", "1.0.0")
-    private val storedSnapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
-    private val emeraldInput = materialInput("emerald", source = ComponentOutputRef("tenali-court-stage-surfaces", "1.0.0", "emerald"), cardinality = Cardinality.exactly(1L))
-    private val rubyInput = materialInput("ruby", source = ComponentOutputRef("tenali-court-stage-surfaces", "1.0.0", "ruby"), cardinality = Cardinality.exactly(1L))
-    private val pearlInput = materialInput("pearl", source = ComponentOutputRef("tenali-court-stage-surfaces", "1.0.0", "pearl"), cardinality = Cardinality.exactly(1L))
-    private val sourceArtifacts = sourceArtifactsProperty("aurora_source_artifacts_json",
-        schema.sourceOccurrences, ConfigurationFormat.JSON, ArtifactRecordCodec.SourceArtifactRecordV1)
-    private val emeraldRole = role("emerald", nativeName = from(schema.emeraldName), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.emeraldEntity)),
-        property("source_material_entity_id", NativeMetadataType.Text, schema.emeraldSourceEntity),
-        storedSnapshot,
-        snapshotProperty("aurora_surface_values_json", SchemaSelection("values.surfaces.0"), ConfigurationFormat.JSON), sourceArtifacts))
-    private val emeraldOutput = output("emerald", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.seating_gem_material.emerald")), cardinality = Cardinality.exactly(1L))
-    private val rubyRole = role("ruby", nativeName = from(schema.rubyName), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.rubyEntity)),
-        property("source_material_entity_id", NativeMetadataType.Text, schema.rubySourceEntity),
-        storedSnapshot,
-        snapshotProperty("aurora_surface_values_json", SchemaSelection("values.surfaces.1"), ConfigurationFormat.JSON), sourceArtifacts))
-    private val rubyOutput = output("ruby", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.seating_gem_material.ruby")), cardinality = Cardinality.exactly(1L))
-    private val pearlRole = role("pearl", nativeName = from(schema.pearlName), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.pearlEntity)),
-        property("source_material_entity_id", NativeMetadataType.Text, schema.pearlSourceEntity),
-        storedSnapshot,
-        snapshotProperty("aurora_surface_values_json", SchemaSelection("values.surfaces.2"), ConfigurationFormat.JSON), sourceArtifacts))
-    private val pearlOutput = output("pearl", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.seating_gem_material.pearl")), cardinality = Cardinality.exactly(1L))
-    private val drapeEmeraldRole = role("drape_emerald", nativeName = from(schema.drapeEmeraldName), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.drapeEmeraldEntity)),
-        property("source_material_entity_id", NativeMetadataType.Text, schema.emeraldSourceEntity),
-        storedSnapshot,
-        snapshotProperty("aurora_surface_values_json", SchemaSelection("values.surfaces.3"), ConfigurationFormat.JSON), sourceArtifacts))
-    private val drapeEmeraldOutput = output("drape_emerald", ArtworkMaterial.contract, entities = listOf(NativeEntityId("tenali.court.furnishings.material.seating_gem_material.drape_emerald")), cardinality = Cardinality.exactly(1L))
+    val in_emerald = materialInput("emerald")
+    val in_ruby = materialInput("ruby")
+    val in_pearl = materialInput("pearl")
+    val componentInputs = mapOf("emerald" to in_emerald, "ruby" to in_ruby, "pearl" to in_pearl)
+    private val sourceNames = linkedMapOf("emerald" to "emerald", "ruby" to "ruby", "pearl" to "pearl", "drape_emerald" to "emerald")
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        parametersKey, FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val roles = sourceNames.keys.withIndex().associate { (index, name) ->
+        val entity = constant("$seatingEntity.$name")
+        val row = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+            MetadataKey.text("aurora_surface_values_json"), FieldPath.parse("/values/surfaces/$index"), ConfigurationFormat.JSONSortedKeys,
+        ))
+        name to role(name, roleRow(entity, constant(name), roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, entity),
+            property("aurora_component_id", NativeMetadataType.Text, constant(seatingGemId)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("material")),
+            parameters, row,
+        )))
+    }
+    val materialOutputs = roles.mapValues { (name, role) -> materialOutput(name, role) }
+    val out_emerald = materialOutputs.getValue("emerald")
+    val out_ruby = materialOutputs.getValue("ruby")
+    val out_pearl = materialOutputs.getValue("pearl")
+    val out_drape_emerald = materialOutputs.getValue("drape_emerald")
+
+    /** Verify all producer receipts before editing any graph, then publish the four measured copies in order. */
     override fun buildChoice() = artistBuild {
-        // [TEN077-02] Group exact material inputs by digest, append declared names once and validate stored parameter hashes.
-        requireSources(measurements.settings(schema.sourceRequirements))
-        // [TEN077-05] Remove source absorption nodes, add only measured positive density, then remove imported originals.
-        val emeraldVolume = if (measurements.value(schema.emeraldDensity) > literal(InverseLength.perMetre(0.0)))
-            VolumePatch.ReplaceAbsorption(measurements.settings(schema.emeraldAbsorption))
-        else VolumePatch.RemoveAbsorption
-        // [TEN077-03] [TEN077-04] [SURF-01] The owning recipe preserves these source construction steps and their exact declared controls.
-        val emerald = materialize(appearance.edit(MaterialEditSpec(
-            source = input(emeraldInput), copy = PrivateCopy,
-            changes = measurements.settings(schema.emeraldPatch), volume = emeraldVolume,
-            preserveOtherNodes = literal(true))), emeraldRole,
-            MaterialDisplaySpec(diffuseColour = measurements.value(schema.emeraldBaseColour)))
-        output(emeraldOutput, emerald)
-        val rubyVolume = if (measurements.value(schema.rubyDensity) > literal(InverseLength.perMetre(0.0)))
-            VolumePatch.ReplaceAbsorption(measurements.settings(schema.rubyAbsorption))
-        else VolumePatch.RemoveAbsorption
-        val ruby = materialize(appearance.edit(MaterialEditSpec(
-            source = input(rubyInput), copy = PrivateCopy,
-            changes = measurements.settings(schema.rubyPatch), volume = rubyVolume,
-            preserveOtherNodes = literal(true))), rubyRole,
-            MaterialDisplaySpec(diffuseColour = measurements.value(schema.rubyBaseColour)))
-        output(rubyOutput, ruby)
-        val pearlVolume = if (measurements.value(schema.pearlDensity) > literal(InverseLength.perMetre(0.0)))
-            VolumePatch.ReplaceAbsorption(measurements.settings(schema.pearlAbsorption))
-        else VolumePatch.RemoveAbsorption
-        val pearl = materialize(appearance.edit(MaterialEditSpec(
-            source = input(pearlInput), copy = PrivateCopy,
-            changes = measurements.settings(schema.pearlPatch), volume = pearlVolume,
-            preserveOtherNodes = literal(true))), pearlRole,
-            MaterialDisplaySpec(diffuseColour = measurements.value(schema.pearlBaseColour)))
-        output(pearlOutput, pearl)
-        val drapeEmeraldVolume = if (measurements.value(schema.drapeEmeraldDensity) > literal(InverseLength.perMetre(0.0)))
-            VolumePatch.ReplaceAbsorption(measurements.settings(schema.drapeEmeraldAbsorption))
-        else VolumePatch.RemoveAbsorption
-        val drapeEmerald = materialize(appearance.edit(MaterialEditSpec(
-            source = input(emeraldInput), copy = PrivateCopy,
-            changes = measurements.settings(schema.drapeEmeraldPatch), volume = drapeEmeraldVolume,
-            preserveOtherNodes = literal(true))), drapeEmeraldRole,
-            MaterialDisplaySpec(diffuseColour = measurements.value(schema.drapeEmeraldBaseColour)))
-        output(drapeEmeraldOutput, drapeEmerald)
+        files.backupVersions(0L)
+        val values = measurements
+        val sourceFields = schema.sourceFields
+        val sourceRows = values.rows(schema.sources).toList()
+        require(sourceRows.map { it.values[sourceFields.input] } == componentInputs.keys.toList()) {
+            "The seating gem sources must retain their original emerald, ruby and pearl order."
+        }
+        val entityKey = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val sources = sourceRows.associateBy { it.values[sourceFields.input] }
+        val admitted = assets.verifiedNamedMaterials(LargeSequence.inline(sourceRows.map { row ->
+            val input = DescriptorRowAccess.value(values, row.binding(sourceFields.input))
+            val output = DescriptorRowAccess.value(values, row.binding(sourceFields.output))
+            VerifiedMaterialBindingSpec(ArtistValues.literal(input.value), VerifiedNamedMaterialLoadSpec(
+                input, output,
+                DescriptorRowAccess.value(values, row.binding(sourceFields.component)),
+                DescriptorRowAccess.value(values, row.binding(sourceFields.version)),
+                output,
+                DescriptorRowAccess.value(values, row.binding(sourceFields.entity)),
+                DescriptorRowAccess.value(values, row.binding(sourceFields.parameterDigest)),
+                entityKey, parametersKey,
+            ))
+        }))
+        val provenance = resultProperty("aurora_source_artifacts_json", admitted.records,
+            NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys))
+        val fields = schema.surfaceFields
+        val surfaces = values.rows(schema.surfaces)
+        require(surfaces.map { it.values[fields.name] } == roles.keys.toList()) {
+            "The four owned seating gem surface rows must retain their original output order."
+        }
+        val context = DescriptorRowAccess.context(values)
+        val registry = requireNotNull(context.registry)
+
+        for (row in surfaces) {
+            val surface = row.values
+            val name = surface[fields.name]
+            val sourceName = surface[fields.source]
+            require(sourceNames.getValue(name) == sourceName && surface[fields.entity] == "$seatingEntity.$name")
+            val original = admitted.material(sourceName).single()
+            val oldGraph = (original.descriptor.appearance as? ResolvedMaterialAppearance.Surface)?.graph
+                ?: error("The selected $sourceName does not publish an editable surface.")
+            val principled = oldGraph.nodes.filterIsInstance<PrincipledBsdf>().single()
+            require(oldGraph.links.none { it.to.node == principled.id && it.to.socket == "baseColor" }) {
+                "The saved $sourceName Base Color must remain an authored constant."
+            }
+
+            val density = surface[fields.absorptionDensity].value
+            require(density >= 0.0) { "Absorption density must be nonnegative." }
+            val volume = if (density == 0.0) VolumePatch.RemoveAbsorption else VolumePatch.ReplaceAbsorption(AbsorptionSpec(
+                linearGem(surface[fields.absorptionColour]),
+                ArtistValues.literal(InverseLength.perMeter(density), Types.inverseLength, registry, context),
+            ))
+            val scale = DescriptorRowAccess.value(values, row.binding(fields.subsurfaceScale))
+            val edit = appearance.edit(MaterialEditSpec(
+                original, MaterialEditCopy.PrivateCopy, gemPatch(surface, fields, scale), volume,
+                principledName = ArtistValues.literal("Measured $name"),
+                absorptionName = if (density > 0.0) ArtistValues.literal("Owned measured gem absorption") else null,
+            ))
+            val origin = sources.getValue(sourceName).values[sourceFields.entity]
+            val material = materialize(edit, roles.getValue(name), MaterialDisplaySpec(linearGem(surface[fields.baseColour])),
+                roleProperties(property("source_material_entity_id", NativeMetadataType.Text, constant(origin)), provenance))
+            output(materialOutputs.getValue(name), material)
+        }
     }
-    // Snapshot provenance does not define a live inverse for edited gems.
-    // [TEN077-06] Original capture scans owned parameter JSON and fails if no record exists.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Material, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            storedSnapshot, OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Restore the original measurement snapshot from the first owned gem material. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, ownerKey),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }
