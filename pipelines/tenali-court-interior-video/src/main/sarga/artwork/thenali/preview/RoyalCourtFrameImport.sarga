@@ -1,0 +1,99 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.authoring.blender.core.scene.authoring.BlenderNativeSceneSchema
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.TypeRef
+import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderRequestSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.configure
+import aurora.dreamiverse.sarga.libraries.components.definition.model.Default
+import aurora.dreamiverse.sarga.libraries.core.references.model.InstanceRef
+import aurora.dreamiverse.sarga.libraries.core.registry.TypeKey
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModelBuilder
+import aurora.dreamiverse.sarga.libraries.rendering.frames.provenance.model.ImportedRenderingLineageExpectation
+import aurora.dreamiverse.sarga.libraries.rendering.frames.sequence.model.RenderIntent
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.model.FrameSequenceArtifactSourceDefinition
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.model.FrameSequenceArtifactSourceSchema
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.model.ImportedRenderColorProfileSelection
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.model.ImportedSequenceExpectation
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.model.ImportedSequenceOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColorEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImportedColorProvenance
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImportedImageColorEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImportedNativeColorProcessingIdentity
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImportedNativeSettingsSourceIdentity
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImportedRenderColorSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImportedRenderImageSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImportedRenderPlaneSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImportedRenderProductSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderColorProvenance
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderColorSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.ExternalRenderingOutput
+import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.ExternalRenderingProducer
+import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.ExternalRenderingProfile
+import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.ExternalRenderingSequence
+import aurora.dreamiverse.sarga.libraries.rendering.images.sequence.model.RenderSequenceId
+
+/**
+ * Import the renderer's issued frame stream into the media workflow without changing its
+ * source frame numbers, registered colour treatment, image geometry, or naming. The pipeline
+ * supplies the actual accepted render artifact to this declaration.
+ */
+internal fun CreativeModelBuilder.addRoyalCourtFrameImport(
+    schema: FrameSequenceArtifactSourceSchema,
+    request: BlenderRenderRequestSchema,
+    scene: BlenderNativeSceneSchema,
+    intent: RenderIntent,
+    color: ImageColorEncoding.Color,
+): InstanceRef<FrameSequenceArtifactSourceDefinition> {
+    val native = (color.provenance as RenderColorProvenance.NativeProfile).identity
+    val quality = native.qualityProfile.definitionRef
+    val profile = ExternalRenderingProfile(
+        quality.modelId.value, quality.targetId, TypeRef(quality.expectedTypeId, quality.expectedValueSchemaVersion),
+        native.qualityProfile.contentPin,
+    )
+
+    // Keep the scene output and its colour settings provenance attached to the imported declaration.
+    val settings = native.settingsSource.source
+    val settingsOutput = ExternalRenderingOutput(
+        ExternalRenderingProducer(settings.producer.modelId.value, settings.producer.targetId,
+            typeRef(scene.definitionType), typeRef(scene.configurationType)),
+        settings.outputPortId, settings.category, settings.contract, settings.selection,
+    )
+    val importedIdentity = ImportedNativeColorProcessingIdentity(
+        native.integrationId, native.semanticVersion, native.nativeProfileId, native.nativeProfileRevision,
+        native.nativeProfilePin, native.effectiveSettingsPin, profile,
+        ImportedNativeSettingsSourceIdentity(settingsOutput, native.settingsSource.mode),
+    )
+    val space = when (color.space) {
+        RenderColorSpace.Srgb -> ImportedRenderColorSpace.Srgb
+        is RenderColorSpace.NativeProcessed -> ImportedRenderColorSpace.NativeProcessed(importedIdentity)
+        else -> error("The Royal Court PNG recipe needs native display colour.")
+    }
+    val importedColor = ImportedImageColorEncoding.Color(space, ImportedColorProvenance.NativeProfile(importedIdentity))
+
+    // The local sequence mirrors the complete original RGB product and ordered frame selection.
+    val products = intent.products.mapValues { product ->
+        val image = product.image
+        val planes = image.planes.mapValues { plane ->
+            ImportedRenderPlaneSpec(plane.id, plane.semantic, plane.channels, importedColor, plane.alpha, codecContext)
+        }
+        ImportedRenderProductSpec(product.id, ImportedRenderImageSpec(image.geometry, planes, image.storage, codecContext))
+    }
+    val sequenceId = RenderSequenceId("main")
+    val source = ExternalRenderingSequence(
+        ExternalRenderingProducer(quality.modelId.value, "tour-render",
+            typeRef(request.definitionType), typeRef(request.configurationType)),
+        request.sequences.id, sequenceId,
+    )
+    val lineage = ImportedRenderingLineageExpectation(emptyList(), listOf(profile), listOf(settingsOutput), emptyList(), emptyList(), codecContext)
+    val expectation = ImportedSequenceExpectation(
+        source, intent.mapping, intent.selection, products, intent.naming,
+        ImportedSequenceOrigin.Rendered(ImportedRenderColorProfileSelection.None), lineage, codecContext,
+    )
+    val definition = define("tour-frames-definition", schema.definitionType) {
+        FrameSequenceArtifactSourceDefinition(Default.Value(sequenceId), Default.Value(expectation))
+    }
+    return instantiate("tour-frames", definition).also { configure("tour-frames-config", it, schema) {} }
+}
+
+/** Project an actual registered type into the portable imported identity record. */
+private fun typeRef(type: TypeKey<*>) = TypeRef(type.id, type.valueSchemaVersion)

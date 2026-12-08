@@ -73,6 +73,8 @@ import aurora.dreamiverse.sarga.libraries.foundation.temporal.model.TimeSpan
 import aurora.dreamiverse.sarga.libraries.rendering.frames.profile.model.RenderColorProfileSelection
 import aurora.dreamiverse.sarga.libraries.rendering.frames.sequence.model.RenderFileNaming
 import aurora.dreamiverse.sarga.libraries.rendering.frames.sequence.model.RenderIntent
+import aurora.dreamiverse.sarga.libraries.rendering.frames.schema.operation.RenderingCatalog
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.model.FrameSequenceArtifactSourceSchema
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageAlpha
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColorEncoding
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGeometry
@@ -153,6 +155,8 @@ class RoyalCourtVideoModel : CreativeModelProvider {
 
         return ComponentCatalog.prepare(registry, ComponentCatalogContext(capabilities, emptySet()), context).use { catalog ->
             val request = BlenderRenderRequestSchema.registered(catalog)
+            val frameSource = RenderingCatalog.authoring(registry, FrameSequenceArtifactSourceSchema.definitionType,
+                FrameSequenceArtifactSourceSchema::class.java)
             val nativeCatalog = BlenderCatalog.prepare(catalog)
             context.model("tenali-court-interior-video") {
                 // Bind Metal on the render machine. The renderer records the exact admitted device IDs.
@@ -208,8 +212,9 @@ class RoyalCourtVideoModel : CreativeModelProvider {
                     )))
                 }
                 val render = instantiate("tour-render", definition)
+                val intent = tourFrameIntent(clock, resolution, expectedColor)
                 configure("tour-render-config", render, request) {
-                    set(request.intent, tourFrameIntent(clock, resolution, expectedColor))
+                    set(request.intent, intent)
                     set(request.quality, quality)
                     set(request.planeBindings, LargeSequence.of(BlenderRenderPlaneBinding(
                         RenderProductId("main"), RenderPlaneId("beauty"),
@@ -217,6 +222,7 @@ class RoyalCourtVideoModel : CreativeModelProvider {
                     )))
                     bind(request.scenes, InputBinding.FromOutput(sceneOutput))
                 }
+                addRoyalCourtFrameImport(frameSource, request, scene, intent, expectedColor)
             }
         }
     }
