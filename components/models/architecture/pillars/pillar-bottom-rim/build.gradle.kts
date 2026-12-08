@@ -10,6 +10,7 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-pillar-bottom-rim", "1.0.0"))
         providerClass.set("artwork.thenali.models.pillar_bottom_rim.PillarBottomBandProvider")
+        apiLibraries.add(GradleLibraries.project(":components:support:geometry:pillar-rims", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:stone-and-minerals:stone-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:metals:gold-material", "components"))
         extensions.add(GradleExtensions.project(

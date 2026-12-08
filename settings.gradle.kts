@@ -116,6 +116,7 @@ if (!storyboardOnly) {
     include(":components:support:architecture")
     include(":components:support:geometry:architecture")
     include(":components:support:geometry:ceremonial-stages")
+    include(":components:support:geometry:pillar-rims")
     include(":components:support:geometry:roofing")
     include(":components:support:geometry:seating")
     include(":components:support:materials")
