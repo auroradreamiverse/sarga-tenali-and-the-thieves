@@ -1,10 +1,12 @@
 package artwork.thenali.preview
 
 import aurora.dreamiverse.sarga.authoring.blender.core.camera.authoring.BlenderCameraSchema
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.authoring.registerBlenderLibrary
 import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.BlenderCatalog
 import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.BlenderSchemas
 import aurora.dreamiverse.sarga.authoring.blender.core.rendering.authoring.BlenderRegisteredRenderControlProfile
 import aurora.dreamiverse.sarga.authoring.blender.core.rendering.authoring.BlenderRenderingSchema
+import aurora.dreamiverse.sarga.authoring.blender.core.rendering.authoring.registerBlenderRegisteredRenderControlProfile
 import aurora.dreamiverse.sarga.authoring.blender.core.rendering.authoring.registeredNativeColor
 import aurora.dreamiverse.sarga.authoring.blender.core.rendering.authoring.registeredNativeMetadata
 import aurora.dreamiverse.sarga.authoring.blender.core.scene.authoring.BlenderNativeSceneSchema
@@ -53,16 +55,19 @@ import aurora.dreamiverse.sarga.libraries.components.definition.model.Default
 import aurora.dreamiverse.sarga.libraries.components.port.authoring.outputOf
 import aurora.dreamiverse.sarga.libraries.components.port.model.InputBinding
 import aurora.dreamiverse.sarga.libraries.components.port.model.OutputSelection
+import aurora.dreamiverse.sarga.libraries.components.schema.authoring.registerComponentBuiltins
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentCatalogContext
 import aurora.dreamiverse.sarga.libraries.components.schema.operation.ComponentCatalog
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.contracts.blender.ObjectKind
 import aurora.dreamiverse.sarga.libraries.core.references.model.InstanceRef
+import aurora.dreamiverse.sarga.libraries.core.registry.ValueCodecContext
 import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeContext
 import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModel
 import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModelBuilder
 import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModelProvider
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.FoundationRegistry
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
 import aurora.dreamiverse.sarga.libraries.foundation.temporal.model.FrameIndex
@@ -112,10 +117,6 @@ class RoyalCourtVideoModel : CreativeModelProvider {
         val camera = BlenderCameraSchema.registered(registry)
         val scene = BlenderSchemas.authoring(registry, BlenderNativeSceneSchema::class.java)
         val settings = BlenderSchemas.authoring(registry, BlenderRenderingSchema::class.java)
-        val capabilities = listOf(
-            "core", "language", "creative-core", "sarga.components", "sarga.rendering",
-            "sarga.runtime.media", "sarga.blender", "sarga.runtime.blender", "sarga.video", "sarga.audio",
-        ).associateWith { scene.owner.exactVersion }
 
         // Match the source frame period exactly. Frame 1 is the beginning of the 12-second deliverable.
         val target = BlenderNativeOperationIds.target
@@ -128,9 +129,11 @@ class RoyalCourtVideoModel : CreativeModelProvider {
 
         // Keep the original display transform and configured Cycles controls in the registered renderer.
         val agx = InstalledAgx.installedAgxView
+        // Blender RNA stores the source 0.8 exposure as binary32. Preserve that assigned value.
+        val exposureStops = 0.8f.toDouble()
         val color = registeredNativeColor(
             registry, AgxTypes.color,
-            NativeAgxColorSettings(agx.look, 0.8, PositiveDouble(1.0), agx.display, agx.workingSpace, agx.ocio),
+            NativeAgxColorSettings(agx.look, exposureStops, PositiveDouble(1.0), agx.display, agx.workingSpace, agx.ocio),
         )
         val controls = registeredNativeMetadata(
             registry, BlenderRegisteredRenderControls.type,
@@ -151,79 +154,101 @@ class RoyalCourtVideoModel : CreativeModelProvider {
             metadata = listOf(controls),
         ))
 
-        return ComponentCatalog.prepare(registry, ComponentCatalogContext(capabilities, emptySet()), context).use { catalog ->
-            val request = BlenderRenderRequestSchema.registered(catalog)
-            val frameSource = RenderingCatalog.authoring(registry, FrameSequenceArtifactSourceSchema.definitionType,
-                FrameSequenceArtifactSourceSchema::class.java)
-            val nativeCatalog = BlenderCatalog.prepare(catalog)
-            context.model("tenali-court-interior-video") {
-                // Bind Metal on the render machine. The renderer records the exact admitted device IDs.
-                define("tour-render-tool", BlenderRenderToolSettings.type) {
-                    BlenderRenderToolSettings(
-                        cyclesGpu = CyclesGpuSelection.AllForBackend(CyclesGpuBackend.METAL),
-                        metalBinaryArchives = false,
-                    )
-                }
-                define("tour-options", BlenderRenderOptions.type) { royalCourtTour() }
-                val renderer = addTourRenderSettings(settings, requestedSettings)
-
-                // Declare the opening camera and the scene clock. The native tour stages all camera cuts
-                // and lights on the selected retained scene in the controlled rendering process.
-                val cameraInstance = instantiate("tour-camera", define("tour-camera-definition", camera.definitionType) {
-                    BlenderCameraDefinition(
-                        target = Default.Value(target),
-                        transform = Default.Value(blenderIdentityTransform("camera-local", space.value)),
-                        projection = Default.Value(CameraProjection.Perspective(Length.meters(0.018), Length.meters(0.036), 0.0, 0.0)),
-                    )
-                })
-                configure("tour-camera-config", cameraInstance, camera) {}
-                val member = NativeId("main")
-                val active = scene.uses.objects.create(scene.objects, 0, member, ObjectKind.CAMERA)
-                val sceneInstance = instantiate("tour-scene", define("tour-scene-definition", scene.definitionType) {
-                    BlenderNativeSceneDefinition(
-                        target = Default.Value(target), space = Default.Value(space),
-                        objects = Default.Value(LargeSequence.of(active)),
-                        activeCamera = Default.Value(ActiveCamera.Selected(active)),
-                        render = Default.Value(scene.uses.renderSettings.create(scene.renderSettings, 0)),
-                        clock = Default.Value(clock),
-                        gravity = Default.Value(Acceleration3(space, Vec3(0.0, 0.0, 0.0))),
-                    )
-                })
-                configure("tour-scene-config", sceneInstance, scene) {
-                    bind(scene.objects, InputBinding.FromOutput(outputOf(cameraInstance, camera.objectOutput, OutputSelection.Scalar)))
-                    bind(scene.renderSettings, InputBinding.FromOutput(outputOf(renderer, settings.settings, OutputSelection.Scalar)))
-                }
-
-                // Pin the exact authored settings and beauty plane to the ordered frame range.
-                val sceneOutput = outputOf(sceneInstance, scene.scene, OutputSelection.Scalar)
-                val quality = renderingProfile("tour-quality", BlenderRenderingTypes.qualityProfile,
-                    BlenderRenderQualityProfile(declareAgxSrgb = true))
-                val colorSource = BlenderRenderColor.sceneSource(sceneOutput)
-                val configuredProfile = BlenderRegisteredRenderControlProfile.selected(nativeCatalog, codecContext)
-                val expectedColor = BlenderRenderColor.expected(
-                    requestedSettings, configuredProfile, quality, colorSource,
-                    RenderColorProfileSelection.None(), codecContext, declareAgxSrgb = true,
+        val request = BlenderRenderRequestSchema.registered(registry)
+        val frameSource = RenderingCatalog.authoring(registry, FrameSequenceArtifactSourceSchema.definitionType,
+            FrameSequenceArtifactSourceSchema::class.java)
+        val configuredProfile = courtRenderProfile(context, scene.owner.exactVersion)
+        return context.model("tenali-court-interior-video") {
+            // Bind Metal on the render machine. The renderer records the exact admitted device IDs.
+            define("tour-render-tool", BlenderRenderToolSettings.type) {
+                BlenderRenderToolSettings(
+                    cyclesGpu = CyclesGpuSelection.AllForBackend(CyclesGpuBackend.METAL),
+                    metalBinaryArchives = false,
                 )
-                val definition = define("tour-render-definition", request.definitionType) {
-                    BlenderRenderRequestDefinition(target = Default.Value(BlenderRenderTarget(
-                        request.uses.scenes.create(request.scenes, 0, member),
-                        BlenderCameraSelection.SceneDefault(), BlenderRenderRoute.SceneCamera,
-                    )))
-                }
-                val render = instantiate("tour-render", definition)
-                val intent = tourFrameIntent(clock, resolution, expectedColor)
-                configure("tour-render-config", render, request) {
-                    set(request.intent, intent)
-                    set(request.quality, quality)
-                    set(request.planeBindings, LargeSequence.of(BlenderRenderPlaneBinding(
-                        RenderProductId("main"), RenderPlaneId("beauty"),
-                        BlenderRenderPlaneSource.ViewLayer(NativeId("view"), NativePass.combined),
-                    )))
-                    bind(request.scenes, InputBinding.FromOutput(sceneOutput))
-                }
-                val imported = addRoyalCourtFrameImport(frameSource, request, scene, intent, expectedColor)
-                addRoyalCourtDelivery(catalog, frameSource, imported, clock, intent.products.single().image.geometry)
             }
+            define("tour-options", BlenderRenderOptions.type) { royalCourtTour() }
+            val renderer = addTourRenderSettings(settings, requestedSettings)
+
+            // Declare the opening camera and the scene clock. The native tour stages all camera cuts
+            // and lights on the selected retained scene in the controlled rendering process.
+            val cameraInstance = instantiate("tour-camera", define("tour-camera-definition", camera.definitionType) {
+                BlenderCameraDefinition(
+                    target = Default.Value(target),
+                    transform = Default.Value(blenderIdentityTransform("camera-local", space.value)),
+                    projection = Default.Value(CameraProjection.Perspective(Length.meters(0.018), Length.meters(0.036), 0.0, 0.0)),
+                )
+            })
+            configure("tour-camera-config", cameraInstance, camera) {}
+            val member = NativeId("main")
+            val active = scene.uses.objects.create(scene.objects, 0, member, ObjectKind.CAMERA)
+            val sceneInstance = instantiate("tour-scene", define("tour-scene-definition", scene.definitionType) {
+                BlenderNativeSceneDefinition(
+                    target = Default.Value(target), space = Default.Value(space),
+                    objects = Default.Value(LargeSequence.of(active)),
+                    activeCamera = Default.Value(ActiveCamera.Selected(active)),
+                    render = Default.Value(scene.uses.renderSettings.create(scene.renderSettings, 0)),
+                    clock = Default.Value(clock),
+                    gravity = Default.Value(Acceleration3(space, Vec3(0.0, 0.0, 0.0))),
+                )
+            })
+            configure("tour-scene-config", sceneInstance, scene) {
+                bind(scene.objects, InputBinding.FromOutput(outputOf(cameraInstance, camera.objectOutput, OutputSelection.Scalar)))
+                bind(scene.renderSettings, InputBinding.FromOutput(outputOf(renderer, settings.settings, OutputSelection.Scalar)))
+            }
+
+            // Pin the exact authored settings and beauty plane to the ordered frame range.
+            val sceneOutput = outputOf(sceneInstance, scene.scene, OutputSelection.Scalar)
+            val quality = renderingProfile("tour-quality", BlenderRenderingTypes.qualityProfile,
+                BlenderRenderQualityProfile(declareAgxSrgb = true))
+            val colorSource = BlenderRenderColor.sceneSource(sceneOutput)
+            val expectedColor = BlenderRenderColor.expected(
+                requestedSettings, configuredProfile, quality, colorSource,
+                RenderColorProfileSelection.None(), codecContext, declareAgxSrgb = true,
+            )
+            val definition = define("tour-render-definition", request.definitionType) {
+                BlenderRenderRequestDefinition(target = Default.Value(BlenderRenderTarget(
+                    request.uses.scenes.create(request.scenes, 0, member),
+                    BlenderCameraSelection.SceneDefault(), BlenderRenderRoute.SceneCamera,
+                )))
+            }
+            val render = instantiate("tour-render", definition)
+            val intent = tourFrameIntent(clock, resolution, expectedColor)
+            configure("tour-render-config", render, request) {
+                set(request.intent, intent)
+                set(request.quality, quality)
+                set(request.planeBindings, LargeSequence.of(BlenderRenderPlaneBinding(
+                    RenderProductId("main"), RenderPlaneId("beauty"),
+                    BlenderRenderPlaneSource.ViewLayer(NativeId("view"), NativePass.combined),
+                )))
+                bind(request.scenes, InputBinding.FromOutput(sceneOutput))
+            }
+            val imported = addRoyalCourtFrameImport(frameSource, request, scene, intent, expectedColor)
+            addRoyalCourtDelivery(registry, frameSource, imported, clock, intent.products.single().image.geometry)
+        }
+    }
+}
+
+/**
+ * Select the SDK's exact render-control profile using the same Blender registrations as the runtime.
+ * The model resolves render and media schemas in the active authoring registry. This local catalogue
+ * uses only the registrations needed to compute Blender's profile identity for the colour declaration.
+ */
+private fun courtRenderProfile(context: CreativeContext, version: String): BlenderRegisteredRenderControlProfile {
+    val profileRegistry = FoundationRegistry.withBuiltins().apply {
+        registerComponentBuiltins()
+        registerBlenderLibrary(version)
+        registerBlenderRegisteredRenderControlProfile(version)
+    }.freeze()
+    val capabilities = listOf("creative-core", "sarga.components", "sarga.blender", "sarga.runtime.blender")
+        .associateWith { version }
+    val catalogueContext = ComponentCatalogContext(capabilities, emptySet(), context.capacity, context.cancellation)
+    return ComponentCatalog.prepare(profileRegistry, catalogueContext).use { components ->
+        BlenderRegisteredRenderControlProfile.selected(
+            BlenderCatalog.prepare(components), ValueCodecContext(registry = profileRegistry),
+        )
+    }.also { selected ->
+        require(selected.basePin == BlenderCatalog.baseProfilePin(context.registry, BlenderNativeOperationIds.target)) {
+            "The active Blender profile differs from the SDK render-control profile base."
         }
     }
 }

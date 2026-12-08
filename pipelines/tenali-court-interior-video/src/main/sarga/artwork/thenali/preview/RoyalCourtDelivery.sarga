@@ -12,9 +12,10 @@ import aurora.dreamiverse.sarga.libraries.components.port.model.OutputPortKey
 import aurora.dreamiverse.sarga.libraries.components.port.model.OutputSelection
 import aurora.dreamiverse.sarga.libraries.components.port.model.PortContract
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentSchema
-import aurora.dreamiverse.sarga.libraries.components.schema.operation.ComponentCatalog
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentSchemas
 import aurora.dreamiverse.sarga.libraries.contracts.CreativeValue
 import aurora.dreamiverse.sarga.libraries.core.references.model.InstanceRef
+import aurora.dreamiverse.sarga.libraries.core.registry.CreativeRegistry
 import aurora.dreamiverse.sarga.libraries.core.registry.TypeKey
 import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModelBuilder
 import aurora.dreamiverse.sarga.libraries.rendering.frames.schema.operation.RenderingContracts
@@ -44,15 +45,15 @@ import aurora.dreamiverse.sarga.libraries.video.timeline.timeline.model.*
  * the original frames 1 through 144, in order, to a 12-second video with no soundtrack.
  */
 internal fun CreativeModelBuilder.addRoyalCourtDelivery(
-    catalog: ComponentCatalog,
+    registry: CreativeRegistry,
     frameSource: FrameSequenceArtifactSourceSchema,
     importedFrames: InstanceRef<FrameSequenceArtifactSourceDefinition>,
     clock: SceneClock,
     geometry: ImageGeometry,
 ) {
-    val timeline = catalog.videoSchema(VideoTimelineTypes.definition, VideoTimelineTypes.configuration)
-    val composition = catalog.videoSchema(VideoCompositionTypes.definition, VideoCompositionTypes.configuration)
-    val delivery = catalog.videoSchema(VideoDeliveryTypes.definition, VideoDeliveryTypes.configuration)
+    val timeline = registry.videoSchema(VideoTimelineTypes.definition, VideoTimelineTypes.configuration)
+    val composition = registry.videoSchema(VideoCompositionTypes.definition, VideoCompositionTypes.configuration)
+    val delivery = registry.videoSchema(VideoDeliveryTypes.definition, VideoDeliveryTypes.configuration)
 
     // Keep the accepted source numbers on their original clock and start the movie itself at zero.
     val edit = videoDomain("royal-court-edit")
@@ -139,11 +140,13 @@ internal fun CreativeModelBuilder.addRoyalCourtDelivery(
 
 /** Recover the installed schema's generic types after checking both of its exact type keys. */
 @Suppress("UNCHECKED_CAST")
-private fun <D : ComponentDefinition<C>, C : CreativeValue> ComponentCatalog.videoSchema(
+private fun <D : ComponentDefinition<C>, C : CreativeValue> CreativeRegistry.videoSchema(
     definition: TypeKey<D>, configuration: TypeKey<C>,
 ): ComponentSchema<D, C> {
-    val selected = schema(definition)
-    require(selected.configurationType == configuration)
+    val selected = requireNotNull(ComponentSchemas.registered(this, definition.id)) {
+        "The installed video schema ${definition.id} is missing."
+    }
+    require(selected.definitionType == definition && selected.configurationType == configuration)
     return selected as ComponentSchema<D, C>
 }
 
