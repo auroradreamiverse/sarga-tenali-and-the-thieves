@@ -83,14 +83,12 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.Orientati
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelAspect
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelWindow
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngColorMetadata
-import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngIntent
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngInterlace
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngLayout
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PngStorage
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderChannelId
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderChannelRole
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderChannelSpec
-import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderColorSpace
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderImageSpec
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderImageStorage
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderPassSemantic
@@ -116,7 +114,7 @@ class RoyalCourtVideoModel : CreativeModelProvider {
         val settings = BlenderSchemas.authoring(registry, BlenderRenderingSchema::class.java)
         val capabilities = listOf(
             "core", "language", "creative-core", "sarga.components", "sarga.rendering",
-            "sarga.runtime.media", "sarga.blender", "sarga.runtime.blender",
+            "sarga.runtime.media", "sarga.blender", "sarga.runtime.blender", "sarga.video", "sarga.audio",
         ).associateWith { scene.owner.exactVersion }
 
         // Match the source frame period exactly. Frame 1 is the beginning of the 12-second deliverable.
@@ -198,12 +196,13 @@ class RoyalCourtVideoModel : CreativeModelProvider {
 
                 // Pin the exact authored settings and beauty plane to the ordered frame range.
                 val sceneOutput = outputOf(sceneInstance, scene.scene, OutputSelection.Scalar)
-                val quality = renderingProfile("tour-quality", BlenderRenderingTypes.qualityProfile, BlenderRenderQualityProfile())
+                val quality = renderingProfile("tour-quality", BlenderRenderingTypes.qualityProfile,
+                    BlenderRenderQualityProfile(declareAgxSrgb = true))
                 val colorSource = BlenderRenderColor.sceneSource(sceneOutput)
                 val configuredProfile = BlenderRegisteredRenderControlProfile.selected(nativeCatalog, codecContext)
                 val expectedColor = BlenderRenderColor.expected(
                     requestedSettings, configuredProfile, quality, colorSource,
-                    RenderColorProfileSelection.None(), codecContext,
+                    RenderColorProfileSelection.None(), codecContext, declareAgxSrgb = true,
                 )
                 val definition = define("tour-render-definition", request.definitionType) {
                     BlenderRenderRequestDefinition(target = Default.Value(BlenderRenderTarget(
@@ -222,7 +221,8 @@ class RoyalCourtVideoModel : CreativeModelProvider {
                     )))
                     bind(request.scenes, InputBinding.FromOutput(sceneOutput))
                 }
-                addRoyalCourtFrameImport(frameSource, request, scene, intent, expectedColor)
+                val imported = addRoyalCourtFrameImport(frameSource, request, scene, intent, expectedColor)
+                addRoyalCourtDelivery(catalog, frameSource, imported, clock, intent.products.single().image.geometry)
             }
         }
     }
@@ -261,9 +261,9 @@ private fun tourFrameIntent(clock: SceneClock, resolution: NativeResolution, col
         ),
         color, ImageAlpha.Absent,
     )
-    val metadata = if (color.space is RenderColorSpace.Srgb) PngColorMetadata.Srgb(PngIntent.Perceptual)
-        else PngColorMetadata.DeclaredOnly()
-    val png = RenderImageStorage.Png(PngStorage(PngLayout.RGB, 8, PngInterlace.None, metadata, OrientationExpectation.AbsentIdentity()))
+    val png = RenderImageStorage.Png(PngStorage(
+        PngLayout.RGB, 8, PngInterlace.None, PngColorMetadata.DeclaredOnly(), OrientationExpectation.AbsentIdentity(),
+    ))
     val image = RenderImageSpec(ImageGeometry(window, window, PixelAspect(1, 1), ImageOrientation.Identity), listOf(plane), png)
     val mapping = RenderFrameMapping(clock.mapping.domain, clock.mapping.rate, clock.mapping.frameZero)
     return RenderIntent(

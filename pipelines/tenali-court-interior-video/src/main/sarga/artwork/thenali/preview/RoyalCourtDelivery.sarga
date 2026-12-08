@@ -1,0 +1,146 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.scene.scene.model.SceneClock
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.configure
+import aurora.dreamiverse.sarga.libraries.components.definition.model.ComponentDefinition
+import aurora.dreamiverse.sarga.libraries.components.definition.model.Default
+import aurora.dreamiverse.sarga.libraries.components.port.authoring.outputOf
+import aurora.dreamiverse.sarga.libraries.components.port.model.InputBinding
+import aurora.dreamiverse.sarga.libraries.components.port.model.InputPortKey
+import aurora.dreamiverse.sarga.libraries.components.port.model.OutputPortKey
+import aurora.dreamiverse.sarga.libraries.components.port.model.OutputSelection
+import aurora.dreamiverse.sarga.libraries.components.port.model.PortContract
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentSchema
+import aurora.dreamiverse.sarga.libraries.components.schema.operation.ComponentCatalog
+import aurora.dreamiverse.sarga.libraries.core.references.model.InstanceRef
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModelBuilder
+import aurora.dreamiverse.sarga.libraries.rendering.frames.schema.operation.RenderingContracts
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.model.FrameSequenceArtifactSourceDefinition
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.model.FrameSequenceArtifactSourceSchema
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageAlpha
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGeometry
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderPlaneId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RenderProductId
+import aurora.dreamiverse.sarga.libraries.rendering.images.sequence.model.RenderSequenceId
+import aurora.dreamiverse.sarga.libraries.video.delivery.composition.operation.VideoCompositionContracts
+import aurora.dreamiverse.sarga.libraries.video.delivery.delivery.model.*
+import aurora.dreamiverse.sarga.libraries.video.delivery.schema.model.VideoTypes
+import aurora.dreamiverse.sarga.libraries.video.delivery.timeline.operation.VideoTimelineContracts
+import aurora.dreamiverse.sarga.libraries.video.timeline.composition.model.*
+import aurora.dreamiverse.sarga.libraries.video.timeline.delivery.model.*
+import aurora.dreamiverse.sarga.libraries.video.timeline.processing.model.*
+import aurora.dreamiverse.sarga.libraries.video.timeline.profile.authoring.videoProfile
+import aurora.dreamiverse.sarga.libraries.video.timeline.profile.model.VideoWorkingColor
+import aurora.dreamiverse.sarga.libraries.video.timeline.signal.model.*
+import aurora.dreamiverse.sarga.libraries.video.timeline.source.model.RenderSequenceUse
+import aurora.dreamiverse.sarga.libraries.video.timeline.timeline.authoring.*
+import aurora.dreamiverse.sarga.libraries.video.timeline.timeline.model.*
+
+/**
+ * Declare the Royal Court movie from the exact imported PNG sequence. A single clip maps
+ * the original frames 1 through 144, in order, to a 12-second video with no soundtrack.
+ */
+internal fun CreativeModelBuilder.addRoyalCourtDelivery(
+    catalog: ComponentCatalog,
+    frameSource: FrameSequenceArtifactSourceSchema,
+    importedFrames: InstanceRef<FrameSequenceArtifactSourceDefinition>,
+    clock: SceneClock,
+    geometry: ImageGeometry,
+) {
+    val timeline = catalog.schema(VideoTimelineTypes.definition)
+    val composition = catalog.schema(VideoCompositionTypes.definition)
+    val delivery = catalog.schema(VideoDeliveryTypes.definition)
+
+    // Keep the accepted source numbers on their original clock and start the movie itself at zero.
+    val edit = videoDomain("royal-court-edit")
+    val movieTime = VideoTimeRange(videoPoint(edit, "0"), videoPoint(edit, "12"))
+    val movieFrames = VideoFrameRange(videoFrame(0), videoFrame(144))
+    val sourceFrames = VideoFrameRange(videoFrame(1), videoFrame(145))
+    val sourceTime = VideoTimeRange(clock.mapping.timeAt(videoFrame(1)), clock.mapping.timeAt(videoFrame(145)))
+
+    // Preserve the approved display values. Delivery packs them to limited-range Y′CbCr.
+    val working = VideoWorkingColor.Srgb
+    val processing = VideoVisualProcessing(
+        VideoOrientationPolicy.ApplyDeclared, VideoColorConversion.MatchWorking,
+        VideoImageRegion.FullDisplay(VideoMissingPixels.Reject),
+        VideoPlacement.NativeAt(VideoPixelPoint(0.0, 0.0)), VideoScalarAnimation.Constant(1.0),
+    )
+    val canvas = VideoCanvas(geometry, working, VideoBackground.Solid(0.0, 0.0, 0.0))
+    val clip = VideoClip(
+        VideoClipId("tour"),
+        VideoVisualSource.Sequence(
+            RenderSequenceUse("frameSequences", 0, RenderSequenceId("main"), RenderProductId("main"), RenderPlaneId("beauty")),
+            VideoSequencePresentation.SourceGrid(sourceFrames, VideoMissingFramePolicy.Reject),
+        ),
+        movieTime, VideoPlayback.Rate(sourceTime, VideoPlaybackDirection.Forward, VideoRateRatio(1)), processing,
+    )
+    val timelineDefinition = define("tour-timeline-definition", timeline.definitionType) {
+        VideoTimelineDefinition(
+            schedule = Default.Value(VideoPresentationSchedule.Cfr(videoMapping("royal-court-edit", "12"), movieFrames)),
+            canvas = Default.Value(canvas),
+            tracks = Default.Value(LargeSequence.of(VideoVisualTrack(VideoTrackId("picture"), listOf(clip), emptyList()))),
+        )
+    }
+    val timelineInstance = instantiate("tour-timeline", timelineDefinition)
+    configure("tour-timeline-config", timelineInstance, timeline) {
+        bind(tourInput(timeline, "frameSequences", RenderingContracts.sequences),
+            InputBinding.FromOutput(outputOf(importedFrames, frameSource.sequences, OutputSelection.Scalar)))
+    }
+
+    // The original command used -an. The composition and mux both omit audio.
+    val compositionDefinition = define("tour-composition-definition", composition.definitionType) {
+        VideoCompositionDefinition(timeline = Default.Value(VideoTimelineUse("timelines", 0, VideoTimelineId("main"))))
+    }
+    val compositionInstance = instantiate("tour-composition", compositionDefinition)
+    configure("tour-composition-config", compositionInstance, composition) {
+        bind(tourInput(composition, "timelines", VideoTimelineContracts.timelines), InputBinding.FromOutput(
+            outputOf(timelineInstance, tourOutput(timeline, "timelines", VideoTimelineContracts.timelines), OutputSelection.Scalar)))
+    }
+
+    // Match libx264's original constant quality, medium preset, yuv420p and fast-start MP4.
+    val container = VideoContainerSettings.Mp4(1000, 12288, true)
+    val signal = VideoSignalSpec(
+        geometry, VideoPixelEncoding.Ycbcr(8, VideoChromaSubsampling.S420),
+        H273Color(VideoPrimaries.Bt709, VideoTransfer.Srgb, VideoMatrix.Smpte170M, VideoRange.Limited, VideoChromaLocation.Left),
+        ImageAlpha.Absent, VideoScan.Progressive,
+    )
+    val x264 = VideoEncoding.X264(
+        H264Profile.High, H264Level("3.1"), VideoRateControl.ConstantQuality(18), VideoX26Preset.Medium,
+        VideoGop(250, VideoSceneCut.AlgorithmDefault, 3),
+    )
+    val pixels = VideoPixelConversion(
+        VideoPixelRangePolicy.Reject, VideoChromaFilter.BoxArea,
+        VideoEncodedAlphaPolicy.RequireOpaque, VideoZeroAlphaPolicy.DiscardHidden,
+    )
+    val encoder = videoProfile("tour-x264", VideoTypes.encoderProfile, VideoEncoderProfile(
+        VideoEncoderIdentity("thenali.royal-court-h264", 1),
+        LargeSequence.of(VideoEncoderAdmission(container, x264, signal, pixels, VideoCadenceKind.Cfr, LargeSequence.empty())),
+    ))
+    val profile = videoProfile("tour-mp4", VideoTypes.deliveryProfile, VideoDeliveryProfile(
+        VideoDeliveryPicture(canvas, processing), VideoDeliverySampling.Preserve, signal, x264, pixels, container,
+        VideoTimestampPolicy(VideoTimestampQuantization.Exact, VideoTimestampQuantization.Exact),
+        LargeSequence.empty(), encoder, VideoDeliveryMetadata(null, null),
+    ))
+    val deliveryDefinition = define("court-movie-definition", delivery.definitionType) {
+        VideoDeliveryDefinition(
+            composition = Default.Value(VideoCompositionUse("composition", 0, VideoCompositionId("main"))),
+            profile = Default.Value(profile),
+        )
+    }
+    val deliveryInstance = instantiate("court-movie", deliveryDefinition)
+    configure("court-movie-config", deliveryInstance, delivery) {
+        bind(tourInput(delivery, "composition", VideoCompositionContracts.compositions), InputBinding.FromOutput(
+            outputOf(compositionInstance, tourOutput(composition, "compositions", VideoCompositionContracts.compositions), OutputSelection.Scalar)))
+    }
+}
+
+/** Select the exact declared input from the installed Video schema. */
+@Suppress("UNCHECKED_CAST")
+private fun <D : ComponentDefinition<*>, T : Any> tourInput(schema: ComponentSchema<D, *>, id: String, contract: PortContract<T>) =
+    schema.inputs.single { it.key.id == id && it.key.contract === contract }.key as InputPortKey<D, T>
+
+/** Select the exact declared output from the installed Video schema. */
+@Suppress("UNCHECKED_CAST")
+private fun <D : ComponentDefinition<*>, T : Any> tourOutput(schema: ComponentSchema<D, *>, id: String, contract: PortContract<T>) =
+    schema.outputs.single { it.key.id == id && it.key.contract === contract }.key as OutputPortKey<D, T>
