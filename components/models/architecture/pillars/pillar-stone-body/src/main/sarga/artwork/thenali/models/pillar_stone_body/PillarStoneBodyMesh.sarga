@@ -1,0 +1,100 @@
+package artwork.thenali.models.pillar_stone_body
+
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+internal val stoneBodySpace = CoordinateSpaceId("local")
+private data class SquareRing(val halfWidth: Double, val halfDepth: Double, val z: Double)
+private data class Recess(val halfWidth: Double, val front: Double, val back: Double, val bottom: Double, val top: Double)
+
+/**
+ * Build the exact source face stream. Adjacent equal profile rings share one
+ * vertex ring, and recesses replace only the complete containing side span.
+ */
+internal fun pillarStoneBodyMesh(values: Measurements, schema: PillarStoneBodySchema): MeshData {
+    val sides = Math.toIntExact(values[schema.ringVertices].value)
+    val rings = mutableListOf<SquareRing>()
+    val s = schema.sectionFields
+    for (row in values[schema.profile].value) {
+        val ends = listOf(
+            SquareRing(row.get(s.startWidth).inMeters() / 2.0, row.get(s.startDepth).inMeters() / 2.0, row.get(s.start).inMeters()),
+            SquareRing(row.get(s.endWidth).inMeters() / 2.0, row.get(s.endDepth).inMeters() / 2.0, row.get(s.end).inMeters()),
+        )
+        for (ring in ends) if (rings.lastOrNull() != ring) rings.add(ring)
+    }
+
+    val r = schema.recessFields
+    val recesses = values[schema.recesses].value.map { row ->
+        val front = -row.get(r.frameWidth).inMeters() / 2.0
+        val bottom = row.get(r.base).inMeters()
+        Recess(row.get(r.width).inMeters() / 2.0, front, front + row.get(r.depth).inMeters(),
+            bottom, bottom + row.get(r.height).inMeters())
+    }
+
+    val points = mutableListOf<Point3>()
+    fun point(x: Double, y: Double, z: Double) = Point3.meters(stoneBodySpace, x, y, z)
+    for ((x, y, z) in rings) {
+        points.add(point(-x, -y, z))
+        points.add(point(x, -y, z))
+        points.add(point(x, y, z))
+        points.add(point(-x, y, z))
+    }
+
+    val polygons = mutableListOf<Face>()
+    fun face(corners: List<Int>) { polygons.add(Face(corners, 0, FaceShade.Flat)) }
+    face((0 until sides).reversed().toList())
+    face((points.size - sides until points.size).toList())
+
+    for (level in 0 until rings.lastIndex) {
+        val recess = recesses.firstOrNull { rings[level].z < it.bottom && rings[level + 1].z > it.top }
+        for (side in 0 until sides) {
+            val nextSide = (side + 1) % sides
+            val lower = level * sides
+            val upper = lower + sides
+            val outer = listOf(lower + side, lower + nextSide, upper + nextSide, upper + side)
+            if (recess == null) {
+                face(outer)
+                continue
+            }
+
+            // Place both four-vertex loops in face order, retaining the source quarter-turn arithmetic.
+            val offset = points.size
+            val angle = side * PI / 2.0
+            val cosine = cos(angle)
+            val sine = sin(angle)
+            val w = recess.halfWidth
+            for (y in listOf(recess.front, recess.back)) {
+                points.add(point(-w * cosine - y * sine, -w * sine + y * cosine, recess.bottom))
+                points.add(point(w * cosine - y * sine, w * sine + y * cosine, recess.bottom))
+                points.add(point(w * cosine - y * sine, w * sine + y * cosine, recess.top))
+                points.add(point(-w * cosine - y * sine, -w * sine + y * cosine, recess.top))
+            }
+
+            val inner = offset
+            val back = offset + sides
+            for (edge in 0 until sides) {
+                val nextEdge = (edge + 1) % sides
+                face(listOf(outer[edge], outer[nextEdge], inner + nextEdge, inner + edge))
+                face(listOf(inner + edge, inner + nextEdge, back + nextEdge, back + edge))
+            }
+            face((back until back + sides).toList())
+        }
+    }
+
+    val store = requireNotNull(DescriptorRowAccess.context(values).storage)
+    return meshData(store, stoneBodySpace) {
+        vertices(points.size.toLong()) { points[Math.toIntExact(it)] }
+        edges(0L) { error("The stone profile supplies polygons only.") }
+        faces(polygons.size.toLong()) { polygons[Math.toIntExact(it)] }
+    }
+}

@@ -1,51 +1,105 @@
 package artwork.thenali.models.pillar_stone_body
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.WeightedNormalSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 
-// [TEN053-01] Exact schema/identity and both explicit operation choices.
+internal const val stoneBodyId = "tenali-court-pillar-stone-body"
+internal const val stoneBodyVersion = "1.0.0"
+internal const val stoneBodyExtension = "artwork.thenali.court-pillar-stone-body"
+private const val stoneBodyEntity = "tenali.pillar.stone_body"
+private const val stoneBodyName = "Tenali pillar shared stone core"
+private const val stoneMeshName = "continuous_square_stone_body"
+
+/**
+ * Publish one continuous stone casting used in both ends of the pillar.
+ * The ornament panels fit the carved recesses in this mesh as separate components.
+ */
 class PillarStoneBody : ArtistBlenderComponent<PillarStoneBodySchema>(PillarStoneBodySchema::class) {
-    override val identity = ComponentIdentity("tenali-court-pillar-stone-body", "1.0.0")
-    private val material = materialInput("stone", source = ComponentOutputRef("tenali-stone-material", "1.0.0", "material"), cardinality = Cardinality.exactly(1L))
-    private val sourceImage = inputPort("approved-source-0", SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/tenali-stone-vein-texture/board-6-B986E.png")), cardinality = Cardinality.exactly(1L))
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
-    // [TEN053-02] Native owner identity and full parameter provenance remain independent of geometry construction.
-    private val root = componentRoot(from(schema.name), roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)), snapshot,
-        snapshotProperty("aurora_geometry_profile_json", SchemaSelection("values.geometry.profile"), ConfigurationFormat.JSON)))
-    // [TEN053-04] Object identity, role, region and exact saved Material ownership are declared once.
-    private val bodyRole = role("body", nativeName = constant("continuous_square_stone_body"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId) + constant(".continuous_square_stone_body")),
-        property("aurora_role", NativeMetadataType.Text, constant("continuous_square_stone_body")),
-        property("aurora_material_region", NativeMetadataType.Text, constant("stone"))))
-    private val result = output("stone_body", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.pillar.stone_body")), cardinality = Cardinality.exactly(1L))
+    val in_stone = materialInput("stone")
+    private val root = role(stoneBodyEntity, stoneBodyName)
+    val out_stone_body = collectionOutput("stone_body", root)
+    private val entity = constant("$stoneBodyEntity.$stoneMeshName")
+    private val member = declareRoleFamily(roleFamily("stone-body-member", constant(1L), indexBindings {
+        roleRow(entity, constant(stoneMeshName), roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant(stoneBodyId)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, entity),
+            property("aurora_role", NativeMetadataType.Text, constant(stoneMeshName)),
+            property("aurora_material_region", NativeMetadataType.Text, constant("stone")),
+        ), dataName = constant(stoneMeshName))
+    }), out_stone_body.key, NativeKind.OBJECT)
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val profile = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_geometry_profile_json"), FieldPath.parse("/values/geometry/profile"), ConfigurationFormat.JSON,
+    ))
+
+    /** Append the saved stone, preserve the section profile, and add the two editable native modifiers in order. */
     override fun buildChoice() = artistBuild {
-        // [TEN053-03] Exact independent material binding identity/version/entity checks remain active.
-        requireSources(measurements.settings(schema.materialRequirements))
-        require(measurements.value(schema.materialRegion) == text("stone"))
-        // [TEN053-05] [TEN053-08] [TEN053-09] SDK owns ordered rings, exact adjacent dedup and framed pocket topology.
-        val body = create(solids.rectangularSkin(measurements.settings(schema.body)), bodyRole)
-        // [TEN053-06] Original named angle bevel and keep-sharp weighted normal remain unapplied.
-        details.bevel(body, measurements.settings(schema.edge))
-        // [TEN053-07] The unused generic source cube helper is retired; no cube is introduced into this body.
-        appearance.assign(body, input(material), MaterialAssignmentSpec.AllChildrenOneSlot)
-        output(result, assemblies.group(root, body))
+        require(measurements[schema.entity].value == stoneBodyEntity && measurements[schema.name].value == stoneBodyName)
+        val fields = schema.materialFields
+        val binding = measurements[schema.material].value.single()
+        require(binding.get(fields.input) == "stone" && binding.get(fields.region) == "stone")
+
+        val key = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val stone = assets.namedMaterial(NamedMaterialLoadSpec(
+            ArtistValues.literal(binding.get(fields.input)), ArtistValues.literal("Tenali pillar cream-white stone"),
+            ArtistValues.literal(binding.get(fields.component)), ArtistValues.literal(binding.get(fields.version)),
+            ArtistValues.literal(binding.get(fields.entity)), key,
+        )).value
+
+        val collection = assemblies.collection(root)
+        assemblies.applyProperties(collection, roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant(stoneBodyId)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, constant(stoneBodyEntity)),
+            snapshot, profile,
+        ))
+        val body = createMesh(pillarStoneBodyMesh(measurements, schema), stoneBodySpace,
+            member.at(measurements, 0L), collection, stone)
+
+        details.bevel(body, BevelSpec(measurements[schema.edgeRadius], measurements[schema.bevelSegments],
+            limit = EdgeLimit.AngleDefault, name = ArtistValues.literal("Measured edge radius"),
+            hardenNormals = ArtistValues.literal(true)))
+        details.weightedNormals(body, WeightedNormalSpec(name = ArtistValues.literal("Preserve flat face normals"),
+            keepSharp = ArtistValues.literal(true)))
+
+        output(out_stone_body, assemblies.finishCollection(collection))
     }
-    // [TEN053-99] Exact owned stored-parameter capture, with no geometry-inverse claim.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Read the original construction values from the published stone collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }
