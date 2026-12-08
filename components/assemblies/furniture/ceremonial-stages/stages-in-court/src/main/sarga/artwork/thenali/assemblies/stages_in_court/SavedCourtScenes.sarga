@@ -1,0 +1,279 @@
+package artwork.thenali.assemblies.stages_in_court
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjections
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.authoring.blender.core.component.model.EntityRoleMember
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionBindingSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionInputs
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedParameterDigestCodec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedParameterDigestSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceAdmission
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceBundle
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceLoadSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourcesSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SourceArtifactRecordProjection
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyCountSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyPolicy
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyReportText
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyReportV1
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyStorageModeText
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyStorageSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.CollectionHolderSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedAssemblyOccurrence
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedAssemblyOccurrenceReport
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedGeometryCounts
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedSourceContactFramesReport
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedSourceLoadMode
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SceneUnitSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.StaticAssemblySceneOrdering
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.StaticAssemblySceneSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.StaticSavedAssemblyOutput
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.EntityRoleVisibility
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.blender.scene.scene.model.BlenderAssetTypes
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.libraries.components.port.model.PortCategory
+import aurora.dreamiverse.sarga.libraries.components.port.model.PortContract
+import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationParameterContracts
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AngleVector3
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantComparison
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativePlacementCheck
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTranslationSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementMethod
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
+import kotlin.reflect.KClass
+
+private val valuesPath = FieldPath.parse("/values")
+private val world = CoordinateSpaceId("world")
+private val parametersKey = MetadataKey.text("aurora_parameters_json")
+private val sourceEntityKey = MetadataKey.text("aurora_source_entity_id")
+private val sourceInputKey = MetadataKey.text("aurora_source_input_id")
+private val contactsKey = MetadataKey.text("contact_frames_json")
+
+/**
+ * Compose the project’s saved court scenes through the same Sarga static
+ * assembly operation. Concrete builders declare their exact inputs, roles and
+ * scene order. This owner applies the shared measured placement and keeps each
+ * independent child collection as a genuine native library instance.
+ */
+abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
+    schemaClass: KClass<S>,
+    private val componentId: String,
+    private val variants: List<String>,
+    private val sourceIds: List<String>,
+    private val occurrenceIds: List<String>,
+) : ArtistBlenderComponent<S>(schemaClass) {
+    private val inputsById = sourceIds.associateWith(::collectionInput)
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        parametersKey, valuesPath, ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val roots = variants.associateWith { name ->
+        val entity = "tenali.court.assembly.$name"
+        role(entity, name, identityProperties(entity) + roleProperties(
+            property("aurora_component_type", NativeMetadataType.Text, constant("assembly")),
+            property("variant", NativeMetadataType.Text, constant(name)),
+            property("saved_child_content_preserved", NativeMetadataType.Boolean, constant(true)),
+            property("saved_child_count", NativeMetadataType.Integer, constant(occurrenceIds.size.toLong())),
+            property("logical_geometry_identity_rule", NativeMetadataType.Text,
+                constant("Ordered saved placement identity path followed by the unchanged source entity identity.")),
+            property("curve_evaluation_count_rule", NativeMetadataType.Text, constant(
+                "Each owned Curve is also exposed as a generated Mesh component by Blender dependency-graph instance discovery. " +
+                    "Logical source geometry remains counted once per source entity.",
+            )),
+            snapshot,
+        ))
+    }
+    private val holders = variants.associateWith { name ->
+        occurrenceIds.associateWith { id ->
+            val entity = "tenali.court.assembly.$name.$id"
+            role(entity, "$name.$id", identityProperties(entity))
+        }
+    }
+    private val objects = variants.associateWith { name ->
+        occurrenceIds.associateWith { id ->
+            val entity = "tenali.court.assembly.$name.$id.instance"
+            role(entity, "$name.$id.instance", identityProperties(entity))
+        }
+    }
+    private val contract = PortContract(PortCategory.ASSET, FoundationParameterContracts.registered(BlenderAssetTypes.collections))
+
+    val collectionOutputs = variants.associateWith { name ->
+        val port = ports.output(name, contract, 1L, CardinalityMax.Finite(1L))
+        val root = EntityRoleMember.Native(roots.getValue(name), NativeKind.COLLECTION, EntityRoleVisibility.Export)
+        val members = occurrenceIds.flatMap { id ->
+            listOf(
+                EntityRoleMember.Native(holders.getValue(name).getValue(id), NativeKind.COLLECTION, EntityRoleVisibility.Closure),
+                EntityRoleMember.Native(objects.getValue(name).getValue(id), NativeKind.OBJECT, EntityRoleVisibility.Closure),
+            )
+        }
+
+        roleMembers(port, root, *members.toTypedArray())
+        artworkOutputKey(port) { ArtworkProjections(it).collection(contract) }
+    }
+
+    /**
+     * Admit the real current archives and measured source pins. Record the
+     * exact native instance poses, source contacts, and verified Mesh and
+     * Curve inventories before publishing each formal scene.
+     */
+    override fun buildChoice() = artistBuild {
+        files.backupVersions(0L)
+
+        val original = measurements.original()
+        val tolerance = original[schema.tolerance]
+        val context = DescriptorRowAccess.context(original)
+        val registry = requireNotNull(context.registry)
+
+        // Keep the original measured registration and the actual digest of
+        // the producing archive as independent parts of source admission.
+        val keys = schema.sourceKeys
+        val rows = original.rows(schema.sources)
+        require(rows.map { it.values[keys.input] } == sourceIds) { "Unexpected saved court scene sources." }
+        val geometryBySource = rows.associate { row ->
+            row.values[keys.input] to SavedGeometryCounts(row.values[keys.meshes], row.values[keys.curves])
+        }
+        val bindings = LargeSequence.inline(rows.map { row ->
+            fun text(field: SchemaField<String>) = DescriptorRowAccess.value(original, row.binding(field))
+            SavedCollectionBindingSpec(
+                text(keys.input), text(keys.component), text(keys.version), text(keys.output),
+                text(keys.collection), text(keys.entity), measurementId = text(keys.measurement),
+                logicalPath = text(keys.relativeBlend), parameterDigest = text(keys.parameters),
+                storageLogicalPath = text(keys.relativeBlend),
+            )
+        })
+
+        val unit = ArtistValues.literal(ScalarVector3(1.0, 1.0, 1.0), Types.scalarVector3, registry, context)
+        val determinant = LargeSequence.of(NativePlacementCheck.Determinant(
+            NativeDeterminantKind.Basis3, ArtistValues.scalar(1.0), ArtistValues.scalar(tolerance.value.inMeters()),
+            NativeDeterminantComparison.RejectOnlyGreaterV1,
+        ))
+        val fields = schema.occurrenceKeys
+        val plans = variants.map { name ->
+            val placements = original.rows(schema.occurrences.getValue(name))
+            require(placements.map { it.values[fields.id] } == occurrenceIds) { "Unexpected assembly order for $name." }
+
+            val authored = placements.map { row ->
+                val key = row.values[fields.input]
+                val id = row.values[fields.id]
+                val t = row.values[fields.translation]
+                val r = row.values[fields.rotation]
+                val scale = row.values[fields.scale]
+                require((0L..2L).all { scale[it].value == 1.0 }) { "Saved court scenes require unit scale." }
+
+                // Preserve both the original native Euler matrix and the
+                // ordered authoring record recorded next to the placed object.
+                val point = Point3(world, t[0L], t[1L], t[2L])
+                val euler = AngleVector3(ScalarVector3(r[0L].inDegrees(), r[1L].inDegrees(), r[2L].inDegrees()), AngleUnit.DEGREE)
+                val pose = PlacementSpec.SavedRigid(SavedRigidPlacementSpec(
+                    NativeTranslationSpec.Single(ArtistValues.literal(point, Types.point3, registry, context)),
+                    ArtistValues.literal(euler, Types.angleVector3, registry, context), unit,
+                    method = ArtistValues.literal(SavedRigidPlacementMethod.NativeTranslationEulerXYZV1),
+                )).withNativeChecks(determinant)
+                val rowSelection = original.selection(row.snapshot(ConfigurationFormat.JSONSortedKeys))
+                val snapshotText = SchemaSnapshots.sourceText(original, rowSelection,
+                    ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true)
+
+                SavedAssemblyOccurrence(
+                    DescriptorRowAccess.value(original, row.binding(fields.input)),
+                    holders.getValue(name).getValue(id), objects.getValue(name).getValue(id), pose,
+                    contacts = LargeSequence.empty(),
+                    report = SavedAssemblyOccurrenceReport(sourceEntityKey,
+                        AssemblyReportText(MetadataKey.text("aurora_child_instance_json"), ArtistValues.literal(snapshotText)),
+                        sourceInputKey, DescriptorRowAccess.value(original, row.binding(fields.id))),
+                    expectedGeometry = geometryBySource.getValue(key),
+                )
+            }
+
+            val expected = SavedGeometryCounts(
+                original[schema.meshes.getValue(name)].value, original[schema.curves.getValue(name)].value,
+            )
+            StaticSavedAssemblyOutput(
+                StaticAssemblySceneSpec(
+                    ArtistValues.literal(true), ArtistValues.literal("$name.static"),
+                    SceneUnitSpec(ArtistValues.scalar(1.0)), ArtistValues.literal(true),
+                    ordering = StaticAssemblySceneOrdering.FormalOutputOrder,
+                ),
+                CollectionHolderSpec(roots.getValue(name), LargeSequence.inline(authored)),
+                expectedGeometry = expected,
+            )
+        }
+
+        // Pack safe native libraries only when every file in their transitive
+        // closure fits Blender's signed limit. Keep the genuine relative
+        // dependencies exactly when a packed representation cannot hold them.
+        val counting = AssemblyCountSpec.LogicalSavedGeometryV1
+        val assembled = assemblies.staticSavedCollections(SavedSourcesSpec(
+            SavedCollectionInputs.of(*sourceIds.map { input(inputsById.getValue(it)) }.toTypedArray()),
+            bindings,
+            SavedSourceLoadSpec(
+                SavedSourceLoadMode.Link, SavedSourceBundle.ComponentVersionDigest, SavedSourceAdmission.ExactOutputRequiredDigest,
+                parameterSnapshot = SavedParameterDigestSpec(parametersKey, SavedParameterDigestCodec.PythonSortedCompactJsonUtf8V1),
+                originTolerance = tolerance, rejectKinds = LargeSequence.empty(),
+                temporarySceneLinks = ArtistValues.literal(false), updateAfterLinks = ArtistValues.literal(false),
+                records = SourceArtifactRecordProjection.BindingIdentityLogicalPath, counting = counting,
+            ),
+            AssemblyPolicy.SavedCollections(
+                counting = counting,
+                storage = AssemblyStorageSpec.PackExactOrRelative(ArtistValues.literal(2147483647L)),
+                report = AssemblyReportV1(
+                    MetadataKey.text("library_storage_mode"),
+                    MetadataKey.property(MetadataKey.propertyOwner, "preview_free_static_asset", ParameterContracts.boolean),
+                    MetadataKey.text("aurora_source_artifacts_json"),
+                    MetadataKey.property(MetadataKey.propertyOwner, "logical_source_mesh_count", ParameterContracts.long),
+                    MetadataKey.property(MetadataKey.propertyOwner, "logical_source_curve_count", ParameterContracts.long),
+                    MetadataKey.property(MetadataKey.propertyOwner, "expected_evaluated_mesh_instances", ParameterContracts.long),
+                    MetadataKey.property(MetadataKey.propertyOwner, "expected_evaluated_curve_instances", ParameterContracts.long),
+                    representation = AssemblyReportText(MetadataKey.text("representation"), ArtistValues.literal("native_saved_collection_instances")),
+                    storageModeText = AssemblyStorageModeText(ArtistValues.literal("packed"), ArtistValues.literal("relative_project_dependencies")),
+                    sourceContactFrames = SavedSourceContactFramesReport(contactsKey, contactsKey),
+                    logicalGeometryCounts = MetadataKey.text("saved_source_geometry_counts_json"),
+                    sourceCollectionNames = MetadataKey.text("source_collection_names_json"),
+                ),
+            ),
+        ), LargeSequence.inline(plans))
+
+        for ((index, name) in variants.withIndex()) {
+            val root = assembled.roots[index.toLong()]
+            require(root.sceneName == "$name.static") { "Unexpected completed court scene for $name." }
+            output(collectionOutputs.getValue(name), root.collection)
+        }
+    }
+
+    /** Recover the measurements using the first declared and owned output root. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.Role(roots.getValue(variants.first())), snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    /** Set the original stable entity and component identity on each authored role. */
+    private fun identityProperties(entity: String) = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, constant(entity)),
+        property("aurora_component_id", NativeMetadataType.Text, constant(componentId)),
+        property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
+    )
+}
