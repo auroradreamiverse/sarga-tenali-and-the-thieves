@@ -1,44 +1,164 @@
 package artwork.thenali.assemblies.pillar_upper_stone
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedSourceLoadMode
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedSourceSelection
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.CopiedSourceIdentitySpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.DestinationSourceNameSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionBindingSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionInputs
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCopyProfile
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectCopyHierarchy
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectCopySpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectNamingSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceAdmission
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceBundle
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceLoadSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourcesSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SourceArtifactRecordProjection
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AngleVector3
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTranslationSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementMethod
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
 
-/** Original identity, root name/entity and snapshot.
- * Exact declared child sources. Ordered measured placements
- * copy original objects with unchanged shared data and preserved saved world transforms.
- * SDK owns temporary-source cleanup; no project native instance engine.
- */
-// [TEN056-01] Bind the independently declared schema and both explicit operation choices.
+internal const val upperStoneComponent = "tenali-court-pillar-upper-stone"
+internal const val upperStoneVersion = "1.0.0"
+
+private val world = CoordinateSpaceId("world")
+private val ownerProperty = MetadataKey.text("aurora_component_id")
+private val entityProperty = MetadataKey.text("aurora_entity_id")
+private val sourceNames = linkedMapOf(
+    "stone_body" to "Tenali pillar shared stone core",
+    "top_band" to "Tenali pillar top_band",
+    "bottom_band" to "Tenali pillar bottom_band",
+    "lion_seat" to "Tenali pillar lion ledge with four integral curved supports",
+    "lion" to "Tenali court seated gold lion",
+    "upper_middle_relief" to "Tenali pillar upper single elephant floral relief",
+)
+private val valuesPath = FieldPath.parse("/values")
+
+/** Place the upper stone, rims, lion seat, four corner lions and four reliefs under the original collection. */
 class PillarUpperStone : ArtistBlenderComponent<PillarUpperStoneSchema>(PillarUpperStoneSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-pillar-upper-stone", "1.0.0")
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
-    // [TEN056-02] Preserve this assembly's measured name/entity and typed configuration snapshot.
-    private val root = componentRoot(from(schema.name), roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)), snapshot))
-    // [TEN056-03] Append exact saved child collections, require one declared entity and expose them for evaluation.
-    private val in_stone_body = modelInput("stone_body", source = ComponentOutputRef("tenali-court-pillar-stone-body", "1.0.0", "stone_body"), cardinality = Cardinality.exactly(1L))
-    private val in_top_band = modelInput("top_band", source = ComponentOutputRef("tenali-court-pillar-top-rim", "1.0.0", "top_band"), cardinality = Cardinality.exactly(1L))
-    private val in_bottom_band = modelInput("bottom_band", source = ComponentOutputRef("tenali-court-pillar-bottom-rim", "1.0.0", "bottom_band"), cardinality = Cardinality.exactly(1L))
-    private val in_lion_seat = modelInput("lion_seat", source = ComponentOutputRef("tenali-court-pillar-lion-seat", "1.0.0", "lion_seat"), cardinality = Cardinality.exactly(1L))
-    private val in_lion = modelInput("lion", source = ComponentOutputRef("tenali-court-pillar-lion", "1.0.0", "lion"), cardinality = Cardinality.exactly(1L))
-    private val in_upper_middle_relief = modelInput("upper_middle_relief", source = ComponentOutputRef("tenali-court-pillar-upper-elephant-tile", "1.0.0", "upper_middle_relief"), cardinality = Cardinality.exactly(1L))
-    private val result = output("upper_stone", ArtworkModel.contract, entities = listOf(NativeEntityId("tenali.pillar.upper_stone")), cardinality = Cardinality.exactly(1L))
+    val in_stone_body = collectionInput("stone_body")
+    val in_top_band = collectionInput("top_band")
+    val in_bottom_band = collectionInput("bottom_band")
+    val in_lion_seat = collectionInput("lion_seat")
+    val in_lion = collectionInput("lion")
+    val in_upper_middle_relief = collectionInput("upper_middle_relief")
+
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("sarga_pillar_upper_stone_configuration_json"), valuesPath, ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val root = role("upper-stone", roleRow(from(schema.entity), from(schema.name), roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entity)),
+        property("aurora_component_id", NativeMetadataType.Text, constant(upperStoneComponent)),
+        property("aurora_component_type", NativeMetadataType.Text, constant("assembly")),
+        snapshot,
+    )))
+    val out_upper_stone = collectionOutput("upper_stone", root)
+
     override fun buildChoice() = artistBuild {
-        // [TEN056-08] Dependency evaluation precedes saved world-matrix reads; shared geometry is never copied.
-        val assembled = create(assemblies.compose(measurements.settings(schema.assembly(root))), root)
-        // [TEN056-09] Remove only the temporary source links; all instance objects retain their shared saved data.
-        output(result, assembled)
+        val selected = measurements.original()
+        val rows = measurements.rows(schema.bindings)
+        val fields = schema.bindingKeys
+        require(rows.map { it.values.get(fields.input) }.toSet() == sourceNames.keys)
+        val bindings = LargeSequence.inline(rows.map { row ->
+            val input = DescriptorRowAccess.value(measurements, row.binding(fields.input))
+            SavedCollectionBindingSpec(input, DescriptorRowAccess.value(measurements, row.binding(fields.component)),
+                DescriptorRowAccess.value(measurements, row.binding(fields.version)), input,
+                ArtistValues.literal(sourceNames.getValue(input.value)),
+                DescriptorRowAccess.value(measurements, row.binding(fields.entity)),
+                measurementId = DescriptorRowAccess.value(measurements, row.binding(fields.measurement)))
+        })
+
+        // Append each admitted child once. The repeated lions and elephant reliefs
+        // share their saved data and retain their independent authored placements.
+        val sources = assets.savedCollections(SavedSourcesSpec(
+            SavedCollectionInputs.of(input(in_stone_body), input(in_top_band), input(in_bottom_band),
+                input(in_lion_seat), input(in_lion), input(in_upper_middle_relief)),
+            bindings, SavedSourceLoadSpec(
+                SavedSourceLoadMode.Append, SavedSourceBundle.PerBinding, SavedSourceAdmission.ExactOutputComputedDigest,
+                rejectKinds = LargeSequence.empty(), temporarySceneLinks = ArtistValues.literal(true),
+                updateAfterLinks = ArtistValues.literal(true), records = SourceArtifactRecordProjection.AdmittedIdentityAbsolutePath,
+                selection = SavedSourceSelection.FirstEntityInNativeOrder,
+            ),
+        ))
+        val collection = assemblies.collection(root)
+        val parameters = SchemaSnapshots.sourceText(selected, selected.selection(valuesPath),
+            ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true)
+        assemblies.applyProperties(collection, roleProperties(
+            property("aurora_parameters_json", NativeMetadataType.Text, constant(parameters)),
+        ))
+        val keys = schema.instanceKeys
+        val owner = ArtistValues.literal(upperStoneComponent)
+        val separator = ArtistValues.literal("__")
+        for (row in selected[schema.instances].value) {
+            val id = row.get(keys.id)
+            val actual = sources[row.get(keys.source)]
+            val identity = CopiedSourceIdentitySpec(
+                owner, ArtistValues.literal("${selected[schema.entity].value}.$id"), ArtistValues.literal("assembly"),
+                ownerProperty, entityProperty, MetadataKey.text("aurora_component_type"),
+                MetadataKey.text("aurora_source_entity_id"), MetadataKey.text("aurora_source_component_id"), ArtistValues.literal("."),
+            )
+            assets.copySavedObjects(actual, collection, SavedObjectCopySpec(
+                SavedObjectCopyHierarchy.FlattenAllObjects, pose(selected, row), identity, DestinationSourceNameSpec(separator, separator),
+                objectProperties = roleProperties(property("aurora_assembly_instance", NativeMetadataType.Text, constant(id))),
+                profile = SavedCopyProfile.WorldSharedDataV1,
+                naming = SavedObjectNamingSpec.PrefixedSource(ArtistValues.literal(id), separator),
+            ))
+        }
+
+        assets.releaseTemporarySceneLinks(sources)
+        output(out_upper_stone, assemblies.finishCollection(collection))
     }
-    // Explicit native metadata capture, with unchanged source-file authority.
-    // [TEN056-99] Observe the original owner-tagged stored parameter snapshot, with framework schema validation.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
+
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, ownerProperty),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
+
+    /** Let Blender compose translation followed by XYZ Euler rotation and scale from the original values. */
+    private fun pose(values: Measurements, measured: ConfigurationRecord): PlacementSpec {
+        val keys = schema.instanceKeys
+        val context = DescriptorRowAccess.context(values)
+        val registry = requireNotNull(context.registry)
+        val p = measured.get(keys.position)
+        val r = measured.get(keys.rotation)
+        val s = measured.get(keys.scale)
+        return PlacementSpec.SavedRigid(SavedRigidPlacementSpec(
+            NativeTranslationSpec.Single(ArtistValues.literal(Point3(world, p[0L], p[1L], p[2L]), Types.point3, registry, context)),
+            ArtistValues.literal(AngleVector3(ScalarVector3(r[0L].inDegrees(), r[1L].inDegrees(), r[2L].inDegrees()), AngleUnit.DEGREE),
+                Types.angleVector3, registry, context),
+            ArtistValues.literal(ScalarVector3(s[0L].value, s[1L].value, s[2L].value), Types.scalarVector3, registry, context),
+            method = ArtistValues.literal(SavedRigidPlacementMethod.NativeTranslationEulerXYZV1),
+        ))
     }
 }
