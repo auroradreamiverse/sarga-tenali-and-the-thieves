@@ -1,0 +1,94 @@
+package artwork.thenali.models.wall_shell
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupStep
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.NativeSegmentsBevelSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+
+private val wallSpace = CoordinateSpaceId("local")
+private val outward = TopologyCleanupSpec(LargeSequence.of(TopologyCleanupStep.RecalculateExterior()))
+
+/**
+ * Transfer indexed geometry, face regions and role metadata through the
+ * installed Blender artwork operations. Profiles keep their editable arris.
+ */
+internal class WallShellArtwork(
+    private val art: BlenderArtwork,
+    private val schema: WallShellMeasurements,
+    private val root: OwnedCollectionRef,
+    private val stone: ArtworkMaterial,
+    private val members: RoleFamily,
+) {
+    private val values = art.measurements
+    private val storage = requireNotNull(DescriptorRowAccess.context(values).storage)
+    private val reveal = NativeName(values[schema.revealName].value)
+    private val bevel = values.settings(NativeSegmentsBevelSpec.bind(
+        from(schema.arris), nativeIntegerBindingFromLong(constant(2L)),
+        limit = EdgeLimit.Angle.bind(constant(Angle.degrees(45.0))),
+        name = constant("Owned measured stone arris"),
+    ))
+
+    /** Construct the civil masonry and preserve its one-based opening-index mesh channel. */
+    suspend fun masonry(openings: List<ShellOpening>, properties: RoleProperties, dataProperties: RoleProperties) {
+        val pitch = values[schema.coursePitch].value
+        val dimensions = ShellMasonry(
+            values[schema.length].value.inMeters(), values[schema.height].value.inMeters(),
+            values[schema.thickness].value.inMeters(), pitch[0L].inMeters(), pitch[1L].inMeters(),
+            values[schema.mortarJoint].value.inMeters(), values[schema.mortarRecess].value.inMeters(),
+            values[schema.endRebate].value.inMeters(),
+        )
+        require(dimensions.pitchU > 0.0 && dimensions.pitchZ > 0.0 && dimensions.joint > 0.0 &&
+            dimensions.recess >= 0.0 && dimensions.depth > dimensions.recess)
+        val geometry = masonryGeometry(dimensions, openings, storage::checkActive)
+        val wall = art.createMesh(capture(geometry), wallSpace, members.at(values, 0L), root,
+            listOf(stone), properties, dataProperties)
+        art.topology.cleanup(wall, outward)
+    }
+
+    /** Recalculate each extruded profile's normals before attaching its unapplied angle bevel. */
+    suspend fun profile(profile: WallProfile, ordinal: Long) {
+        val geometry = shellProfile(profile.left, profile.right, profile.section)
+        val created = art.createMesh(capture(geometry), wallSpace, members.at(values, ordinal), root, stone)
+        val oriented = art.topology.cleanup(created, outward).objects.single()
+        art.details.bevel(oriented, bevel)
+    }
+
+    private fun capture(geometry: ShellGeometry) = meshData(storage, wallSpace) {
+        vertices(geometry.points.size.toLong()) { index ->
+            val p = geometry.points[Math.toIntExact(index)]
+            // Blender stores the same rounding of each native point when from_pydata writes its mesh.
+            Point3(wallSpace, Length.meters(p.x.toFloat().toDouble()), Length.meters(p.y.toFloat().toDouble()),
+                Length.meters(p.z.toFloat().toDouble()))
+        }
+        edges(0L) { error("The SDK derives the edges from the supplied polygon loops.") }
+        faces(geometry.faces.size.toLong()) { index -> Face(geometry.faces[Math.toIntExact(index)], 0, FaceShade.Flat) }
+        geometry.regions?.let { regions ->
+            val region = LargeSequence.borrowed(regions.size.toLong(), storage::checkActive) { index ->
+                regions[Math.toIntExact(index)]
+            }
+            attributes(1L) { TypedAttribute(reveal, AttributeDomain.FACE, AttributeValues.Ints(region), reveal) }
+        }
+    }
+}

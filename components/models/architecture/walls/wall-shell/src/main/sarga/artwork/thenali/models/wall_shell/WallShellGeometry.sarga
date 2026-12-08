@@ -1,0 +1,146 @@
+package artwork.thenali.models.wall_shell
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+import kotlin.math.ceil
+
+/** Authored opening controls in metres, with its source order retained by the caller. */
+internal data class ShellOpening(
+    val id: String,
+    val tier: String,
+    val centre: Double,
+    val width: Double,
+    val low: Double,
+    val high: Double,
+) {
+    val left get() = centre - width / 2.0
+    val right get() = centre + width / 2.0
+}
+
+/** Indexed wall geometry and the optional ordered native face reveal values. */
+internal data class ShellGeometry(val points: List<Vec3>, val faces: List<List<Int>>, val regions: List<Int>? = null)
+
+internal data class ShellStation(val y: Double, val z: Double)
+
+/** The measured dimensions that define the civil mesh's stations and independent inset faces. */
+internal data class ShellMasonry(
+    val length: Double,
+    val height: Double,
+    val depth: Double,
+    val pitchU: Double,
+    val pitchZ: Double,
+    val joint: Double,
+    val recess: Double,
+    val endRebate: Double,
+)
+
+/**
+ * Build the same rectangular grid as the native source. Opening edges and
+ * joint edges become stations, so only real boundaries receive reveal faces.
+ * The front carries the joint recess. The back carries the two end rebates.
+ */
+internal fun masonryGeometry(wall: ShellMasonry, openings: List<ShellOpening>, active: () -> Unit): ShellGeometry {
+    // Every native station is present even where it crosses an opening or a rebate edge.
+    fun stations(extent: Double, pitch: Double, extra: List<Double>): List<Double> {
+        val positions = (extra + listOf(0.0, extent)).toSortedSet()
+        for (index in 1 until Math.toIntExact(ceil(extent / pitch).toLong())) {
+            active()
+            val centre = index * pitch
+            for (value in listOf(centre - wall.joint / 2.0, centre, centre + wall.joint / 2.0)) {
+                if (value > 0.0 && value < extent) positions.add(value)
+            }
+        }
+        return positions.toList()
+    }
+
+    val xs = stations(wall.length, wall.pitchU,
+        listOf(wall.endRebate, wall.length - wall.endRebate) + openings.flatMap { listOf(it.left, it.right) })
+    val zs = stations(wall.height, wall.pitchZ, openings.flatMap { listOf(it.low, it.high) })
+    val filled = Array(xs.lastIndex) { column ->
+        active()
+        val x = midpoint(xs[column], xs[column + 1])
+        BooleanArray(zs.lastIndex) { row ->
+            val z = midpoint(zs[row], zs[row + 1])
+            openings.none { abs(x - it.centre) < it.width / 2.0 && z > it.low && z < it.high }
+        }
+    }
+
+    val indices = IntArray(Math.multiplyExact(Math.multiplyExact(xs.size, zs.size), 2)) { -1 }
+    val points = ArrayList<Vec3>()
+    val faces = ArrayList<List<Int>>()
+    val regions = ArrayList<Int>()
+    fun contains(column: Int, row: Int) = column in filled.indices && row in 0 until zs.lastIndex && filled[column][row]
+    fun reveal(x: Double, z: Double) = openings.indexOfFirst {
+        x >= it.left - 1e-7 && x <= it.right + 1e-7 && z >= it.low - 1e-7 && z <= it.high + 1e-7
+    } + 1
+
+    // Resolve shared vertices on first use in the same order as the source face traversal.
+    fun vertex(column: Int, row: Int, side: Int): Int {
+        val key = 2 * (column * zs.size + row) + side
+        val existing = indices[key]
+        if (existing >= 0) return existing
+        val x = xs[column]
+        val z = zs[row]
+        val dx = x % wall.pitchU
+        val dz = z % wall.pitchZ
+        val jointDistance = minOf(dx, wall.pitchU - dx, dz, wall.pitchZ - dz)
+        val y = if (side == 0) {
+            wall.recess * maxOf(0.0, 1.0 - jointDistance / (wall.joint / 2.0))
+        } else {
+            wall.depth - maxOf(0.0, wall.endRebate - minOf(x, wall.length - x))
+        }
+        return points.size.also {
+            indices[key] = it
+            points.add(Vec3(x, y, z))
+        }
+    }
+
+    fun face(a: Int, b: Int, c: Int, d: Int, region: Int = 0) {
+        faces.add(listOf(a, b, c, d))
+        regions.add(region)
+    }
+
+    for (column in filled.indices) {
+        active()
+        for (row in 0 until zs.lastIndex) {
+            if (!contains(column, row)) continue
+            val a = vertex(column, row, 0)
+            val b = vertex(column + 1, row, 0)
+            val c = vertex(column + 1, row + 1, 0)
+            val d = vertex(column, row + 1, 0)
+            val e = vertex(column, row, 1)
+            val h = vertex(column, row + 1, 1)
+            val g = vertex(column + 1, row + 1, 1)
+            val f = vertex(column + 1, row, 1)
+            face(a, b, c, d)
+            face(e, h, g, f)
+            val x = midpoint(xs[column], xs[column + 1])
+            val z = midpoint(zs[row], zs[row + 1])
+            if (!contains(column - 1, row)) face(a, d, h, e, reveal(xs[column], z))
+            if (!contains(column + 1, row)) face(b, f, g, c, reveal(xs[column + 1], z))
+            if (!contains(column, row - 1)) face(a, e, f, b, reveal(x, zs[row]))
+            if (!contains(column, row + 1)) face(d, c, g, h, reveal(x, zs[row + 1]))
+        }
+    }
+    return ShellGeometry(points, faces, regions)
+}
+
+/** Remove only consecutive or closing repeats and retain the original extrusion face order. */
+internal fun shellProfile(left: Double, right: Double, profile: List<ShellStation>): ShellGeometry {
+    val cleaned = profile.filterIndexed { index, point -> index == 0 || point != profile[index - 1] }
+    val section = if (cleaned.first() == cleaned.last()) cleaned.dropLast(1) else cleaned
+    val count = section.size
+    require(count >= 3 && left < right)
+    val points = listOf(left, right).flatMap { x -> section.map { Vec3(x, it.y, it.z) } }
+    val faces = buildList {
+        add((0 until count).reversed().toList())
+        add((count until 2 * count).toList())
+        for (index in section.indices) {
+            val next = (index + 1) % count
+            add(listOf(index, next, next + count, index + count))
+        }
+    }
+    return ShellGeometry(points, faces)
+}
+
+internal fun midpoint(a: Double, b: Double) = (a + b) / 2.0
