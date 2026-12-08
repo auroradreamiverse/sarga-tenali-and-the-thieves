@@ -1,183 +1,184 @@
 package artwork.thenali.models.roof_blue_panel
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.files.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.WeightedNormalSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RectangleSide
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
+import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.operation.RenderingSourceContracts
 
-// Published painted-panel recipes and typed native assignments; static draft, no native equivalence claim.
-// [TEN063-01] Exact original class ports and source-file resources.
+internal const val bluePanelId = "tenali-court-roof-blue-panel"
+internal const val bluePanelVersion = "1.0.0"
+internal const val bluePanelExtension = "artwork.thenali.court-roof-blue-panel"
+private const val approvedBluePanel =
+    "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_blue_panel.png"
+
+private const val backingName = "continuous_painted_backing"
+private val panelNames = listOf("blue_panel_standard", "blue_panel_compact", "blue_panel_extended")
+private fun panelEntity(name: String) = "tenali.roof.model.$name"
+
+/** Declare the backing, followed by every trim layer in the native four-side order. */
+private fun bluePanelParts(name: String, schema: RoofBluePanelSchema) = RoleFamily("$name-parts", { values ->
+    val layers = values[schema.trimLayers].value
+    val fields = schema.trimFields
+    val sides = RectangleSide.entries.size.toLong()
+    val members = 1L + sides * layers.count
+    val seed = indexBindings { roleRow(constant("panel-seed"), constant("panel-seed")) }
+
+    DescriptorRowAccess.indexed(constant(members), seed)(values).mapIndexedValues { index, _ ->
+        val layer = if (index == 0L) null else layers[(index - 1L) / sides]
+        val part = if (layer == null) backingName else "${layer.get(fields.name)}_${(index - 1L) % sides}"
+        val region = layer?.get(fields.region) ?: "timber"
+        val entity = constant("${panelEntity(name)}.$part")
+
+        roleRow(entity, constant(part), roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, entity),
+            property("aurora_component_id", NativeMetadataType.Text, constant(bluePanelId)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_role", NativeMetadataType.Text, constant(part)),
+            property("aurora_material_region", NativeMetadataType.Text, constant(region)),
+        ), dataName = constant(part))
+    }
+}, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
+
+/**
+ * Build all three measured blue medallion panels. Each collection owns one
+ * continuous painted backing and each of the actual mitred trim prisms.
+ */
 class RoofBluePanel : ArtistBlenderComponent<RoofBluePanelSchema>(RoofBluePanelSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-roof-blue-panel", "1.0.0")
-    val in_timber = input(
-        "timber",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-timber-material", "1.0.0", "timber_material"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_gilt = input(
-        "gilt",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_paint_blue_standard = input(
-        "paint_blue_standard",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-painted-timber-material", "1.0.0", "paint_blue_standard"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_paint_blue_compact = input(
-        "paint_blue_compact",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-painted-timber-material", "1.0.0", "paint_blue_compact"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_paint_blue_extended = input(
-        "paint_blue_extended",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-painted-timber-material", "1.0.0", "paint_blue_extended"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_blue_panel_standard = output(
-        "blue_panel_standard",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.roof.model.blue_panel_standard")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_blue_panel_compact = output(
-        "blue_panel_compact",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.roof.model.blue_panel_compact")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_blue_panel_extended = output(
-        "blue_panel_extended",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.roof.model.blue_panel_extended")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val collectionOutputs = mapOf(
-        "blue_panel_standard" to out_blue_panel_standard,
-        "blue_panel_compact" to out_blue_panel_compact,
-        "blue_panel_extended" to out_blue_panel_extended
-    )
-    val componentInputs = mapOf(
-        "timber" to in_timber,
-        "gilt" to in_gilt,
-        "paint_blue_standard" to in_paint_blue_standard,
-        "paint_blue_compact" to in_paint_blue_compact,
-        "paint_blue_extended" to in_paint_blue_extended
-    )
-    val in_source_0 = input(
-        "approved-source-0",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/tenali-court-roof-blue-painting-texture/approved_blue_panel.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-    private val parameterSnapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSONSortedKeys)
-    private val formalEntities = mapOf(
-        "blue_panel_standard" to "tenali.roof.model.blue_panel_standard",
-        "blue_panel_compact" to "tenali.roof.model.blue_panel_compact",
-        "blue_panel_extended" to "tenali.roof.model.blue_panel_extended")
+    val in_timber = materialInput("timber")
+    val in_gilt = materialInput("gilt")
+    val in_paint_blue_standard = materialInput("paint_blue_standard")
+    val in_paint_blue_compact = materialInput("paint_blue_compact")
+    val in_paint_blue_extended = materialInput("paint_blue_extended")
+
+    private val source = RenderingSourceContracts.images
+    val in_source_0 = artworkInputKey(
+        ports.input("approved-source-0", source, 1L, CardinalityMax.Finite(1L), setOf(BindingForm.EXISTING_RESOURCE)),
+        null, null,
+    ) { ArtworkProjection.resource(source) }
+
+    private val roots = panelNames.associateWith { role(panelEntity(it), it) }
+    val collectionOutputs = panelNames.associateWith { collectionOutput(it, roots.getValue(it)) }
+    val out_blue_panel_standard = collectionOutputs.getValue("blue_panel_standard")
+    val out_blue_panel_compact = collectionOutputs.getValue("blue_panel_compact")
+    val out_blue_panel_extended = collectionOutputs.getValue("blue_panel_extended")
+    private val members = panelNames.associateWith {
+        declareRoleFamily(bluePanelParts(it, schema), collectionOutputs.getValue(it).key, NativeKind.OBJECT)
+    }
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+
+    /** Admit the original reference bytes and saved materials before constructing the output collections. */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
-        // [TEN063-02] Original source values remain authoritative; [TEN063-03] every admitted source byte digest precedes material import.
-        for (reference in measurements.rows(schema.sourceReferences)) {
-            val source = when (reference.values[schema.sourceReferencesItemPath]) {
-                "_aurora_platform/storyboards/tenali-court-roof-and-ceiling/1.0.0/media/approved_blue_panel.png" -> input(in_source_0)
-                else -> error("Image source is not an admitted component input: " + reference.values[schema.sourceReferencesItemPath])
-            }
-            requireSource(source, SourceExpectations(SpecList.of(SourceCheck.MetadataEquals(
-                ArtifactSourceKey.ContentSha256, reference.values[schema.sourceReferencesItemSha256]))))
+        val image = measurements[schema.sources].value.single()
+        val sourceFields = schema.sourceFields
+        require(image.get(sourceFields.path) == approvedBluePanel &&
+            input(in_source_0).single().contentPin.value == image.get(sourceFields.digest)) {
+            "The original blue panel reference does not match the admitted image."
         }
-        // [TEN063-04] EVERY named import is performed in original row order; only keyed lookup keeps the LAST duplicate id.
-        val materials = measurements.rows(schema.materialBindings).associate { binding ->
-            val sourceRecord = binding.binding(schema.materialBindingsItemSource)
-            val load = NamedMaterialLoadSpec.bind(
-                inputId = binding.binding(schema.materialBindingsItemId),
-                nativeName = binding.binding(schema.materialBindingsItemSourceOutput),
-                producerComponent = memberBinding(sourceRecord, schema.materialBindingsItemSourceComponent),
-                producerVersion = memberBinding(sourceRecord, schema.materialBindingsItemSourceVersion),
-                entity = constant("tenali.roof.material.") + binding.binding(schema.materialBindingsItemSourceOutput),
-                entityProperty = NativePropertyKey("aurora_entity_id"), method = NamedAppendProducerVersionEntityV1)
-            binding.values[schema.materialBindingsItemId] to assets.namedMaterial(measurements.settings(load))
+
+        val key = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val materialFields = schema.materialFields
+        val producerFields = materialFields.producerFields
+        val materials = measurements[schema.materials].value.associate { row ->
+            val producer = row.get(materialFields.producer)
+            val port = row.get(materialFields.input)
+            val name = row.get(materialFields.output)
+            port to assets.namedMaterial(NamedMaterialLoadSpec(
+                ArtistValues.literal(port), ArtistValues.literal(name),
+                ArtistValues.literal(producer.get(producerFields.component)), ArtistValues.literal(producer.get(producerFields.version)),
+                ArtistValues.literal("tenali.roof.material.$name"), key,
+            ))
         }
-        val built = mutableListOf<Pair<String, ArtworkModel>>()
-        for (variant in measurements.rows(schema.variants)) {
-            val eid = variant.binding(schema.variantsItemEntityId)
-            val paint = materials.getValue(variant.values[schema.variantsItemPaintInput])
-            // [TEN063-05] Actual direct saved group checks, original ordered zip/max strict predicate, BEFORE this root.
-            appearance.requireSourceGroup(paint, measurements.settings(schema.paintingRequirement, variant))
-            val root = assemblies.collection(role(eid, nativeName = variant.binding(schema.variantsItemName), properties = roleProperties(
-                property("aurora_entity_id", NativeMetadataType.Text, eid),
-                property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-roof-blue-panel")),
-                property("aurora_component_type", NativeMetadataType.Text, constant("model")), parameterSnapshot,
-                property("aurora_variant_json", NativeMetadataType.configurationRecord(ConfigurationFormat.JSONSortedKeys), variant.snapshot(ConfigurationFormat.JSONSortedKeys)))))
-            // [OWN-TEN063-01] Exact object-only entity/component/type/role/region; no version or data tags.
-            val backingName = constant("continuous_painted_backing")
-            val backingId = eid + constant(".continuous_painted_backing")
-            val backingRole = role(backingId, nativeName = backingName, dataName = backingName, properties = roleProperties(
-                property("aurora_entity_id", NativeMetadataType.Text, backingId),
-                property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-roof-blue-panel")),
+
+        val frames = RoofBluePanelControls(measurements, schema)
+        val timber = materials.getValue("timber").value
+        val variants = measurements.rows(schema.variants)
+        val fields = schema.variantFields
+        val trimFields = schema.trimFields
+        val normals = WeightedNormalSpec(ArtistValues.literal("Preserve mitred profile normals"), ArtistValues.literal(true))
+        val built = linkedSetOf<String>()
+        for (row in variants) {
+            val name = row.values[fields.name]
+            val entity = row.values[fields.entity]
+            require(entity == panelEntity(name) && built.add(name))
+            val paint = materials.getValue(row.values[fields.paintInput])
+            val variant = frames.variant(row)
+            appearance.requireSourceGroup(paint, frames.paintingRequirement(variant))
+
+            val collection = assemblies.collection(roots.getValue(name))
+            assemblies.applyProperties(collection, roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, constant(entity)),
+                property("aurora_component_id", NativeMetadataType.Text, constant(bluePanelId)),
                 property("aurora_component_type", NativeMetadataType.Text, constant("model")),
-                property("aurora_role", NativeMetadataType.Text, backingName),
-                property("aurora_material_region", NativeMetadataType.Text, constant("timber"))))
-            // [TEN063-07] Literal carrier; base slot0 BEFORE UV, then append paint slot1 to ONLY face0.
-            val backing = forms.panelBacking(measurements.settings(schema.backing, variant))
-            create(backing.withMaterials(materials["timber"] ?: paint, paint), backingRole, parent = root)
-            val railBindings = schema.rail(variant)
-            // [TEN063-06] [MESH-TEN063-01] Logical-coordinate UV; selected native transpose and Euler BEFORE link, unapplied.
-            // [TEN063-08] Every layer and four ordered sides creates one rail, then BOTH live modifiers even at width0.
-            for (layer in measurements.rows(schema.trimLayers)) {
-                val region = layer.values[schema.trimLayersItemMaterial]
-                val material = materials[region] ?: paint
-                val settings = measurements.settings(railBindings, layer)
+                snapshot,
+                snapshotProperty("aurora_variant_json", row.snapshot(ConfigurationFormat.JSONSortedKeys)),
+            ))
+
+            val family = members.getValue(name)
+            createMesh(frames.backing(variant), bluePanelSpace, family.at(measurements, 0L), collection,
+                listOf(timber, paint.value))
+
+            var ordinal = 1L
+            for (layer in measurements[schema.trimLayers].value) {
+                val region = layer.get(trimFields.region)
+                val rail = frames.rail(variant, layer)
+                val material = materials[region]?.value ?: paint.value
+                val bevel = frames.bevel(layer)
                 for (side in RectangleSide.entries) {
-                    val name = layer.binding(schema.trimLayersItemName) + constant("_" + side.ordinal)
-                    val id = eid + constant(".") + name
-                    val railRole = role(id, nativeName = name, dataName = name, properties = roleProperties(
-                        property("aurora_entity_id", NativeMetadataType.Text, id),
-                        property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-roof-blue-panel")),
-                        property("aurora_component_type", NativeMetadataType.Text, constant("model")),
-                        property("aurora_role", NativeMetadataType.Text, name),
-                        property("aurora_material_region", NativeMetadataType.Text, layer.binding(schema.trimLayersItemMaterial))))
-                    val rail = create(forms.mitredRail(settings, side).withMaterial(material), railRole, parent = root)
-                    details.bevel(rail, measurements.settings(schema.trimFinish, layer))
-                    details.weightedNormals(rail, measurements.settings(schema.profileNormals))
+                    val part = forms.mitredRail(rail, side).use {
+                        create(it.withMaterial(material), family.at(measurements, ordinal++), collection)
+                    }
+                    details.bevel(part, bevel)
+                    details.weightedNormals(part, normals)
                 }
             }
-            // [TEN063-09] Original late DEFAULT JSON physical list text and geometry statement, after all geometry/modifiers.
-            assemblies.applyProperties(root, roleProperties(
-                property("aurora_painting_field_m", NativeMetadataType.encodedField(schema.variantsItemPaintingFieldM, ConfigurationFormat.JSON), variant.binding(schema.variantsItemPaintingFieldM)),
-                property("aurora_geometry_ownership", NativeMetadataType.Text, constant("one complete blue medallion panel including slim inset trim; no broad structural perimeter beams"))))
-            built += variant.values[schema.variantsItemEntityId] to assemblies.finishCollection(root)
+
+            assemblies.applyProperties(collection, roleProperties(
+                property("aurora_painting_field_m", NativeMetadataType.encodedField(fields.paintingSize, ConfigurationFormat.JSON),
+                    row.binding(fields.paintingSize)),
+                property("aurora_geometry_ownership", NativeMetadataType.Text,
+                    constant("one complete blue medallion panel including slim inset trim; no broad structural perimeter beams")),
+            ))
+            output(collectionOutputs.getValue(name), assemblies.finishCollection(collection))
         }
-        // Preserve the original final single-match formal entity lookup; variant native names need not equal output names.
-        for ((name, port) in collectionOutputs)
-            output(port, built.single { it.first == formalEntities.getValue(name) }.second)
+        check(built == panelNames.toSet())
     }
-    // [TEN063-99] Observe the first owner-tagged truthy Collection snapshot, into the same selected file.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            parameterSnapshot, OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Restore the measured parameters from the source-owned collection snapshot. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }
