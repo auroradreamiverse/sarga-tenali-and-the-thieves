@@ -1,14 +1,22 @@
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
 
-// Tentative SDK authoring; no build or native execution is claimed.
 plugins { id("aurora.dreamiverse.sarga") }
+
+group = "artwork.thenali.components"
+version = "1.0.0"
 
 sarga {
     targets.register("components") {
         kind.set(TargetKind.LIBRARY)
-        apiLibraries.add(GradleLibraries.project(":components:support:architecture", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:support:geometry:ceremonial-stages", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:support:reference-images", "components"))
+        libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-entry-door-portal", "1.0.0"))
+        providerClass.set("artwork.thenali.assemblies.entry_door_portal.EntryDoorPortalProvider")
+        apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-portal-frame", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:models:architecture:doors", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:models:architecture:doors", "hardware"))
+        extensions.add(GradleExtensions.project("artwork.thenali.assemblies.entry_door_portal.EntryDoorPortalLibrary",
+            "artwork.thenali.court-entry-door-portal", "1.0.0"))
     }
 }
