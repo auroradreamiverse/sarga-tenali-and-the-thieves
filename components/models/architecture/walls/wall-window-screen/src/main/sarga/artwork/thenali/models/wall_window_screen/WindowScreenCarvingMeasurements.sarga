@@ -1,0 +1,200 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+internal val screenScalarPair = ListType(screenScalar, minimum = 2L, maximum = 2L)
+internal val screenScalarTriple = ListType(screenScalar, minimum = 3L, maximum = 3L)
+internal val screenScalarQuad = ListType(screenScalar, minimum = 4L, maximum = 4L)
+internal val screenLengthTriple = ListType(screenMetres, minimum = 3L, maximum = 3L)
+internal val screenSectionRows = ListType(screenScalarPair, minimum = 2L)
+private val rasterSize = ListType(screenCount, minimum = 2L, maximum = 2L)
+private val maskRows = ListType(ListType(IntegerType(0L, 1L), minimum = 1L), minimum = 1L)
+private val heightRows = ListType(ListType(screenMetres, minimum = 1L), minimum = 1L)
+
+internal fun LargeSequence<FiniteScalar>.scalarPoint() = ScreenPoint(this[0].value, this[1].value)
+internal fun LargeSequence<FiniteScalar>.scalarVector() = Vec3(this[0].value, this[1].value, this[2].value)
+internal fun LargeSequence<Length>.lengthVector() = Vec3(this[0].inMeters(), this[1].inMeters(), this[2].inMeters())
+
+internal fun <T : Any> ConfigurationRecord.optionalField(field: SchemaField<T>): T? = when (val presence = find(field)) {
+    is Presence.Present -> presence.value
+    Presence.Missing -> null
+}
+
+/** A measured closed leaf outline and its independent dome and edge relief. */
+class ScreenMeasuredLeaf : ConfigurationSchema() {
+    val name = required("name", screenText)
+    val outline = required("outline_px", ListType(screenScalarPair, minimum = 3L))
+    val height = required("relief_m", screenMetres)
+    val edge = required("edge_relief_m", screenMetres)
+    val power = required("dome_power", screenScalar)
+
+    init { metadata("composition") }
+}
+
+/** Shared cell representation of the orthographic carvings and camera-projected stone returns. */
+abstract class ScreenCarvingRaster : ConfigurationSchema() {
+    val size = required("columns_rows", rasterSize)
+    val cells = required("occupied_cells", maskRows)
+    val heights = required("front_relief_height_m", heightRows)
+    val backing = required("backing_thickness_m", screenMetres)
+    val maximum = required("maximum_relief_height_m", screenMetres)
+}
+
+/** Orthographic source-view basis, source identity and optional separately modelled leaves. */
+class ScreenCarving : ScreenCarvingRaster() {
+    private val leafType = RecordType(ScreenMeasuredLeaf::class)
+    internal val leafFields get() = leafType.schema
+
+    val digest = required("source_png_sha256", screenText)
+    val right = required("projection_right_xyz", screenScalarTriple)
+    val up = required("projection_up_xyz", screenScalarTriple)
+    val widthRatio = required("width_height_ratio", screenScalar)
+    val leaves = optional("sculpted_leaf_lobes", ListType(leafType))
+    val separateLeaves = optional("independent_leaf_geometry", BooleanType())
+
+    init {
+        metadata("source_crop_xyxy_px", "reference_projection_yaw_degrees", "construction", "foundation_relief_m",
+            "source_profile_coverage", "sculpted_petal_centre_fraction", "sculpted_petal_count")
+    }
+}
+
+/** Authored replacement values for an individually traced clerestory band motif. */
+class ScreenCarvingOverride : ConfigurationSchema() {
+    private val leafType = RecordType(ScreenMeasuredLeaf::class)
+    internal val leafFields get() = leafType.schema
+
+    val digest = optional("source_png_sha256", screenText)
+    val size = optional("columns_rows", rasterSize)
+    val cells = optional("occupied_cells", maskRows)
+    val heights = optional("front_relief_height_m", heightRows)
+    val widthRatio = optional("width_height_ratio", screenScalar)
+    val leaves = optional("sculpted_leaf_lobes", ListType(leafType))
+
+    init { metadata("source_crop_xyxy_px", "source_contour_authority") }
+}
+
+/** The measured camera intrinsics and exact basis of the return-face source view. */
+class ScreenProjectionCamera : ConfigurationSchema() {
+    val origin = required("camera_world_xyz_m", screenLengthTriple)
+    val right = required("right_xyz", screenScalarTriple)
+    val up = required("up_xyz", screenScalarTriple)
+    val forward = required("forward_xyz", screenScalarTriple)
+    val principal = required("principal_point_native_px", screenScalarPair)
+    val focal = required("focal_native_px", screenScalar)
+
+    init {
+        metadata("source_png_sha256", "source_grid_landmark_count", "grid_landmark_rms_native_px",
+            "grid_landmark_max_native_px", "registration")
+    }
+}
+
+/** The exact pixels and native contact plane of a measured head-return carving. */
+class ScreenPlaneCarving : ScreenCarvingRaster() {
+    private val cameraType = RecordType(ScreenProjectionCamera::class)
+    internal val cameraFields get() = cameraType.schema
+
+    val name = optional("name", screenText)
+    val camera = required("source_view_calibration", cameraType)
+    val normal = required("surface_plane_normal", screenScalarTriple)
+    val plane = required("surface_plane_constant_m", screenMetres)
+    val modelOffset = required("model_coordinate_offset_xyz_m", screenLengthTriple)
+    val crop = required("source_box_native_xyxy_px", screenScalarQuad)
+
+    init { metadata("construction", "leaf_outlines_normalized") }
+}
+
+/** Native outline plus the exact source controls for one foreground leaf. */
+internal data class ScreenCarvedLeaf(val name: String, val outline: List<ScreenPoint>, val height: Double, val edge: Double, val power: Double)
+
+/** Capture the immutable per-carving inputs once from their typed records. */
+internal data class ScreenCarvingData(
+    val samples: ScreenReliefSamples,
+    val widthRatio: Double,
+    val right: Vec3,
+    val up: Vec3,
+    val backing: Double,
+    val maximum: Double,
+    val digest: String,
+    val separateLeaves: Boolean,
+    val leaves: List<ScreenCarvedLeaf>,
+)
+
+/** Admit rows at their declared cardinalities before allocating the measured occupied-cell and height arrays. */
+internal fun readScreenRaster(
+    size: LargeSequence<Long>,
+    mask: LargeSequence<LargeSequence<Long>>,
+    heights: LargeSequence<LargeSequence<Length>>,
+    checkActive: () -> Unit,
+): ScreenReliefSamples {
+    val columns = Math.toIntExact(size[0])
+    val rows = Math.toIntExact(size[1])
+    require(mask.size == rows && heights.size == rows)
+    val cellCount = Math.multiplyExact(columns, rows)
+    val occupied = BooleanArray(cellCount)
+    val depths = DoubleArray(cellCount)
+    for (j in 0 until rows) {
+        checkActive()
+        val bits = mask[j]
+        val levels = heights[j]
+        require(bits.size == columns && levels.size == columns)
+        for (i in 0 until columns) {
+            val index = j * columns + i
+            occupied[index] = bits[i] != 0L
+            depths[index] = levels[i].inMeters()
+        }
+    }
+    return ScreenReliefSamples(columns, rows, occupied, depths)
+}
+
+/** Apply exactly the measured source overlay, if declared, leaving unrelated profile controls at their base values. */
+internal fun readScreenCarving(
+    fields: ScreenCarving,
+    row: ConfigurationRecord,
+    overrideFields: ScreenCarvingOverride?,
+    overrides: ConfigurationRecord?,
+    widthScale: Double,
+    checkActive: () -> Unit,
+): ScreenCarvingData {
+    fun <T : Any> selected(base: SchemaField<T>, replacement: SchemaField<T>?): T =
+        replacement?.let { overrides?.optionalField(it) } ?: row.get(base)
+
+    val updatedLeaves = overrideFields?.let { overrides?.optionalField(it.leaves) }
+    val leafRows = updatedLeaves ?: row.optionalField(fields.leaves)
+    val leaf = if (updatedLeaves != null) requireNotNull(overrideFields).leafFields else fields.leafFields
+    val leaves = leafRows?.map { source ->
+        ScreenCarvedLeaf(source.get(leaf.name), source.get(leaf.outline).map { it.scalarPoint() },
+            source.metres(leaf.height), source.metres(leaf.edge), source.get(leaf.power).value)
+    }.orEmpty()
+    val samples = readScreenRaster(selected(fields.size, overrideFields?.size), selected(fields.cells, overrideFields?.cells),
+        selected(fields.heights, overrideFields?.heights), checkActive)
+    return ScreenCarvingData(samples, selected(fields.widthRatio, overrideFields?.widthRatio).value * widthScale,
+        row.get(fields.right).scalarVector(), row.get(fields.up).scalarVector(), row.metres(fields.backing),
+        row.metres(fields.maximum), selected(fields.digest, overrideFields?.digest),
+        row.optionalField(fields.separateLeaves) ?: false, leaves)
+}
+
+/** Typed inputs for the exact lower, upper and clerestory source carvings. */
+internal class WindowScreenCarvingFields(values: SchemaScope) {
+    private val reliefType = RecordType(ScreenCarving::class)
+    val fields get() = reliefType.schema
+    val rosettes = ScreenVariantFields(values.scope("measured_rosette_profiles"), reliefType)
+    val palmette = values.required("measured_palmette_profile", reliefType)
+    val middleLotus = values.required("measured_middle_lotus_profile", reliefType)
+    val lowerVine = values.required("measured_lower_vine_profile", reliefType)
+    val middleDroplet = values.required("measured_middle_interstitial_profile", reliefType)
+    val corbelLeft = values.scope("measured_corbel_profiles").required("left", reliefType)
+    val corbelRight = values.scope("measured_corbel_profiles").required("right", reliefType)
+    val shadeFront = values.required("relief_front_surface_smoothing", BooleanType())
+}

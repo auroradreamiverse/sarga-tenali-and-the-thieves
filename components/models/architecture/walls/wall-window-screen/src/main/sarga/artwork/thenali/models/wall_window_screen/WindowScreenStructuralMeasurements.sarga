@@ -1,0 +1,208 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.TupleType
+
+internal val screenPierSection = TupleType(screenScalar, screenMetres, screenMetres)
+
+/** The measured height ranges for the top and bottom fields. */
+class ScreenVerticalBands : ConfigurationSchema() {
+    val bottom = required("bottom", screenPair)
+    val top = optional("top", screenPair)
+}
+
+/** The authored vertical body, foot and end-cap references. */
+class ScreenVerticalBody : ConfigurationSchema() {
+    private val bandsType = RecordType(ScreenVerticalBands::class)
+    internal val bandFields get() = bandsType.schema
+
+    val body = required("body_outer_z_top_bottom_m", screenPair)
+    val bands = required("band_z_ranges_m", bandsType)
+    val foot = required("main_foot_bottom_z_m", screenMetres)
+    val capTop = required("end_cap_top_z_m", screenMetres)
+
+    init {
+        metadata("source_png_sha256", "native_body_top_bottom_y_px", "native_main_crown_top_xy_px",
+            "main_crown_top_z_m", "native_end_cap_top_y_px")
+    }
+}
+
+/** One source end pier support and its authored physical moulding tiers. */
+class ScreenEndSupport : ConfigurationSchema() {
+    val name = required("name", screenText)
+    val material = required("material", screenText)
+    val stations = required("sections_drop_projection_overhang", ListType(screenPierSection, minimum = 2L))
+}
+
+/** One source end motif selects either a measured native profile or the declared middle-lotus profile. */
+class ScreenEndOrnamentRow : ConfigurationSchema() {
+    private val profileType = RecordType(ScreenCarving::class)
+    private val boundsType = RecordType(ScreenSculptureBounds::class)
+    internal val profileFields get() = profileType.schema
+    internal val boundsFields get() = boundsType.schema
+
+    val name = required("name", screenText)
+    val profile = optional("profile", profileType)
+    val reference = optional("profile_reference", screenText)
+    val bounds = required("bounds", boundsType)
+
+    init { metadata("kind", "source_png_sha256", "source_pixel_count") }
+}
+
+/** Ordered upper and lower ornament groups of the clerestory end. */
+class ScreenEndOrnamentBands : ConfigurationSchema() {
+    private val ornament = RecordType(ScreenEndOrnamentRow::class)
+    internal val ornamentFields get() = ornament.schema
+
+    val top = required("top", ListType(ornament))
+    val bottom = required("bottom", ListType(ornament))
+}
+
+/** Measured structural and painted surfaces at one side of the opening. */
+class ScreenEndPier : ConfigurationSchema() {
+    private val supportType = RecordType(ScreenEndSupport::class)
+    private val ornamentsType = RecordType(ScreenEndOrnamentBands::class)
+    internal val supportFields get() = supportType.schema
+    internal val ornamentFields get() = ornamentsType.schema
+
+    val blue = required("blue_top_bottom_z_m", screenPair)
+    val supportBottom = required("support_bottom_z_m", screenMetres)
+    val supportTop = optional("support_top_z_m", screenMetres)
+    val support = required("support_profiles", ListType(supportType))
+    val ornaments = optional("front_ornaments", ornamentsType)
+    val topX = optional("top_front_bounds_x_m", screenPair)
+    val bottomX = optional("bottom_front_bounds_x_m", screenPair)
+    val bottomZ = optional("bottom_blue_top_bottom_z_m", screenPair)
+    val fieldFront = optional("top_field_front_y_m", screenMetres)
+    val structuralFront = optional("top_structural_front_y_m", screenMetres)
+    val capTop = optional("cap_top_z_m", screenMetres)
+
+    init {
+        metadata("source_sample_column_native_px", "source_blue_top_bottom_native_px", "source_support_bottom_native_px",
+            "measurement_front_plane_y_m", "cap_top_native_reference_xy_px", "head_extra_projection_m")
+    }
+}
+
+/** Authored end pier pairs retain negative-X before positive-X when emitted. */
+class ScreenEndPiers : ConfigurationSchema() {
+    private val pierType = RecordType(ScreenEndPier::class)
+    internal val pierFields get() = pierType.schema
+
+    val left = required("-1", pierType)
+    val right = required("1", pierType)
+}
+
+/** The measured structural and painted bridge between the end panel and the main band. */
+class ScreenBandReturn : ConfigurationSchema() {
+    val endX = required("end_panel_edge_x_m", screenMetres)
+    val centreX = required("central_band_edge_x_m", screenMetres)
+    val front = required("front_y_m", screenMetres)
+    val rear = required("rear_y_m", screenMetres)
+    val endZ = required("panel_bottom_top_z_m", screenPair)
+    val centreZ = required("central_bottom_top_z_m", screenPair)
+    val frameWidth = required("frame_width_m", screenMetres)
+    val skin = required("blue_skin_depth_m", screenMetres)
+    val arris = required("arris_m", screenMetres)
+}
+
+/** The two bridge shapes have separate measured front and rear coordinates. */
+class ScreenBandReturns : ConfigurationSchema() {
+    private val returnType = RecordType(ScreenBandReturn::class)
+    internal val returnFields get() = returnType.schema
+
+    val left = required("-1", returnType)
+    val right = required("1", returnType)
+}
+
+/** Adjacent front and back edges of the clerestory's inner head return. */
+class ScreenInnerHeadReturn : ConfigurationSchema() {
+    private val fanType = RecordType(ScreenPlaneCarving::class)
+    internal val fanFields get() = fanType.schema
+
+    val side = required("side", IntegerType())
+    val frontX = required("front_inner_x_m", screenMetres)
+    val backX = required("back_inner_x_m", screenMetres)
+    val frontY = required("front_y_m", screenMetres)
+    val backY = required("back_y_m", screenMetres)
+    val fieldX = required("field_contact_x_m", screenMetres)
+    val skin = required("blue_surface_x_offset_m", screenMetres)
+    val skinDepth = required("blue_surface_depth_m", screenMetres)
+    val fan = required("fan", fanType)
+
+    init { metadata("source_png_sha256", "field_contact_y_m", "source_field_contact_native_xy_px") }
+}
+
+/** Measured outer head taper and separate perspective-projected return reliefs. */
+class ScreenOuterHeadReturn : ConfigurationSchema() {
+    private val motifType = RecordType(ScreenPlaneCarving::class)
+    internal val motifFields get() = motifType.schema
+
+    val frontX = required("front_outer_x_m", screenMetres)
+    val backX = required("back_outer_x_m", screenMetres)
+    val backY = required("back_y_m", screenMetres)
+    val backCapX = required("cap_back_outer_x_m", screenMetres)
+    val backCapZ = required("cap_back_top_z_m", screenMetres)
+    val motifs = required("motifs", ListType(motifType))
+
+    init {
+        metadata("side", "source_png_sha256", "front_y_m", "source_blue_back_edge_native_xyxy_px",
+            "fitted_blue_back_edge_native_xyxy_px", "maximum_blue_edge_error_native_px", "source_cap_back_top_native_xy_px")
+    }
+}
+
+/** Keep the exact variant-specific structural fields separate from the ornament recipe fields. */
+internal class WindowScreenStructuralFields(values: SchemaScope) {
+    private val verticalType = RecordType(ScreenVerticalBody::class)
+    private val pierType = RecordType(ScreenEndPiers::class)
+    private val returnType = RecordType(ScreenBandReturns::class)
+    private val innerType = RecordType(ScreenInnerHeadReturn::class)
+    private val outerType = RecordType(ScreenOuterHeadReturn::class)
+
+    val verticalFields get() = verticalType.schema
+    val pierFields get() = pierType.schema
+    val returnFields get() = returnType.schema
+    val innerFields get() = innerType.schema
+    val outerFields get() = outerType.schema
+
+    val vertical = ScreenVariantFields(values.scope("fixed_native_vertical_profiles"), verticalType)
+    val piers = ScreenVariantFields(values.scope("end_pier_details"), pierType, optional = true)
+    val returns = ScreenVariantFields(values.scope("bottom_band_returns"), returnType, optional = true)
+    val cornices = ScreenVariantFields(values.scope("dressed_cornice_bounds_x_m"), screenPair)
+    val crownProfiles = ScreenVariantFields(values.scope("variant_crowning_yz_profiles_m"), screenPolyline)
+    val crownMaterials = ScreenVariantFields(values.scope("variant_crown_material"), screenText)
+    val capProfiles = ScreenVariantFields(values.scope("variant_pilaster_cap_yz_profiles_m"), screenPolyline)
+    val joints = ScreenVariantFields(values.scope("pilaster_course_joint_z_m"), ListType(screenMetres))
+    val inset = ScreenVariantFields(values.scope("variant_outer_pilaster_inset_panel"), BooleanType())
+    val plaques = ScreenVariantFields(values.scope("variant_outer_pilaster_lotus_plaque"), BooleanType())
+    val digests = ScreenVariantFields(values.scope("source_png_digests"), screenText)
+    val innerReturn = values.required("head_inner_return", innerType)
+    val outerReturn = values.required("left_head_return", outerType)
+
+    val upperFrieze = values.scope("upper_top_frieze").required("surface_bounds_x_m", screenPair)
+    private val middleShaft = values.scope("middle_pilaster_shaft_source/clerestory")
+    val leftShaft = middleShaft.scope("shaft_bounds_x_m").required("-1", screenPair)
+    val rightShaft = middleShaft.scope("shaft_bounds_x_m").required("1", screenPair)
+
+    val pierWidth = values.required("pilaster_width_m", screenMetres)
+    val pierProjection = values.required("pilaster_projection_m", screenMetres)
+    val capOverhang = values.required("pilaster_cap_overhang_m", screenMetres)
+    val baseOverhang = values.required("pilaster_base_overhang_m", screenMetres)
+    val jointGap = values.required("pilaster_course_joint_gap_m", screenMetres)
+    val endFrameWidth = values.required("end_pier_frame_width_m", screenMetres)
+    val endFrameProjection = values.required("end_pier_frame_projection_m", screenMetres)
+    val sidePanelOffset = values.required("side_blue_panel_offset_m", screenMetres)
+    val insetOffset = values.required("pilaster_panel_inset_m", screenMetres)
+    val panelRail = values.required("pilaster_panel_rail_width_m", screenMetres)
+    val plaqueHeight = values.required("outer_jamb_lotus_panel_height_m", screenMetres)
+
+    init {
+        middleShaft.metadata("source_png_sha256", "native_source_shaft_inner_edges_xy_px")
+        values.scope("upper_top_frieze").metadata("front_y_m", "source_front_corner_native_xy_px", "continuous_top_band",
+            "large_front_palmettes", "source_png_sha256")
+    }
+}

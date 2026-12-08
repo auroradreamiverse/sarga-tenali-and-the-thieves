@@ -1,0 +1,207 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+private data class ReliefCorner(val i: Int, val j: Int, val front: Boolean, val fan: Int?)
+
+/** The exact sampled cell occupancy and neighbour elevations in an authored relief. */
+internal class ScreenReliefSamples(
+    val columns: Int,
+    val rows: Int,
+    private val occupied: BooleanArray,
+    private val elevation: DoubleArray,
+) {
+    init {
+        val count = Math.multiplyExact(columns, rows)
+        require(columns > 0 && rows > 0 && occupied.size == count && elevation.size == count)
+    }
+
+    fun contains(i: Int, j: Int): Boolean = i in 0 until columns && j in 0 until rows && occupied[j * columns + i]
+
+    /** Read neighbouring heights in the same X-major order as the source corner interpolation. */
+    fun meanCornerElevation(i: Int, j: Int): Double {
+        var count = 0
+        var accumulated = 0.0
+        for (x in (i - 1)..i) for (y in (j - 1)..j) if (contains(x, y)) {
+            accumulated += elevation[y * columns + x]
+            count++
+        }
+        check(count > 0)
+        return accumulated / count
+    }
+}
+
+/**
+ * Emit the closed raster-derived mesh in source row-major order. Orthographic
+ * ornaments split two diagonal corner fans. Camera-projected stone reliefs
+ * retain the original one corner identity across diagonal contacts.
+ */
+internal fun screenRelief(
+    samples: ScreenReliefSamples,
+    backing: Double,
+    splitDiagonalFans: Boolean,
+    smoothFront: Boolean,
+    project: (i: Int, j: Int, relief: Double) -> Vec3,
+    checkActive: () -> Unit,
+): ScreenMesh {
+    val vertices = ArrayList<Vec3>()
+    val faces = ArrayList<List<Int>>()
+    val smooth = ArrayList<Boolean>()
+    val recorded = HashMap<ReliefCorner, Int>()
+
+    fun vertex(i: Int, j: Int, front: Boolean, cell: Int): Int {
+        val split = if (splitDiagonalFans) {
+            val a = samples.contains(i - 1, j - 1)
+            val b = samples.contains(i, j - 1)
+            val c = samples.contains(i - 1, j)
+            val d = samples.contains(i, j)
+            a && d && !b && !c || b && c && !a && !d
+        } else false
+        return recorded.getOrPut(ReliefCorner(i, j, front, if (split) cell else null)) {
+            val depth = if (front) samples.meanCornerElevation(i, j) else -backing
+            vertices.size.also { vertices.add(project(i, j, depth)) }
+        }
+    }
+
+    for (j in 0 until samples.rows) {
+        checkActive()
+        for (i in 0 until samples.columns) {
+            if (!samples.contains(i, j)) continue
+            val cell = j * samples.columns + i
+            fun v(x: Int, y: Int, front: Boolean) = vertex(i + x, j + y, front, cell)
+            fun face(smoothFace: Boolean, a: Int, b: Int, c: Int, d: Int) {
+                faces.add(listOf(a, b, c, d))
+                smooth.add(smoothFace)
+            }
+
+            face(smoothFront, v(0, 0, true), v(1, 0, true), v(1, 1, true), v(0, 1, true))
+            face(false, v(0, 0, false), v(0, 1, false), v(1, 1, false), v(1, 0, false))
+            if (!samples.contains(i - 1, j))
+                face(false, v(0, 0, true), v(0, 1, true), v(0, 1, false), v(0, 0, false))
+            if (!samples.contains(i + 1, j))
+                face(false, v(1, 0, true), v(1, 0, false), v(1, 1, false), v(1, 1, true))
+            if (!samples.contains(i, j - 1))
+                face(false, v(0, 0, true), v(0, 0, false), v(1, 0, false), v(1, 0, true))
+            if (!samples.contains(i, j + 1))
+                face(false, v(0, 1, true), v(1, 1, true), v(1, 1, false), v(0, 1, false))
+        }
+    }
+    return ScreenMesh(vertices, faces, smooth)
+}
+
+/** Reconstruct the original X/Z projection on the ornament's measured local viewing axes. */
+internal fun screenOrnamentRelief(
+    samples: ScreenReliefSamples,
+    origin: Vec3,
+    height: Double,
+    widthHeightRatio: Double,
+    right: Vec3,
+    up: Vec3,
+    backing: Double,
+    smooth: Boolean,
+    checkActive: () -> Unit,
+): ScreenMesh {
+    val width = height * widthHeightRatio
+    val determinant = right.x * up.z - right.z * up.x
+    require(determinant != 0.0)
+    return screenRelief(samples, backing, splitDiagonalFans = true, smoothFront = smooth, project = { i, j, relief ->
+        val yy = -relief
+        val sx = (i.toDouble() / samples.columns - 0.5) * width * right.x - right.y * yy
+        val sz = (1.0 - j.toDouble() / samples.rows) * height - up.y * yy
+        val xx = (sx * up.z - sz * right.z) / determinant
+        val zz = (sz * right.x - sx * up.x) / determinant
+        Vec3(origin.x + xx, origin.y + yy, origin.z + zz)
+    }, checkActive = checkActive)
+}
+
+/** Camera and plane fit of a background-scaled, perspective-projected stone relief. */
+internal data class ScreenReliefCamera(
+    val world: Vec3,
+    val forward: Vec3,
+    val right: Vec3,
+    val up: Vec3,
+    val principal: ScreenPoint,
+    val focal: Double,
+)
+
+internal data class ScreenReliefCrop(val left: Double, val top: Double, val right: Double, val bottom: Double)
+
+/** Intersect the actual native-pixel ray with the measured front or backing plane. */
+internal fun screenPlaneRelief(
+    samples: ScreenReliefSamples,
+    camera: ScreenReliefCamera,
+    crop: ScreenReliefCrop,
+    normal: Vec3,
+    constant: Double,
+    offset: Vec3,
+    backing: Double,
+    checkActive: () -> Unit,
+): ScreenMesh {
+    val norm = sqrt(normal.dot(normal))
+    val start = normal.dot(camera.world)
+    require(camera.focal > 0.0 && norm > 0.0)
+    return screenRelief(samples, backing, splitDiagonalFans = false, smoothFront = true, project = { i, j, relief ->
+        val u = crop.left + i.toDouble() / samples.columns * (crop.right - crop.left)
+        val v = crop.top + j.toDouble() / samples.rows * (crop.bottom - crop.top)
+        fun ray(forward: Double, right: Double, up: Double) = forward +
+            right * (u - camera.principal.x) / camera.focal - up * (v - camera.principal.z) / camera.focal
+        val direction = Vec3(ray(camera.forward.x, camera.right.x, camera.up.x),
+            ray(camera.forward.y, camera.right.y, camera.up.y), ray(camera.forward.z, camera.right.z, camera.up.z))
+        val distance = (constant - relief * norm - start) / normal.dot(direction)
+        Vec3(camera.world.x + distance * direction.x + offset.x, camera.world.y + distance * direction.y + offset.y,
+            camera.world.z + distance * direction.z + offset.z)
+    }, checkActive = checkActive)
+}
+
+/**
+ * Extract an independent sculpted leaf from its outline within the parent
+ * occupancy mask. Use the source's edge-distance crown and exact sample order.
+ */
+internal fun screenLeafSamples(
+    parent: ScreenReliefSamples,
+    outline: List<ScreenPoint>,
+    edge: Double,
+    crown: Double,
+    exponent: Double,
+    checkActive: () -> Unit,
+): ScreenReliefSamples {
+    require(outline.size >= 3)
+    val size = Math.multiplyExact(parent.columns, parent.rows)
+    val occupied = BooleanArray(size)
+    val elevation = DoubleArray(size)
+    var maximum = 0.0
+    for (j in 0 until parent.rows) {
+        checkActive()
+        for (i in 0 until parent.columns) {
+            if (!parent.contains(i, j)) continue
+            val x = i + 0.5
+            val z = j + 0.5
+            var inside = false
+            var distance = Double.POSITIVE_INFINITY
+            for ((index, a) in outline.withIndex()) {
+                val b = outline[(index + 1) % outline.size]
+                if ((a.z > z) != (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) inside = !inside
+                val dx = b.x - a.x
+                val dz = b.z - a.z
+                val t = ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)
+                val clipped = t.coerceIn(0.0, 1.0)
+                distance = minOf(distance, hypot(x - a.x - clipped * dx, z - a.z - clipped * dz))
+            }
+            if (!inside) continue
+            val index = j * parent.columns + i
+            occupied[index] = true
+            elevation[index] = distance
+            maximum = maxOf(maximum, distance)
+        }
+    }
+    require(maximum > 0.0 && maximum.isFinite()) { "A sculpted leaf needs occupied samples inside its measured outline." }
+    for (index in elevation.indices) if (occupied[index]) {
+        elevation[index] = edge + (crown - edge) * sin(minOf(1.0, elevation[index] / maximum) * PI / 2.0).pow(exponent)
+    }
+    return ScreenReliefSamples(parent.columns, parent.rows, occupied, elevation)
+}

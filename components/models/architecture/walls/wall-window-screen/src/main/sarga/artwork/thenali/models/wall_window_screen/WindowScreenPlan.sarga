@@ -1,0 +1,67 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import java.lang.ref.WeakReference
+
+/**
+ * Share one deterministic measurement plan between role resolution and native
+ * authoring. The weak entry is reusable only for the same live invocation.
+ */
+internal class WindowScreenPlanSource(private val variant: ScreenVariant, private val schema: WallWindowScreenSchema) {
+    @Volatile
+    private var cached: WeakReference<WindowScreenPlan>? = null
+
+    fun plan(values: Measurements): WindowScreenPlan {
+        DescriptorRowAccess.check(values)
+        cached?.get()?.let { plan ->
+            if (DescriptorRowAccess.sameInvocation(plan.source.values, values)) return plan
+        }
+
+        val source = WindowScreenFoundation(values, schema.foundation, variant)
+        val grille = source.grille()
+        val bars = grille.operands()
+        val caps = source.capRebates()
+        val decoration = WindowScreenDressing(WindowScreenDecoration(source, schema.decoration, schema.carving),
+            schema.structure).ordered()
+
+        // Establish Blender's stored positions at the mount boundary. The native
+        // Boolean reads the resulting liner and grille before their final civil fit.
+        fun mount(part: ScreenFitPart) =
+            part.mountHeight(source.mountOffset, source.rough).frontStandoff(source.frontStandoff, source.epsilon)
+
+        val casing = ScreenFitPart(windowCasing, source.casing())
+        val reveal = mount(ScreenFitPart(windowReveal, source.reveal()))
+        val fitted = source.fit(variant.entity()).apply((listOf(casing) + decoration.map { it.fitPart() }).map(::mount)) {
+            DescriptorRowAccess.check(values)
+        }
+
+        // All ordinary upper bodies continue through the ordered native differences.
+        // A body wholly inside the cutter union has no surviving native output role.
+        val coverage = WindowScreenCapCoverage(caps)
+        val survivors = decoration.zip(fitted.parts.drop(1)).mapNotNull { (part, placed) ->
+            check(part.name == placed.name)
+            if (part.name !in fitted.profiles && coverage.encloses(placed.mesh)) null else part.copy(mesh = placed.mesh)
+        }
+        val sections = values.valueOr(schema.foundation.casings[variant], null)?.count
+        return WindowScreenPlan(source, fitted.parts.first().mesh, sections, reveal.mesh, grille, bars,
+            survivors, caps, fitted.centres, fitted.profiles).also { cached = WeakReference(it) }
+    }
+}
+
+/** Ordered member data used by both the typed port and the construction operation. */
+internal class WindowScreenPlan(
+    val source: WindowScreenFoundation,
+    val casing: ScreenMesh,
+    val casingSectionCount: Long?,
+    val reveal: ScreenMesh,
+    val grille: ScreenGrille,
+    val bars: List<ScreenGrilleBar>,
+    val decoration: List<ScreenDecorativePart>,
+    val caps: List<ScreenRebateCut>,
+    val centres: Map<String, ScreenPoint>,
+    val profiles: Map<String, ScreenProfilePlacement>,
+) {
+    val memberNames = listOf(windowCasing to windowCasing, windowReveal to windowReveal, windowGrille to bars.first().name) +
+        bars.drop(1).map { it.name to it.name } + decoration.map { it.name to it.name }
+}

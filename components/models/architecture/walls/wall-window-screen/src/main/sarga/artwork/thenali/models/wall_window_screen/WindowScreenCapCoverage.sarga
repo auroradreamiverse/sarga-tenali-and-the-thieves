@@ -1,0 +1,94 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+
+/** Base-mesh extents of one exact Float32 construction operand. */
+internal data class ScreenNativeBounds(val min: Vec3, val max: Vec3) {
+    fun overlaps(other: ScreenNativeBounds): Boolean =
+        max.x > other.min.x && min.x < other.max.x &&
+            max.y > other.min.y && min.y < other.max.y &&
+            max.z > other.min.z && min.z < other.max.z
+}
+
+internal fun ScreenMesh.nativeBounds(): ScreenNativeBounds = ScreenNativeBounds(
+    Vec3(vertices.minOf { it.x.toFloat().toDouble() },
+        vertices.minOf { it.y.toFloat().toDouble() }, vertices.minOf { it.z.toFloat().toDouble() }),
+    Vec3(vertices.maxOf { it.x.toFloat().toDouble() },
+        vertices.maxOf { it.y.toFloat().toDouble() }, vertices.maxOf { it.z.toFloat().toDouble() }),
+)
+
+/**
+ * The upper window's cutters extrude one common Y/Z profile over their X
+ * intervals. A fully enclosed body contributes no faces after the ordered
+ * source differences. Use strict containment before omitting its native role.
+ */
+internal class WindowScreenCapCoverage(cuts: List<ScreenRebateCut>) {
+    private val sections = cuts.map { cut ->
+        val vertices = cut.geometry.vertices
+        vertices.take(vertices.size / 2).map { point -> ScreenPoint(point.y.toFloat().toDouble(), point.z.toFloat().toDouble()) }
+    }
+    private val profile = sections.firstOrNull().orEmpty()
+    private val intervals = buildList {
+        val sorted = cuts.map {
+            val bounds = it.geometry.nativeBounds()
+            ScreenContactInterval(bounds.min.x, bounds.max.x)
+        }.sortedBy { it.left }
+        for (next in sorted) {
+            val previous = lastOrNull()
+            if (previous != null && previous.right > next.left) {
+                this[lastIndex] = ScreenContactInterval(previous.left, maxOf(previous.right, next.right))
+            } else add(next)
+        }
+    }
+
+    init { require(sections.all { it == profile }) { "The measured cap cutters must share their exact physical profile." } }
+
+    fun encloses(mesh: ScreenMesh): Boolean {
+        if (profile.isEmpty()) return false
+        val bounds = mesh.nativeBounds()
+        if (intervals.none { bounds.min.x > it.left && bounds.max.x < it.right }) return false
+        val points = mesh.vertices.map { ScreenPoint(it.y.toFloat().toDouble(), it.z.toFloat().toDouble()) }
+        if (points.any { !insideProfile(it) }) return false
+
+        // Also reject edges crossing the concave outline. An interior projection
+        // cannot cross an exterior indentation while its boundary stays inside.
+        for (face in mesh.faces) for (index in face.indices) {
+            val a = points[face[index]]
+            val b = points[face[(index + 1) % face.size]]
+            if (a == b) continue
+            if (profile.indices.any { i -> touches(a, b, profile[i], profile[(i + 1) % profile.size]) }) return false
+        }
+        return true
+    }
+
+    private fun insideProfile(point: ScreenPoint): Boolean {
+        var inside = false
+        for ((i, a) in profile.withIndex()) {
+            val b = profile[(i + 1) % profile.size]
+            if (abs(cross(a, b, point)) <= 1e-12 && within(point.x, a.x, b.x) && within(point.z, a.z, b.z)) {
+                return false
+            }
+            if ((a.z > point.z) != (b.z > point.z) && point.x < (b.x - a.x) * (point.z - a.z) / (b.z - a.z) + a.x) {
+                inside = !inside
+            }
+        }
+        return inside
+    }
+
+    private fun touches(a: ScreenPoint, b: ScreenPoint, c: ScreenPoint, d: ScreenPoint): Boolean {
+        if (maxOf(a.x, b.x) < minOf(c.x, d.x) || maxOf(c.x, d.x) < minOf(a.x, b.x) ||
+            maxOf(a.z, b.z) < minOf(c.z, d.z) || maxOf(c.z, d.z) < minOf(a.z, b.z)) return false
+        val ab0 = cross(a, b, c)
+        val ab1 = cross(a, b, d)
+        val cd0 = cross(c, d, a)
+        val cd1 = cross(c, d, b)
+        fun sameSide(x: Double, y: Double) = (x > 1e-12 && y > 1e-12) || (x < -1e-12 && y < -1e-12)
+        return !sameSide(ab0, ab1) && !sameSide(cd0, cd1)
+    }
+
+    private fun cross(a: ScreenPoint, b: ScreenPoint, point: ScreenPoint): Double =
+        (b.x - a.x) * (point.z - a.z) - (b.z - a.z) * (point.x - a.x)
+
+    private fun within(value: Double, a: Double, b: Double) = value >= minOf(a, b) && value <= maxOf(a, b)
+}

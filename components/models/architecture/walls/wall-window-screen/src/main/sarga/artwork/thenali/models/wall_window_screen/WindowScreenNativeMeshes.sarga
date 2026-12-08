@@ -1,0 +1,113 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptCleanupStage
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupKind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import kotlin.math.PI
+
+private val windowSpace = CoordinateSpaceId("local")
+
+/** Bind each material to the exact saved producer, output port and authored material identity. */
+internal suspend fun BlenderArtwork.loadWindowScreenMaterials(fields: WindowScreenFoundationFields,
+    declared: Set<String>): Map<String, ArtworkMaterial> {
+    val keys = fields.bindingFields
+    val rows = measurements.rows(fields.bindings)
+    val ids = rows.map { it.values[keys.input] }
+    require(ids.size == declared.size && ids.toSet() == declared)
+    val entity = NativePropertyKeys.create(MaterialTypes.descriptor)
+        .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+    val bindings = LinkedHashMap<String, ArtworkMaterial>()
+    for (row in rows) {
+        val input = DescriptorRowAccess.value(measurements, row.binding(keys.input))
+        bindings[input.value] = assets.namedMaterial(NamedMaterialLoadSpec(
+            input, DescriptorRowAccess.value(measurements, row.binding(keys.output)),
+            DescriptorRowAccess.value(measurements, row.binding(keys.component)),
+            DescriptorRowAccess.value(measurements, row.binding(keys.version)),
+            DescriptorRowAccess.value(measurements, row.binding(keys.entity)),
+            entity,
+        )).value
+    }
+    return bindings
+}
+
+/** Preserve the authored indexed geometry and exact FACE finish channel on all blue parts. */
+internal suspend fun BlenderArtwork.createWindowMesh(
+    source: WindowScreenFoundation,
+    raw: ScreenMesh,
+    role: CollectionFamilyRole,
+    parent: OwnedCollectionRef,
+    material: ArtworkMaterial,
+    painted: Boolean,
+    properties: RoleProperties,
+): ArtworkObject {
+    val mesh = meshData(DescriptorRowAccess.storage(measurements), windowSpace) {
+        vertices(raw.vertices.size.toLong()) { index ->
+            val point = raw.vertices[Math.toIntExact(index)]
+            Point3.meters(windowSpace, point.x, point.y, point.z)
+        }
+        edges(0L) { error("The SDK derives the source polygon edges.") }
+        faces(raw.faces.size.toLong()) { index ->
+            val ordinal = Math.toIntExact(index)
+            val shade = if (raw.smooth.getOrNull(ordinal) == true) FaceShade.Smooth else FaceShade.Flat
+            Face(raw.faces[ordinal], 0, shade)
+        }
+        if (painted) {
+            val name = NativeName(measurements[source.fields.accentAttribute].value)
+            val finish = measurements[source.fields.accentModes[source.variant]].value.value.toFloat().toDouble()
+            val values = LargeSequence.borrowed(raw.faces.size.toLong(), { DescriptorRowAccess.check(measurements) }) { finish }
+            attributes(1L) { TypedAttribute(name, AttributeDomain.FACE, AttributeValues.Scalars(values), name) }
+        }
+    }
+    return createMesh(mesh, windowSpace, role, parent, listOf(material), properties)
+}
+
+/** Recalculate the original BMesh face orientation without welding or simplifying the indices. */
+internal suspend fun BlenderArtwork.orientWindowMeshes(values: List<ArtworkObject>) {
+    val normals = listOf(BlenderScriptCleanupStage(TopologyCleanupKind.RecalculateExterior, null))
+    for (batch in values.chunked(64)) {
+        details.editOwnedGeometry(SpecList.inline(batch), OwnedNativeGeometryPlan { builder, origin, meshes, _ ->
+            for (mesh in meshes) builder.topologyCleanup(origin, mesh, normals)
+        })
+    }
+}
+
+/** Retain the source's unapplied, angle-limited native stone or metal arris. */
+internal suspend fun BlenderArtwork.windowArris(value: ArtworkObject, width: Double, segments: Long) {
+    if (width == 0.0) return
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val amount = ArtistValues.literal(Length.meters(width), Types.length, registry, context)
+    val angle = ArtistValues.literal(Angle.radians(PI / 4.0), Types.angle, registry, context)
+    details.bevel(value, BevelSpec(amount, ArtistValues.literal(segments), limit = EdgeLimit.Angle(angle),
+        disposition = ModifierDisposition.KeepUnapplied, name = ArtistValues.literal("Owned measured arris")))
+}

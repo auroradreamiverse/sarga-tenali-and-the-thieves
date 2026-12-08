@@ -1,0 +1,191 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** The original ordered indexed mesh, with optional per-polygon shading and sharp section seams. */
+internal data class ScreenMesh(
+    val vertices: List<Vec3>,
+    val faces: List<List<Int>>,
+    val smooth: List<Boolean> = emptyList(),
+    val sharpEdges: Set<Pair<Int, Int>> = emptySet(),
+)
+
+internal data class ScreenPoint(val x: Double, val z: Double)
+internal data class ScreenSectionPoint(val u: Double, val y: Double)
+
+/** Source rectangular carrier, with bottom, top and four side faces in Blender insertion order. */
+internal fun screenBox(x0: Double, x1: Double, y0: Double, y1: Double, z0: Double, z1: Double) = ScreenMesh(
+    listOf(z0, z1).flatMap { z -> listOf(y0, y1).flatMap { y -> listOf(x0, x1).map { x -> Vec3(x, y, z) } } },
+    listOf(listOf(0, 2, 3, 1), listOf(4, 5, 7, 6), listOf(0, 1, 5, 4), listOf(1, 3, 7, 5),
+        listOf(3, 2, 6, 7), listOf(2, 0, 4, 6)),
+)
+
+/**
+ * The builder extrudes each profile between its exact measured positions.
+ * Preserve both cap orders and the original connector for every section edge.
+ */
+internal fun screenExtrusion(sectionCount: Int, vertex: (end: Int, index: Int) -> Vec3): ScreenMesh {
+    require(sectionCount >= 3)
+    val points = (0..1).flatMap { end -> List(sectionCount) { index -> vertex(end, index) } }
+    val faces = buildList {
+        add((0 until sectionCount).reversed().toList())
+        add((sectionCount until 2 * sectionCount).toList())
+        for (index in 0 until sectionCount) {
+            val next = (index + 1) % sectionCount
+            add(listOf(index, next, next + sectionCount, index + sectionCount))
+        }
+    }
+    return ScreenMesh(points, faces)
+}
+
+/** An X-directed casing or support profile expressed as its measured Y/Z sections. */
+internal fun screenProfileX(start: Double, end: Double, points: List<ScreenPoint>): ScreenMesh =
+    screenExtrusion(points.size) { station, index ->
+        val (y, z) = points[index]
+        Vec3(if (station == 0) start else end, y, z)
+    }
+
+/** One section of the analytic casing or rough reveal, before centring and clearance. */
+internal data class ScreenRingOffset(val x: Double, val z: Double, val y: Double)
+
+/**
+ * Build the authored closed rectangular sweeps. The reveal adds clearance at
+ * the inner opening. The fallback casing interpolates its measured centre in
+ * depth, and switches to the structural body centre on the exterior sections.
+ */
+internal fun screenMouldedRing(
+    width: Double,
+    height: Double,
+    profile: List<ScreenRingOffset>,
+    inner: ScreenPoint,
+    front: ScreenPoint?,
+    outer: ScreenPoint,
+    frameFrontY: Double,
+    clearance: Double,
+    casing: Boolean,
+): ScreenMesh {
+    require(profile.size >= 3)
+    val maxX = profile.maxOf { it.x }
+    val maxZ = profile.maxOf { it.z }
+    val depth = profile.maxOf { abs(it.y) }
+    val vertices = buildList {
+        for ((x, z, y) in profile) {
+            val centre = if (front == null) {
+                ScreenPoint(if (maxX == 0.0) inner.x else inner.x * (1.0 - x / maxX),
+                    if (maxZ == 0.0) inner.z else inner.z * (1.0 - z / maxZ))
+            } else if (x == maxX) {
+                outer
+            } else {
+                val t = if (depth == 0.0) 1.0 else abs(y) / depth
+                ScreenPoint(inner.x * (1.0 - t) + front.x * t, inner.z * (1.0 - t) + front.z * t)
+            }
+
+            val extra = when {
+                casing && x < maxX -> clearance * maxOf(0.0, 1.0 - abs(y) / abs(frameFrontY))
+                !casing && x == 0.0 && z == 0.0 -> clearance
+                else -> 0.0
+            }
+            val offsetX = x + extra
+            val offsetZ = z + extra
+            val left = -width / 2.0 - offsetX
+            val right = width / 2.0 + offsetX
+            val bottom = -height / 2.0 - offsetZ
+            val top = height / 2.0 + offsetZ
+            add(Vec3(left + centre.x, y, bottom + centre.z))
+            add(Vec3(right + centre.x, y, bottom + centre.z))
+            add(Vec3(right + centre.x, y, top + centre.z))
+            add(Vec3(left + centre.x, y, top + centre.z))
+        }
+    }
+    return ScreenMesh(vertices, screenRingFaces(profile.size))
+}
+
+/** Each explicit stone casing section owns the sampling and shading of its outgoing span. */
+internal data class MeasuredScreenRing(
+    val corners: List<ScreenPoint>,
+    val y: Double,
+    val samples: Int,
+    val bulge: Double,
+    val smooth: Boolean,
+)
+
+/** Interpolate the four measured corners and the depth bulge independently in each section. */
+internal fun screenMeasuredRing(sections: List<MeasuredScreenRing>): ScreenMesh {
+    require(sections.size >= 3 && sections.all { it.corners.size == 4 && it.samples > 0 })
+    val outgoing = ArrayList<Boolean>()
+    val vertices = buildList {
+        for ((index, section) in sections.withIndex()) {
+            val next = sections[(index + 1) % sections.size]
+            for (sample in 0 until section.samples) {
+                val t = sample.toDouble() / section.samples
+                val y = section.y * (1.0 - t) + next.y * t + section.bulge * sin(PI * t)
+                for ((a, b) in section.corners.zip(next.corners)) add(Vec3(a.x * (1.0 - t) + b.x * t,
+                    y, a.z * (1.0 - t) + b.z * t))
+                outgoing.add(section.smooth)
+            }
+        }
+    }
+    val sharp = buildSet {
+        for (section in outgoing.indices) for (corner in 0..3) {
+            val a = 4 * section + corner
+            val b = 4 * ((section + 1) % outgoing.size) + corner
+            add(minOf(a, b) to maxOf(a, b))
+        }
+    }
+    return ScreenMesh(vertices, screenRingFaces(outgoing.size), outgoing.flatMap { List(4) { _ -> it } }, sharp)
+}
+
+private fun screenRingFaces(sections: Int): List<List<Int>> = buildList {
+    for (row in 0 until sections) {
+        val nextRow = (row + 1) % sections
+        for (corner in 0..3) {
+            val across = (corner + 1) % 4
+            add(listOf(4 * row + corner, 4 * row + across, 4 * nextRow + across, 4 * nextRow + corner))
+        }
+    }
+}
+
+/**
+ * The authored sphere and fluted terminal use two poles followed by latitude
+ * rings. Only the measured horizontal radii receive the terminal fluting.
+ */
+internal fun screenSphere(
+    centre: Vec3,
+    radii: Vec3,
+    segments: Int,
+    rings: Int,
+    flutes: Int = 0,
+    fluteDepth: Double = 0.0,
+): ScreenMesh {
+    require(segments >= 3 && rings >= 2)
+    val vertices = buildList {
+        add(Vec3(centre.x, centre.y, centre.z + radii.z))
+        add(Vec3(centre.x, centre.y, centre.z - radii.z))
+        for (ring in 1 until rings) {
+            val phi = PI * ring / rings
+            for (index in 0 until segments) {
+                val angle = 2.0 * PI * index / segments
+                val flute = 1.0 + fluteDepth * cos(flutes * angle)
+                add(Vec3(centre.x + radii.x * flute * sin(phi) * cos(angle),
+                    centre.y + radii.y * flute * sin(phi) * sin(angle), centre.z + radii.z * cos(phi)))
+            }
+        }
+    }
+    val faces = buildList {
+        for (index in 0 until segments) {
+            val next = (index + 1) % segments
+            add(listOf(0, 2 + index, 2 + next))
+            add(listOf(1, 2 + (rings - 2) * segments + next, 2 + (rings - 2) * segments + index))
+        }
+        for (ring in 0 until rings - 2) for (index in 0 until segments) {
+            val a = 2 + ring * segments + index
+            val b = 2 + ring * segments + (index + 1) % segments
+            add(listOf(a, b, b + segments, a + segments))
+        }
+    }
+    return ScreenMesh(vertices, faces, List(faces.size) { true })
+}
