@@ -11,7 +11,7 @@ This standalone Sarga project carries the Royal Court components and production 
 
 ## Verification status
 
-The storyboard and configuration checks were static. The storyboard comparison accounted for 3,870 ordered source panels and seven cover/reference rows and verified their copied frame bytes. Two references to the Hampi boulder-scree frame request an older SHA-256 than the retained source. Their original requests and current target identities are recorded in the board coverage.
+One installed Presentation viewer session opened all 510 versions and verified 3,870 ordered panels, 3,578 groups, their covers and all 12 authored timelines. A seek across an authored hold selected the expected panel. A reviewed 24-frame animatic reopened from its receipt. All 4,022 AVIF files retain the exact decoded RGBA8 samples of the original media. Two references to the Hampi boulder-scree frame request an older SHA-256 than the retained source. Their original requests and current target identities are recorded in the board coverage.
 
 The component source was reconciled where the current API provides equivalent spelling for optional fields, bounded lists, exact Int64 values and finite rounded Binary64. The reference still has unresolved component source-envelope and author identity/default bindings. The source review lists affected files and API imports. Retain the original schema constraints until an equivalent implementation is available.
 
