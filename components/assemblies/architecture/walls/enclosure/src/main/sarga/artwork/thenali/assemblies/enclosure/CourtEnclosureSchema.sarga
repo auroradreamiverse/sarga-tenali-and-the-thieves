@@ -1,649 +1,94 @@
 package artwork.thenali.assemblies.enclosure
 
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
-// [TEN007-02] Exact source paths, finite numbers, explicit metre/degree quantities and recursive ordered sequences.
+internal val enclosureVariants = listOf("enclosure_closed", "enclosure_front_open", "enclosure_both_open")
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+private val xyz = ListType(metres, minimum = 3L, maximum = 3L)
+
+/**
+ * Bind the original four saved wall sources and the ordered occurrences in
+ * each door state. The remaining fields describe the architectural interfaces
+ * and remain in the captured construction document.
+ */
 class CourtEnclosureSchema : ConfigurationSchema() {
-    val backDoorClearXZM = field(
-        FieldPath.parse("/values/back_door_clear_x_z_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 0L),
-            minimum = 2L,
-            maximum = 2L
-        ),
-        required = false
-    )
-    val childScalePolicy = field(
-        FieldPath.parse("/values/child_scale_policy"),
-        StringType(),
-        required = false
-    )
-    val cornerInterfaceXyzM = field(
-        FieldPath.parse("/values/corner_interface_xyz_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 0L),
-            minimum = 4L,
-            maximum = 4L
-        ),
-        required = false
-    )
-    val courtWidthDepthHeightM = field(
-        FieldPath.parse("/values/court_width_depth_height_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 0L),
-        required = false
-    )
-    val expectedVerticalBoundsM = field(
-        FieldPath.parse("/values/expected_vertical_bounds_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val floorZM = field(
-        FieldPath.parse("/values/floor_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val frameAngleUnits = field(
-        FieldPath.parse("/values/frame/angle_units"),
-        StringType(),
-        required = false
-    )
-    val frameAxesX = field(
-        FieldPath.parse("/values/frame/axes/x"),
-        StringType(),
-        required = false
-    )
-    val frameAxesY = field(
-        FieldPath.parse("/values/frame/axes/y"),
-        StringType(),
-        required = false
-    )
-    val frameAxesZ = field(
-        FieldPath.parse("/values/frame/axes/z"),
-        StringType(),
-        required = false
-    )
-    val frameOriginXyzM = field(
-        FieldPath.parse("/values/frame/origin_xyz_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 0L),
-        required = false
-    )
-    val frameUnits = field(
-        FieldPath.parse("/values/frame/units"),
-        StringType(),
-        required = false
-    )
-    val inputBindingsItemType = RecordType("tenali-court-enclosure-input_bindingsItem")
-    val inputBindingsItemAvailability = inputBindingsItemType.field("availability", StringType())
-    val inputBindingsItemBlendPath = inputBindingsItemType.field("blend_path", StringType())
-    val inputBindingsItemCollectionName = inputBindingsItemType.field("collection_name", StringType())
-    val inputBindingsItemComponentId = inputBindingsItemType.field("component_id", StringType())
-    val inputBindingsItemDataKind = inputBindingsItemType.field("data_kind", StringType())
-    val inputBindingsItemEntityId = inputBindingsItemType.field("entity_id", StringType())
-    val inputBindingsItemExpectedMeshInstanceCount = inputBindingsItemType.field("expected_mesh_instance_count", IntegerType
-        .int64())
-    val inputBindingsItemInputId = inputBindingsItemType.field("input_id", StringType())
-    val inputBindingsItemMeasurementId = inputBindingsItemType.field("measurement_id", StringType())
-    val inputBindingsItemMultiplicity = inputBindingsItemType.field("multiplicity", StringType())
-    val inputBindingsItemOptional = inputBindingsItemType.field("optional", BooleanType())
-    val inputBindingsItemParametersSha256 = inputBindingsItemType.field("parameters_sha256", StringType())
-    val inputBindingsItemSourceOutput = inputBindingsItemType.field("source_output", StringType())
-    val inputBindingsItemVersion = inputBindingsItemType.field("version", StringType())
-    val inputBindings = field(
-        FieldPath.parse("/values/input_bindings"),
-        ListType(inputBindingsItemType, minimum = 0L),
-        required = false
-    )
-    val interfaceToleranceM = field(
-        FieldPath.parse("/values/interface_tolerance_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val mainDoorClearXZM = field(
-        FieldPath.parse("/values/main_door_clear_x_z_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 0L),
-            minimum = 2L,
-            maximum = 2L
-        ),
-        required = false
-    )
-    val rearAccessHeightM = field(
-        FieldPath.parse("/values/rear_access_height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val rearAccessXRangeM = field(
-        FieldPath.parse("/values/rear_access_x_range_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val rearAccessYRangeM = field(
-        FieldPath.parse("/values/rear_access_y_range_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-        required = false
-    )
-    val roofZM = field(
-        FieldPath.parse("/values/roof_z_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val sourceEnvelopeNote = field(
-        FieldPath.parse("/values/source_envelope_note"),
-        StringType(),
-        required = false
-    )
-    val variantsEnclosureBothOpenEntityId = field(
-        FieldPath.parse("/values/variants/enclosure_both_open/entity_id"),
-        StringType(),
-        required = false
-    )
-    val variantsEnclosureBothOpenExpectedMeshInstanceCount = field(
-        FieldPath.parse("/values/variants/enclosure_both_open/expected_mesh_instance_count"),
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val variantsEnclosureBothOpenExpectedWallCount = field(
-        FieldPath.parse("/values/variants/enclosure_both_open/expected_wall_count"),
-        IntegerType(),
-        required = false
-    )
-    val variantsEnclosureBothOpenInstancesItemType = RecordType("tenali-court-enclosure-variants-enclosure_both_open-instancesItem")
-    val variantsEnclosureBothOpenInstancesItemId = variantsEnclosureBothOpenInstancesItemType.field("id", StringType())
-    val variantsEnclosureBothOpenInstancesItemInputId = variantsEnclosureBothOpenInstancesItemType.field("input_id", StringType())
-    val variantsEnclosureBothOpenInstancesItemRotationXyzDeg = variantsEnclosureBothOpenInstancesItemType.field(
-        "rotation_xyz_deg",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 0L)
-    )
-    val variantsEnclosureBothOpenInstancesItemScaleXyz = variantsEnclosureBothOpenInstancesItemType.field("scale_xyz", ListType(ScalarType
-        .binary64(finite = true), minimum = 0L))
-    val variantsEnclosureBothOpenInstancesItemTranslationXyzM = variantsEnclosureBothOpenInstancesItemType.field("translation_xyz_m", ListType(LengthType(LengthUnit
-        .METRE), minimum = 0L))
-    val variantsEnclosureBothOpenInstances = field(
-        FieldPath.parse("/values/variants/enclosure_both_open/instances"),
-        ListType(variantsEnclosureBothOpenInstancesItemType, minimum = 0L),
-        required = false
-    )
-    val variantsEnclosureClosedEntityId = field(
-        FieldPath.parse("/values/variants/enclosure_closed/entity_id"),
-        StringType(),
-        required = false
-    )
-    val variantsEnclosureClosedExpectedMeshInstanceCount = field(
-        FieldPath.parse("/values/variants/enclosure_closed/expected_mesh_instance_count"),
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val variantsEnclosureClosedExpectedWallCount = field(
-        FieldPath.parse("/values/variants/enclosure_closed/expected_wall_count"),
-        IntegerType(),
-        required = false
-    )
-    val variantsEnclosureClosedInstancesItemType = RecordType("tenali-court-enclosure-variants-enclosure_closed-instancesItem")
-    val variantsEnclosureClosedInstancesItemId = variantsEnclosureClosedInstancesItemType.field("id", StringType())
-    val variantsEnclosureClosedInstancesItemInputId = variantsEnclosureClosedInstancesItemType.field("input_id", StringType())
-    val variantsEnclosureClosedInstancesItemRotationXyzDeg = variantsEnclosureClosedInstancesItemType.field(
-        "rotation_xyz_deg",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 0L)
-    )
-    val variantsEnclosureClosedInstancesItemScaleXyz = variantsEnclosureClosedInstancesItemType.field("scale_xyz", ListType(ScalarType
-        .binary64(finite = true), minimum = 0L))
-    val variantsEnclosureClosedInstancesItemTranslationXyzM = variantsEnclosureClosedInstancesItemType.field("translation_xyz_m", ListType(LengthType(LengthUnit
-        .METRE), minimum = 0L))
-    val variantsEnclosureClosedInstances = field(
-        FieldPath.parse("/values/variants/enclosure_closed/instances"),
-        ListType(variantsEnclosureClosedInstancesItemType, minimum = 0L),
-        required = false
-    )
-    val variantsEnclosureFrontOpenEntityId = field(
-        FieldPath.parse("/values/variants/enclosure_front_open/entity_id"),
-        StringType(),
-        required = false
-    )
-    val variantsEnclosureFrontOpenExpectedMeshInstanceCount = field(
-        FieldPath.parse("/values/variants/enclosure_front_open/expected_mesh_instance_count"),
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val variantsEnclosureFrontOpenExpectedWallCount = field(
-        FieldPath.parse("/values/variants/enclosure_front_open/expected_wall_count"),
-        IntegerType(),
-        required = false
-    )
-    val variantsEnclosureFrontOpenInstancesItemType = RecordType("tenali-court-enclosure-variants-enclosure_front_open-instancesItem")
-    val variantsEnclosureFrontOpenInstancesItemId = variantsEnclosureFrontOpenInstancesItemType.field("id", StringType())
-    val variantsEnclosureFrontOpenInstancesItemInputId = variantsEnclosureFrontOpenInstancesItemType.field("input_id", StringType())
-    val variantsEnclosureFrontOpenInstancesItemRotationXyzDeg = variantsEnclosureFrontOpenInstancesItemType.field(
-        "rotation_xyz_deg",
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 0L)
-    )
-    val variantsEnclosureFrontOpenInstancesItemScaleXyz = variantsEnclosureFrontOpenInstancesItemType.field("scale_xyz", ListType(ScalarType
-        .binary64(finite = true), minimum = 0L))
-    val variantsEnclosureFrontOpenInstancesItemTranslationXyzM = variantsEnclosureFrontOpenInstancesItemType.field("translation_xyz_m", ListType(LengthType(LengthUnit
-        .METRE), minimum = 0L))
-    val variantsEnclosureFrontOpenInstances = field(
-        FieldPath.parse("/values/variants/enclosure_front_open/instances"),
-        ListType(variantsEnclosureFrontOpenInstancesItemType, minimum = 0L),
-        required = false
-    )
-    val savedSources = SavedCollectionBindingSpec.rows(inputBindings, rowBindings(inputBindingsItemType) {
-        SavedCollectionBindingSpec.bind(inputId = fromRow(inputBindingsItemInputId), componentId = fromRow(inputBindingsItemComponentId),
-            version = fromRow(inputBindingsItemVersion), output = fromRow(inputBindingsItemSourceOutput),
-            collectionName = fromRow(inputBindingsItemCollectionName), entityId = fromRow(inputBindingsItemEntityId),
-            measurementId = fromRow(inputBindingsItemMeasurementId), logicalPath = constant("Blender/") + fromRow(inputBindingsItemBlendPath), storageLogicalPath = fromRow(inputBindingsItemBlendPath), parameterDigest = fromRow(inputBindingsItemParametersSha256), expectedMeshCount = CountComparisonSpec.bind(expected = sourceNumeric(fromRow(inputBindingsItemExpectedMeshInstanceCount)), method = PythonNumericEqualityV1))
-    })
-    val sourceLoading = SavedSourceLoadSpec.bind(mode = Link, bundle = ContentDigest, admission = ExactOutputRequiredDigest,
-        parameterSnapshot = SavedParameterDigestSpec.bind(property = MetadataKey.nativeProperty<String>("aurora_parameters_json"), codec = PythonSortedCompactJsonUtf8V1), originTolerance = from(interfaceToleranceM), rejectKinds = specRows(),
-        temporarySceneLinks = constant(false), updateAfterLinks = constant(false), records = SourceArtifactRecordProjection.BindingIdentityLogicalPath, counting = AssemblyCountSpec.MeshOnlyCollectionInstancesV1)
-    val sourceBounds = SourceBoundsObservationSpec.bind(cacheProperty = MetadataKey.nativeProperty<String>("actual_bounds_xyz_m"),
-        fallback = RecursiveNativeBoxesV1, counting = AssemblyCountSpec.MeshOnlyCollectionInstancesV1)
-    val determinantTolerance = declaredUnitScalar(from(interfaceToleranceM))
+    private val values = scope("values")
+    private val variants = values.scope("variants")
+    private val sourceType = RecordType(EnclosureSource::class)
+    private val occurrenceType = RecordType(EnclosureOccurrence::class)
 
-    // [TEN007-07] Formal output identity wins; instance rows retain authored order and exact source key selection.
-    fun variantEnclosureClosed(root: EntityRole) = SavedCollectionVariantSpec.bind(outputId = constant("enclosure_closed"), root = root, sceneName = constant("enclosure_closed.static"),
-        instances = SavedCollectionInstanceSpec.rows(variantsEnclosureClosedInstances, rowBindings(variantsEnclosureClosedInstancesItemType) {
-            SavedCollectionInstanceSpec.bind(id = fromRow(variantsEnclosureClosedInstancesItemId), sourceInputId = fromRow(variantsEnclosureClosedInstancesItemInputId),
-                holder = role(constant("tenali.court.assembly.enclosure_closed.") + fromRow(variantsEnclosureClosedInstancesItemId), nativeName = constant("enclosure_closed.") + fromRow(variantsEnclosureClosedInstancesItemId), properties = roleProperties(property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.enclosure_closed.") + fromRow(variantsEnclosureClosedInstancesItemId)),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-enclosure")),
-            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
-            property("aurora_source_entity_id", NativeMetadataType.Text, from(member(lastMatchingRecordBinding(from(inputBindings), inputBindingsItemInputId, fromRow(variantsEnclosureClosedInstancesItemInputId)), inputBindingsItemEntityId))),
-            property("aurora_child_instance_json", NativeMetadataType.JsonText(variantsEnclosureClosedInstancesItemType, ConfigurationFormat.JSONSortedKeys), rowSnapshot(variantsEnclosureClosedInstancesItemType, ConfigurationFormat.JSONSortedKeys)))),
-                instance = role(constant("tenali.court.assembly.enclosure_closed.") + fromRow(variantsEnclosureClosedInstancesItemId) + constant(".instance"), nativeName = constant("enclosure_closed.") + fromRow(variantsEnclosureClosedInstancesItemId) + constant(".instance"), properties = roleProperties(property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.enclosure_closed.") + fromRow(variantsEnclosureClosedInstancesItemId) + constant(".instance")),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-enclosure")),
-            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
-            property("aurora_source_entity_id", NativeMetadataType.Text, from(member(lastMatchingRecordBinding(from(inputBindings), inputBindingsItemInputId, fromRow(variantsEnclosureClosedInstancesItemInputId)), inputBindingsItemEntityId))),
-            property("aurora_source_input_id", NativeMetadataType.Text, fromRow(variantsEnclosureClosedInstancesItemInputId)),
-            property("aurora_child_instance_json", NativeMetadataType.JsonText(variantsEnclosureClosedInstancesItemType, ConfigurationFormat.JSONSortedKeys), rowSnapshot(variantsEnclosureClosedInstancesItemType, ConfigurationFormat.JSONSortedKeys)))),
-                placement = PlacementSpec.savedRigid.bind(translation = NativeTranslationSpec.Single.bind(point = point3Binding(
-                    fromRow(element(variantsEnclosureClosedInstancesItemTranslationXyzM, 0L)), fromRow(element(variantsEnclosureClosedInstancesItemTranslationXyzM, 1L)), fromRow(element(variantsEnclosureClosedInstancesItemTranslationXyzM, 2L)))),
-                    eulerXYZ = angleVector3Binding(fromRow(variantsEnclosureClosedInstancesItemRotationXyzDeg), AngleUnit.DEGREE),
-                    scale = scalarVector3Binding(fromRow(variantsEnclosureClosedInstancesItemScaleXyz)), determinantTolerance = determinantTolerance,
-                    method = NativeTranslationEulerXYZV1))
-        }), expectedMeshCount = CountComparisonSpec.bind(expected = sourceNumeric(from(variantsEnclosureClosedExpectedMeshInstanceCount)), method = PythonNumericEqualityV1),
-        verticalBounds = lengthRangeBinding(from(element(expectedVerticalBoundsM, 0L)), from(element(expectedVerticalBoundsM, 1L))), verticalTolerance = from(interfaceToleranceM))
-    // [TEN007-07] Formal output identity wins; instance rows retain authored order and exact source key selection.
-    fun variantEnclosureFrontOpen(root: EntityRole) = SavedCollectionVariantSpec.bind(outputId = constant("enclosure_front_open"), root = root, sceneName = constant("enclosure_front_open.static"),
-        instances = SavedCollectionInstanceSpec.rows(variantsEnclosureFrontOpenInstances, rowBindings(variantsEnclosureFrontOpenInstancesItemType) {
-            SavedCollectionInstanceSpec.bind(id = fromRow(variantsEnclosureFrontOpenInstancesItemId), sourceInputId = fromRow(variantsEnclosureFrontOpenInstancesItemInputId),
-                holder = role(constant("tenali.court.assembly.enclosure_front_open.") + fromRow(variantsEnclosureFrontOpenInstancesItemId), nativeName = constant("enclosure_front_open.") + fromRow(variantsEnclosureFrontOpenInstancesItemId), properties = roleProperties(property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.enclosure_front_open.") + fromRow(variantsEnclosureFrontOpenInstancesItemId)),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-enclosure")),
-            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
-            property("aurora_source_entity_id", NativeMetadataType.Text, from(member(lastMatchingRecordBinding(from(inputBindings), inputBindingsItemInputId, fromRow(variantsEnclosureFrontOpenInstancesItemInputId)), inputBindingsItemEntityId))),
-            property("aurora_child_instance_json", NativeMetadataType.JsonText(variantsEnclosureFrontOpenInstancesItemType, ConfigurationFormat.JSONSortedKeys), rowSnapshot(variantsEnclosureFrontOpenInstancesItemType, ConfigurationFormat.JSONSortedKeys)))),
-                instance = role(constant("tenali.court.assembly.enclosure_front_open.") + fromRow(variantsEnclosureFrontOpenInstancesItemId) + constant(".instance"), nativeName = constant("enclosure_front_open.") + fromRow(variantsEnclosureFrontOpenInstancesItemId) + constant(".instance"), properties = roleProperties(property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.enclosure_front_open.") + fromRow(variantsEnclosureFrontOpenInstancesItemId) + constant(".instance")),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-enclosure")),
-            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
-            property("aurora_source_entity_id", NativeMetadataType.Text, from(member(lastMatchingRecordBinding(from(inputBindings), inputBindingsItemInputId, fromRow(variantsEnclosureFrontOpenInstancesItemInputId)), inputBindingsItemEntityId))),
-            property("aurora_source_input_id", NativeMetadataType.Text, fromRow(variantsEnclosureFrontOpenInstancesItemInputId)),
-            property("aurora_child_instance_json", NativeMetadataType.JsonText(variantsEnclosureFrontOpenInstancesItemType, ConfigurationFormat.JSONSortedKeys), rowSnapshot(variantsEnclosureFrontOpenInstancesItemType, ConfigurationFormat.JSONSortedKeys)))),
-                placement = PlacementSpec.savedRigid.bind(translation = NativeTranslationSpec.Single.bind(point = point3Binding(
-                    fromRow(element(variantsEnclosureFrontOpenInstancesItemTranslationXyzM, 0L)), fromRow(element(variantsEnclosureFrontOpenInstancesItemTranslationXyzM, 1L)), fromRow(element(variantsEnclosureFrontOpenInstancesItemTranslationXyzM, 2L)))),
-                    eulerXYZ = angleVector3Binding(fromRow(variantsEnclosureFrontOpenInstancesItemRotationXyzDeg), AngleUnit.DEGREE),
-                    scale = scalarVector3Binding(fromRow(variantsEnclosureFrontOpenInstancesItemScaleXyz)), determinantTolerance = determinantTolerance,
-                    method = NativeTranslationEulerXYZV1))
-        }), expectedMeshCount = CountComparisonSpec.bind(expected = sourceNumeric(from(variantsEnclosureFrontOpenExpectedMeshInstanceCount)), method = PythonNumericEqualityV1),
-        verticalBounds = lengthRangeBinding(from(element(expectedVerticalBoundsM, 0L)), from(element(expectedVerticalBoundsM, 1L))), verticalTolerance = from(interfaceToleranceM))
-    // [TEN007-07] Formal output identity wins; instance rows retain authored order and exact source key selection.
-    fun variantEnclosureBothOpen(root: EntityRole) = SavedCollectionVariantSpec.bind(outputId = constant("enclosure_both_open"), root = root, sceneName = constant("enclosure_both_open.static"),
-        instances = SavedCollectionInstanceSpec.rows(variantsEnclosureBothOpenInstances, rowBindings(variantsEnclosureBothOpenInstancesItemType) {
-            SavedCollectionInstanceSpec.bind(id = fromRow(variantsEnclosureBothOpenInstancesItemId), sourceInputId = fromRow(variantsEnclosureBothOpenInstancesItemInputId),
-                holder = role(constant("tenali.court.assembly.enclosure_both_open.") + fromRow(variantsEnclosureBothOpenInstancesItemId), nativeName = constant("enclosure_both_open.") + fromRow(variantsEnclosureBothOpenInstancesItemId), properties = roleProperties(property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.enclosure_both_open.") + fromRow(variantsEnclosureBothOpenInstancesItemId)),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-enclosure")),
-            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
-            property("aurora_source_entity_id", NativeMetadataType.Text, from(member(lastMatchingRecordBinding(from(inputBindings), inputBindingsItemInputId, fromRow(variantsEnclosureBothOpenInstancesItemInputId)), inputBindingsItemEntityId))),
-            property("aurora_child_instance_json", NativeMetadataType.JsonText(variantsEnclosureBothOpenInstancesItemType, ConfigurationFormat.JSONSortedKeys), rowSnapshot(variantsEnclosureBothOpenInstancesItemType, ConfigurationFormat.JSONSortedKeys)))),
-                instance = role(constant("tenali.court.assembly.enclosure_both_open.") + fromRow(variantsEnclosureBothOpenInstancesItemId) + constant(".instance"), nativeName = constant("enclosure_both_open.") + fromRow(variantsEnclosureBothOpenInstancesItemId) + constant(".instance"), properties = roleProperties(property("aurora_entity_id", NativeMetadataType.Text, constant("tenali.court.assembly.enclosure_both_open.") + fromRow(variantsEnclosureBothOpenInstancesItemId) + constant(".instance")),
-            property("aurora_component_id", NativeMetadataType.Text, constant("tenali-court-enclosure")),
-            property("aurora_component_version", NativeMetadataType.Text, constant("1.0.0")),
-            property("aurora_source_entity_id", NativeMetadataType.Text, from(member(lastMatchingRecordBinding(from(inputBindings), inputBindingsItemInputId, fromRow(variantsEnclosureBothOpenInstancesItemInputId)), inputBindingsItemEntityId))),
-            property("aurora_source_input_id", NativeMetadataType.Text, fromRow(variantsEnclosureBothOpenInstancesItemInputId)),
-            property("aurora_child_instance_json", NativeMetadataType.JsonText(variantsEnclosureBothOpenInstancesItemType, ConfigurationFormat.JSONSortedKeys), rowSnapshot(variantsEnclosureBothOpenInstancesItemType, ConfigurationFormat.JSONSortedKeys)))),
-                placement = PlacementSpec.savedRigid.bind(translation = NativeTranslationSpec.Single.bind(point = point3Binding(
-                    fromRow(element(variantsEnclosureBothOpenInstancesItemTranslationXyzM, 0L)), fromRow(element(variantsEnclosureBothOpenInstancesItemTranslationXyzM, 1L)), fromRow(element(variantsEnclosureBothOpenInstancesItemTranslationXyzM, 2L)))),
-                    eulerXYZ = angleVector3Binding(fromRow(variantsEnclosureBothOpenInstancesItemRotationXyzDeg), AngleUnit.DEGREE),
-                    scale = scalarVector3Binding(fromRow(variantsEnclosureBothOpenInstancesItemScaleXyz)), determinantTolerance = determinantTolerance,
-                    method = NativeTranslationEulerXYZV1))
-        }), expectedMeshCount = CountComparisonSpec.bind(expected = sourceNumeric(from(variantsEnclosureBothOpenExpectedMeshInstanceCount)), method = PythonNumericEqualityV1),
-        verticalBounds = lengthRangeBinding(from(element(expectedVerticalBoundsM, 0L)), from(element(expectedVerticalBoundsM, 1L))), verticalTolerance = from(interfaceToleranceM))
-
-    private val sourceShape0 = SourceShape.Numeric(kind = SourceNumericKind.NUMBER)
-    private val sourceShape1 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape0, minimumCount =
-        3L, maximumCount = 3L)
-    private val sourceShape2 = SourceShape.Text(minLength = 1L)
-    private val sourceShape3 = SourceShape.Reject
-    private val sourceShape4 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("x", sourceShape2),
-            SourceProperty("y", sourceShape2),
-            SourceProperty("z", sourceShape2)
-        ),
-        required = setOf("x", "y", "z"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape5 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("origin_xyz_m", sourceShape1),
-            SourceProperty("axes", sourceShape4),
-            SourceProperty("units", sourceShape2),
-            SourceProperty("angle_units", sourceShape2)
-        ),
-        required = setOf("origin_xyz_m", "axes", "units", "angle_units"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape6 = SourceShape.BooleanShape
-    private val sourceShape7 = SourceShape.Text()
-    private val sourceShape8 = SourceShape.Numeric(kind = SourceNumericKind.INTEGER)
-    private val sourceShape9 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("input_id", sourceShape2),
-            SourceProperty("component_id", sourceShape2),
-            SourceProperty("version", sourceShape2),
-            SourceProperty("measurement_id", sourceShape2),
-            SourceProperty("source_output", sourceShape2),
-            SourceProperty("entity_id", sourceShape2),
-            SourceProperty("data_kind", sourceShape2),
-            SourceProperty("multiplicity", sourceShape2),
-            SourceProperty("optional", sourceShape6),
-            SourceProperty("availability", sourceShape2),
-            SourceProperty("collection_name", sourceShape7),
-            SourceProperty("blend_path", sourceShape7),
-            SourceProperty("parameters_sha256", sourceShape7),
-            SourceProperty("expected_mesh_instance_count", sourceShape8)
-        ),
-        required = setOf(
-            "input_id",
-            "component_id",
-            "version",
-            "measurement_id",
-            "source_output",
-            "entity_id",
-            "data_kind",
-            "multiplicity",
-            "optional",
-            "availability",
-            "collection_name",
-            "blend_path",
-            "parameters_sha256",
-            "expected_mesh_instance_count"
-        ),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape10 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape9, minimumCount =
-        4L, maximumCount = 4L)
-    private val sourceShape11 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("id", sourceShape2),
-            SourceProperty("input_id", sourceShape2),
-            SourceProperty("translation_xyz_m", sourceShape1),
-            SourceProperty("rotation_xyz_deg", sourceShape1),
-            SourceProperty("scale_xyz", sourceShape1)
-        ),
-        required = setOf("id", "input_id", "translation_xyz_m", "rotation_xyz_deg", "scale_xyz"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape12 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape11, minimumCount =
-        2L, maximumCount = 2L)
-    private val sourceShape13 = SourceShape.Numeric(kind = SourceNumericKind.INTEGER, minimum = SourceNumber("1"))
-    private val sourceShape14 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("entity_id", sourceShape2),
-            SourceProperty("instances", sourceShape12),
-            SourceProperty("expected_wall_count", sourceShape8),
-            SourceProperty("expected_mesh_instance_count", sourceShape13)
-        ),
-        required = setOf("entity_id", "instances", "expected_wall_count", "expected_mesh_instance_count"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape15 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("enclosure_closed", sourceShape14),
-            SourceProperty("enclosure_front_open", sourceShape14),
-            SourceProperty("enclosure_both_open", sourceShape14)
-        ),
-        required = setOf("enclosure_closed", "enclosure_front_open", "enclosure_both_open"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape16 = SourceShape.Accept
-    private val sourceShape17 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape1, 4L)),
-        items = sourceShape16,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape18 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape0, minimumCount =
-        2L, maximumCount = 2L)
-    private val sourceShape19 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape18, 2L)),
-        items = sourceShape16,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape20 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape0, 1L), SourcePrefixRun(sourceShape8, 1L)),
-        items = sourceShape3,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape21 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("frame", sourceShape5),
-            SourceProperty("input_bindings", sourceShape10),
-            SourceProperty("variants", sourceShape15),
-            SourceProperty("court_width_depth_height_m", sourceShape1),
-            SourceProperty("floor_z_m", sourceShape8),
-            SourceProperty("roof_z_m", sourceShape8),
-            SourceProperty("corner_interface_xyz_m", sourceShape17),
-            SourceProperty("rear_access_x_range_m", sourceShape18),
-            SourceProperty("rear_access_y_range_m", sourceShape18),
-            SourceProperty("rear_access_height_m", sourceShape0),
-            SourceProperty("main_door_clear_x_z_m", sourceShape19),
-            SourceProperty("back_door_clear_x_z_m", sourceShape19),
-            SourceProperty("interface_tolerance_m", sourceShape0),
-            SourceProperty("child_scale_policy", sourceShape2),
-            SourceProperty("expected_vertical_bounds_m", sourceShape20),
-            SourceProperty("source_envelope_note", sourceShape7)
-        ),
-        required = setOf(
-            "frame",
-            "input_bindings",
-            "variants",
-            "court_width_depth_height_m",
-            "floor_z_m",
-            "roof_z_m",
-            "corner_interface_xyz_m",
-            "rear_access_x_range_m",
-            "rear_access_y_range_m",
-            "rear_access_height_m",
-            "main_door_clear_x_z_m",
-            "back_door_clear_x_z_m",
-            "interface_tolerance_m",
-            "child_scale_policy",
-            "expected_vertical_bounds_m",
-            "source_envelope_note"
-        ),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape22 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape8, minimumCount =
-        3L, maximumCount = 3L)
-    private val sourceShape23 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("x", sourceShape7),
-            SourceProperty("y", sourceShape7),
-            SourceProperty("z", sourceShape7)
-        ),
-        required = setOf("x", "y", "z"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape24 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("origin_xyz_m", sourceShape22),
-            SourceProperty("axes", sourceShape23),
-            SourceProperty("units", sourceShape7),
-            SourceProperty("angle_units", sourceShape7)
-        ),
-        required = setOf("origin_xyz_m", "axes", "units", "angle_units"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape25 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("input_id", sourceShape7),
-            SourceProperty("component_id", sourceShape7),
-            SourceProperty("version", sourceShape7),
-            SourceProperty("measurement_id", sourceShape7),
-            SourceProperty("source_output", sourceShape7),
-            SourceProperty("entity_id", sourceShape7),
-            SourceProperty("data_kind", sourceShape7),
-            SourceProperty("multiplicity", sourceShape7),
-            SourceProperty("optional", sourceShape6),
-            SourceProperty("availability", sourceShape7),
-            SourceProperty("collection_name", sourceShape7),
-            SourceProperty("blend_path", sourceShape7),
-            SourceProperty("parameters_sha256", sourceShape7),
-            SourceProperty("expected_mesh_instance_count", sourceShape8)
-        ),
-        required = setOf(
-            "input_id",
-            "component_id",
-            "version",
-            "measurement_id",
-            "source_output",
-            "entity_id",
-            "data_kind",
-            "multiplicity",
-            "optional",
-            "availability",
-            "collection_name",
-            "blend_path",
-            "parameters_sha256",
-            "expected_mesh_instance_count"
-        ),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape26 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape25, minimumCount =
-        4L, maximumCount = 4L)
-    private val sourceShape27 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("id", sourceShape7),
-            SourceProperty("input_id", sourceShape7),
-            SourceProperty("translation_xyz_m", sourceShape22),
-            SourceProperty("rotation_xyz_deg", sourceShape22),
-            SourceProperty("scale_xyz", sourceShape22)
-        ),
-        required = setOf("id", "input_id", "translation_xyz_m", "rotation_xyz_deg", "scale_xyz"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape28 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape27, minimumCount =
-        2L, maximumCount = 2L)
-    private val sourceShape29 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("entity_id", sourceShape7),
-            SourceProperty("instances", sourceShape28),
-            SourceProperty("expected_wall_count", sourceShape8),
-            SourceProperty("expected_mesh_instance_count", sourceShape8)
-        ),
-        required = setOf("entity_id", "instances", "expected_wall_count", "expected_mesh_instance_count"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape30 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("enclosure_closed", sourceShape29),
-            SourceProperty("enclosure_front_open", sourceShape29),
-            SourceProperty("enclosure_both_open", sourceShape29)
-        ),
-        required = setOf("enclosure_closed", "enclosure_front_open", "enclosure_both_open"),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape31 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape8, 1L), SourcePrefixRun(sourceShape0, 2L)),
-        items = sourceShape3,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape32 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape0, 1L), SourcePrefixRun(sourceShape8, 2L)),
-        items = sourceShape3,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape33 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape0, 2L), SourcePrefixRun(sourceShape8, 1L)),
-        items = sourceShape3,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape34 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape32, 2L), SourcePrefixRun(sourceShape33, 2L)),
-        items = sourceShape3,
-        minimumCount = 4L,
-        maximumCount = 4L
-    )
-    private val sourceShape35 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape8, 1L), SourcePrefixRun(sourceShape0, 1L)),
-        items = sourceShape3,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape36 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape18, 1L), SourcePrefixRun(sourceShape35, 1L)),
-        items = sourceShape3,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape37 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("frame", sourceShape24),
-            SourceProperty("input_bindings", sourceShape26),
-            SourceProperty("variants", sourceShape30),
-            SourceProperty("court_width_depth_height_m", sourceShape31),
-            SourceProperty("floor_z_m", sourceShape8),
-            SourceProperty("roof_z_m", sourceShape8),
-            SourceProperty("corner_interface_xyz_m", sourceShape34),
-            SourceProperty("rear_access_x_range_m", sourceShape18),
-            SourceProperty("rear_access_y_range_m", sourceShape18),
-            SourceProperty("rear_access_height_m", sourceShape0),
-            SourceProperty("main_door_clear_x_z_m", sourceShape36),
-            SourceProperty("back_door_clear_x_z_m", sourceShape36),
-            SourceProperty("interface_tolerance_m", sourceShape0),
-            SourceProperty("child_scale_policy", sourceShape7),
-            SourceProperty("expected_vertical_bounds_m", sourceShape20),
-            SourceProperty("source_envelope_note", sourceShape7)
-        ),
-        required = setOf(
-            "frame",
-            "input_bindings",
-            "variants",
-            "court_width_depth_height_m",
-            "floor_z_m",
-            "roof_z_m",
-            "corner_interface_xyz_m",
-            "rear_access_x_range_m",
-            "rear_access_y_range_m",
-            "rear_access_height_m",
-            "main_door_clear_x_z_m",
-            "back_door_clear_x_z_m",
-            "interface_tolerance_m",
-            "child_scale_policy",
-            "expected_vertical_bounds_m",
-            "source_envelope_note"
-        ),
-        additionalProperties = sourceShape3
-    )
-    private val sourceShape38 = SourceShape.AnyOf(listOf(sourceShape21, sourceShape37))
-    init {
-        constrainSource(FieldPath.parse("/values"), sourceShape38)
-        fixed("schema_version", IntegerType(), 1L)
-        field("measurement_id", StringType())
-        fixed("component.id", StringType(), "tenali-court-enclosure")
-        fixed("component.version", StringType(), "1.0.0")
-        rejectUndeclaredAttributes()
+    val sources = values.required("input_bindings", ListType(sourceType, minimum = 4L, maximum = 4L))
+    val sourceKeys get() = sourceType.schema
+    val occurrenceKeys get() = occurrenceType.schema
+    val entities = enclosureVariants.associateWith { variants.scope(it).required("entity_id", StringType(1L)) }
+    val instances = enclosureVariants.associateWith {
+        variants.scope(it).required("instances", ListType(occurrenceType, minimum = 2L, maximum = 2L))
     }
+    val meshCounts = enclosureVariants.associateWith {
+        variants.scope(it).required("expected_mesh_instance_count", IntegerType(minimum = 1L))
+    }
+    val tolerance = values.required("interface_tolerance_m", metres)
+    val vertical = values.required("expected_vertical_bounds_m", ListType(metres, minimum = 2L, maximum = 2L))
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata(
+            "frame", "court_width_depth_height_m", "floor_z_m", "roof_z_m", "corner_interface_xyz_m",
+            "rear_access_x_range_m", "rear_access_y_range_m", "rear_access_height_m", "main_door_clear_x_z_m",
+            "back_door_clear_x_z_m", "child_scale_policy", "source_envelope_note",
+        )
+        enclosureVariants.forEach { variants.scope(it).metadata("expected_wall_count") }
+        constructionValues("values")
+    }
+}
+
+/**
+ * Identify one exact output and its saved native collection. The count and
+ * digest belong to the independently authored wall assembly.
+ */
+class EnclosureSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val measurement = required("measurement_id", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val name = required("collection_name", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+    val path = required("blend_path", StringType(1L))
+    val parameters = required("parameters_sha256", StringType(64L, 64L))
+    val meshes = required("expected_mesh_instance_count", IntegerType(minimum = 1L))
+
+    init {
+        metadata("data_kind", "multiplicity", "optional", "availability")
+    }
+}
+
+/**
+ * Preserve native translation and Euler angles in the units of the source.
+ * The builder admits only proper, unit-scale placements.
+ */
+class EnclosureOccurrence : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val translation = required("translation_xyz_m", xyz)
+    val rotation = required(
+        "rotation_xyz_deg",
+        ListType(AngleType(AngleUnit.DEGREE, precision), minimum = 3L, maximum = 3L),
+    )
+    val scale = required(
+        "scale_xyz",
+        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
+    )
 }
