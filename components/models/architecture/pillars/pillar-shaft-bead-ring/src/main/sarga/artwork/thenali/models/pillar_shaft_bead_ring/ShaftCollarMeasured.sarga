@@ -1,0 +1,220 @@
+package artwork.thenali.models.pillar_shaft_bead_ring
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricUVSphereSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SphereMaterialStage
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.model.IndexBuffer
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import java.math.BigInteger
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+internal val shaftCollarSpace = CoordinateSpaceId("local")
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+private val text = StringType(1L)
+private val count = IntegerType.int64()
+
+/** Retain all four measured boundaries of each separate gold capping. */
+class ShaftCollarBand : ConfigurationSchema() {
+    val bottom = required("z_start_m", metres)
+    val top = required("z_end_m", metres)
+    val inside = required("inner_diameter_m", metres)
+    val outside = required("outer_diameter_m", metres)
+
+    init { metadata("name") }
+}
+
+/** Resolve material occurrences against their saved producer and entity IDs. */
+class ShaftCollarMaterial : ConfigurationSchema() {
+    val inputId = required("input_id", text)
+    val componentId = required("component_id", text)
+    val version = required("version", text)
+    val entity = required("entity_id", text)
+    val region = required("region", text)
+}
+
+/**
+ * Admit only the original recipe operands used by the geometry. Keep the
+ * dimensional descriptions and reference calibration in the captured source.
+ */
+class ShaftCollarMeasured : ConfigurationSchema() {
+    private val values = scope("values")
+    val name = values.required("name", text)
+    val entity = values.required("entity_id", text)
+
+    private val geometry = values.scope("geometry")
+    val beadCount = geometry.required("bead_count", count)
+    val beadRadius = geometry.required("bead_radius_m", metres)
+    val beadCentreRadius = geometry.required("bead_center_radius_m", metres)
+    val beadCentreZ = geometry.required("bead_center_local_z_m", metres)
+    val beadAxes = geometry.required("bead_axis_diameters_radial_tangential_vertical_m",
+        ListType(metres, minimum = 3L, maximum = 3L))
+    private val band = RecordType(ShaftCollarBand::class)
+    internal val bandFields get() = band.schema
+    val bands = geometry.required("gold_bands", ListType(band, minimum = 2L, maximum = 2L))
+
+    private val construction = values.scope("construction")
+    val woodProfile = construction.required("wood_profile_radius_z_m",
+        ListType(ListType(metres, minimum = 2L, maximum = 2L), minimum = 104L, maximum = 104L))
+    val edgeRadius = construction.required("gold_capping_edge_radius_m", metres)
+    val arcSamples = construction.required("rounded_profile_segments", count)
+
+    private val generation = values.scope("generation")
+    val radialSamples = generation.required("radial_segments", count)
+    val beadSegments = generation.required("bead_segments", count)
+    val beadRings = generation.required("bead_rings", count)
+
+    private val material = RecordType(ShaftCollarMaterial::class)
+    internal val materialFields get() = material.schema
+    val materials = values.required("material_bindings", ListType(material, minimum = 2L, maximum = 2L))
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("reference_calibration")
+        geometry.metadata(
+            "shape", "height_m", "width_m", "depth_m", "outer_diameter_m", "inner_diameter_m",
+            "core_outer_diameter_m", "backing_wall_thickness_m", "lip_wall_thickness_m", "lip_height_m",
+            "edge_radius_m", "profile", "bead_diameter_m", "bead_angular_pitch_deg", "bead_arc_pitch_m",
+            "bead_center_chord_pitch_m", "bead_chord_gap_m", "bead_radial_embed_m", "bead_outer_envelope_diameter_m",
+            "bead_center_rule", "gold_band_thickness_m", "local_frame", "shaft_contact_radius_m",
+            "shaft_radial_clearance_m", "contact_z_m", "material_regions", "geometry_ownership", "bead_shape_convention",
+        )
+        constructionValues("values")
+    }
+}
+
+private data class CollarStation(val radius: Double, val height: Double)
+
+/**
+ * The two closed profile axes are project geometry. Sarga owns typed indexed
+ * mesh capture, native UV sphere generation, and the placement operations.
+ */
+internal class ShaftCollarControls(private val values: Measurements, private val schema: ShaftCollarMeasured) {
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val store = requireNotNull(context.storage)
+    private val radial = values[schema.radialSamples].value
+    private val bands = values[schema.bands].value
+    private val centreRadius = values[schema.beadCentreRadius].value.inMeters()
+    private val centreZ = values[schema.beadCentreZ].value.inMeters()
+    val beadCount = values[schema.beadCount].value
+    val bandCount get() = bands.count
+
+    init {
+        require(radial >= 3L && beadCount > 0L)
+    }
+
+    /** Revolve the original wood profile with no caps, duplicate seam, or UV layer. */
+    fun wood(): MeshData = closedProfile(values[schema.woodProfile].value.map { row ->
+        CollarStation(row[0].inMeters(), row[1].inMeters())
+    })
+
+    /**
+     * Join four inclusive quarter arcs in the original outside-bottom,
+     * outside-top, inside-top, inside-bottom order. Both endpoints are
+     * retained at each corner to preserve the measured face order.
+     */
+    fun band(index: Long): MeshData {
+        val band = bands[index]
+        val fields = schema.bandFields
+        val low = band.get(fields.bottom).inMeters()
+        val high = band.get(fields.top).inMeters()
+        val inside = band.get(fields.inside).inMeters() / 2.0
+        val outside = band.get(fields.outside).inMeters() / 2.0
+        val edge = values[schema.edgeRadius].value.inMeters()
+        val steps = values[schema.arcSamples].value
+        require(steps > 0L)
+
+        val corners = listOf(
+            CollarStation(outside - edge, low + edge) to -PI / 2.0,
+            CollarStation(outside - edge, high - edge) to 0.0,
+            CollarStation(inside + edge, high - edge) to PI / 2.0,
+            CollarStation(inside + edge, low + edge) to PI,
+        )
+        val profile = buildList {
+            for ((centre, start) in corners) for (step in 0L..steps) {
+                val angle = start + PI / 2.0 * step / steps
+                add(CollarStation(centre.radius + edge * cos(angle), centre.height + edge * sin(angle)))
+            }
+        }
+        return closedProfile(profile)
+    }
+
+    /**
+     * Emit one point and one smooth quad for each profile row and radial
+     * sample. Both axes wrap by index, matching bpy's row-major winding.
+     */
+    private fun closedProfile(profile: List<CollarStation>): MeshData {
+        val total = Math.multiplyExact(profile.size.toLong(), radial)
+        return meshData(store, shaftCollarSpace) {
+            vertices(total) { index ->
+                val row = profile[Math.toIntExact(index / radial)]
+                val angle = 2.0 * PI * (index % radial) / radial
+                Point3.meters(shaftCollarSpace, row.radius * cos(angle), row.radius * sin(angle), row.height)
+            }
+            edges(0L) { error("The closed profile supplies polygons only.") }
+            faces(total) { index ->
+                val row = index / radial
+                val sample = index % radial
+                val nextSample = (sample + 1L) % radial
+                val nextRow = (row + 1L) % profile.size
+                Face(IndexBuffer.U32(LargeSequence.of(index, row * radial + nextSample,
+                    nextRow * radial + nextSample, nextRow * radial + sample)), 0L, FaceShade.Smooth)
+            }
+        }
+    }
+
+    /** Build the source UV sphere and bake the three stored scale axes into its mesh. */
+    fun bead(): MetricUVSphereSpec {
+        val axes = values[schema.beadAxes].value
+        return MetricUVSphereSpec(length(2.0 * values[schema.beadRadius].value.inMeters()),
+            ArtistValues.size3(length(axes[0].inMeters()), length(axes[1].inMeters()), length(axes[2].inMeters())),
+            nativeInteger(values[schema.beadSegments].value), nativeInteger(values[schema.beadRings].value),
+            ArtistValues.literal(true), ArtistValues.literal(SphereMaterialStage.AfterAxisScale))
+    }
+
+    /** Rotating around +Z keeps the long radial axis pointed away from the shaft. */
+    fun beadPose(index: Long): PlacementSpec.DeclaredMatrix {
+        val angle = 2.0 * PI * index / beadCount
+        val yaw = angle.toFloat().toDouble()
+        val c = cos(yaw).toFloat().toDouble()
+        val s = sin(yaw).toFloat().toDouble()
+        val transform = Affine3.rowMajor(shaftCollarSpace, shaftCollarSpace, listOf(
+            c, -s, 0.0, centreRadius * cos(angle),
+            s, c, 0.0, centreRadius * sin(angle),
+            0.0, 0.0, 1.0, centreZ,
+        ))
+        return PlacementSpec.DeclaredMatrix(ArtistValues.literal(transform, Types.affine3, registry, context))
+    }
+
+    private fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
+    private fun nativeInteger(value: Long) = ArtistValues.literal(
+        NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(value))),
+        Types.nativeIntegerAssignment, registry, context,
+    )
+}

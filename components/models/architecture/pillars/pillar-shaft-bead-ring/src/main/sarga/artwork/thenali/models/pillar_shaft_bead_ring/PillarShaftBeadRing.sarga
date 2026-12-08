@@ -1,97 +1,146 @@
 package artwork.thenali.models.pillar_shaft_bead_ring
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.assemblies.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import kotlin.math.PI
-/** Original source fields, exact collection identity and snapshots.
- * Materials remain genuine admitted Wood/Gold sources selected by original ids.
- * SDK realization owns roles, native mesh data and material slots.
- * No unused bevel/cube machinery is copied into this author.
- * Measured wood profile and four-arc gold profiles revolve directly.
- * Counted native sphere occurrences retain radial yaw, private data and scale-only bake.
- */
-// [TEN051-01] Bind the independently declared schema and both explicit operation choices.
-class PillarShaftBeadRing : ArtistBlenderComponent<PillarShaftBeadRingSchema>(PillarShaftBeadRingSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-pillar-shaft-bead-ring", "1.0.0")
-    // [TEN051-03] Resolve one exact saved Material per region, retaining identity/version and unique entity checks.
-    private val woodInput = materialInput("wood", source = ComponentOutputRef("tenali-wood-material", "1.0.0", "material"), cardinality = Cardinality.exactly(1L))
-    private val goldInput = materialInput("gold", source = ComponentOutputRef("tenali-gold-material", "1.0.0", "material"), cardinality = Cardinality.exactly(1L))
-    val in_source_0 = input(
-        "approved-source-0",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(ResourceRef("component-inputs/shared/54e1fcdd8a3f196b-board-14-19070.png")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    private val snapshot = snapshotProperty("aurora_parameters_json", SchemaSelection("values"), ConfigurationFormat.JSON)
-    // [TEN051-02] Preserve all measured values and native collection ownership.
-    private val root = componentRoot(from(schema.name), roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId)), snapshot))
-    // [TEN051-04] own relocates collection membership and preserves role, region and stable entity attributes.
-    private val woodRole = role("wood", nativeName = constant("rounded_wooden_collar_body"), properties = roleProperties(
-        property("aurora_entity_id", NativeMetadataType.Text, from(schema.entityId) + constant(".rounded_wooden_collar_body")),
-        property("aurora_role", NativeMetadataType.Text, constant("rounded_wooden_collar_body")),
-        property("aurora_material_region", NativeMetadataType.Text, constant("wood")), snapshot))
-    // The original schema admits exactly two gold-band rows; this is a cardinality constraint.
-    private val goldRoles = roleFamily("gold-bands", constant(2L), indexBindings {
-        val name = indexedName(constant("fine_gold_capping_"), indexValue())
-        roleRow(entityId = from(schema.entityId) + constant(".") + name, nativeName = name, properties = roleProperties(
-            property("aurora_role", NativeMetadataType.Text, name),
-            property("aurora_material_region", NativeMetadataType.Text, constant("gold")), snapshot))
-    })
-    private val beadRoles = roleFamily("beads", fromCount(schema.geometryBeadCount), indexBindings {
-        val name = indexedName(constant("polished_gold_bead_"), indexValue(), minimumDigits = 3L)
-        roleRow(entityId = from(schema.entityId) + constant(".") + name, nativeName = name, properties = roleProperties(
-            property("aurora_role", NativeMetadataType.Text, name),
-            property("aurora_material_region", NativeMetadataType.Text, constant("gold")), snapshot))
-    })
-    private val prototypeRole = role("bead-prototype", nativeName = constant("polished_gold_bead"))
-    private val ringOutput = output("shaft_bead_ring", ArtworkModel.contract,
-        entities = listOf(NativeEntityId("tenali.pillar.shaft_bead_ring")), cardinality = Cardinality.exactly(1L),
-        requirements = specRows(OutputRequirement.MemberCount.bind(selection = ModelSelection.Meshes,
-            exact = fromCount(schema.geometryBeadCount) + constant(3L))))
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 
+internal const val shaftBeadRingComponent = "tenali-court-pillar-shaft-bead-ring"
+internal const val shaftBeadRingVersion = "1.0.0"
+private const val collarEntity = "tenali.pillar.shaft_bead_ring"
+private const val collarName = "Tenali pillar repeated wooden and gold bead collar"
+private const val woodName = "rounded_wooden_collar_body"
+
+/**
+ * Keep logical IDs, native object names, and the original distinct mesh names in source order.
+ * Blender's sphere operator assigns the numbered Sphere mesh names independently of object names.
+ */
+private fun shaftCollarMembers(schema: ShaftCollarMeasured) = RoleFamily("shaft-collar-members", { values ->
+    val bandCount = values[schema.bands].value.count
+    val bandEnd = 1L + bandCount
+    val memberCount = Math.addExact(bandEnd, values[schema.beadCount].value)
+    val seed = indexBindings { roleRow(constant("shaft-collar-seed"), constant("shaft-collar-seed")) }
+
+    DescriptorRowAccess.indexed(constant(memberCount), seed)(values).mapIndexedValues { index, _ ->
+        val beadIndex = index - bandEnd
+        val name = when {
+            index == 0L -> woodName
+            index < bandEnd -> "fine_gold_capping_${index - 1L}"
+            else -> "polished_gold_bead_${beadIndex.toString().padStart(3, '0')}"
+        }
+        val dataName = when {
+            index < bandEnd -> name
+            beadIndex == 0L -> "Sphere"
+            else -> "Sphere.${beadIndex.toString().padStart(3, '0')}"
+        }
+        val region = if (index == 0L) "wood" else "gold"
+        val entity = constant("$collarEntity.$name")
+
+        roleRow(entity, constant(name), roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant(shaftBeadRingComponent)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, entity),
+            property("aurora_role", NativeMetadataType.Text, constant(name)),
+            property("aurora_material_region", NativeMetadataType.Text, constant(region)),
+        ), dataName = constant(dataName))
+    }
+}, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
+
+/**
+ * Publish one wooden collar with its two gold cappings and the independently
+ * editable gold beads, all in the original lower-end reference frame.
+ */
+class PillarShaftBeadRing : ArtistBlenderComponent<ShaftCollarMeasured>(ShaftCollarMeasured::class) {
+    val in_wood = materialInput("wood")
+    val in_gold = materialInput("gold")
+    private val root = role(collarEntity, collarName)
+    val out_shaft_bead_ring = collectionOutput("shaft_bead_ring", root)
+    private val parts = declareRoleFamily(shaftCollarMembers(schema), out_shaft_bead_ring.key, NativeKind.OBJECT)
+    private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+
+    /**
+     * Resolve the saved materials by measured identity before creating geometry.
+     * The lathed parts keep their closed authored quad loops. Each spherical
+     * bead gets its own baked mesh, then receives its radial centre and yaw.
+     */
     override fun buildChoice() = artistBuild {
-        // [TEN051-05] [TEN051-06] [TEN051-07] [TEN051-08] SDK geometry realization owns mesh construction; unused source bevel/cube helper declarations stay retired.
-        val wood = create(solids.revolve(measurements.settings(schema.woodRing)), woodRole)
-        appearance.assign(wood, input(woodInput), MaterialAssignmentSpec.allChildrenOneSlot(SpecList.of(
-            MaterialRequirement.MetadataEquals(MetadataKey.nativeProperty<QualifiedEntityId>("aurora_entity_id"), measurements.value(schema.woodEntity)))))
-        // [TEN051-09] Every gold band has four ordered quarter-circle corners, including duplicated arc endpoints.
-        val bands = createAll(solids.revolve(measurements.settings(schema.goldRings)), goldRoles)
-        appearance.assign(bands, input(goldInput), MaterialAssignmentSpec.allChildrenOneSlot(SpecList.of(
-            MaterialRequirement.MetadataEquals(MetadataKey.nativeProperty<QualifiedEntityId>("aurora_entity_id"), measurements.value(schema.goldEntity)))))
-        // [TEN051-10] Place polished ellipsoidal beads at measured radial centres and bake scale while retaining rotation.
-        val prototype = assets.prototype(forms.model(ModelSpec(parts = SpecList.of(PartSpec(
-            id = PartId("bead"), geometry = solids.uvSphere(measurements.settings(schema.beadSphere)),
-            placement = measurements.settings(schema.beadPlacement), material = null, children = SpecList.empty(),
-            nativeName = text("polished_gold_bead"), properties = roleProperties(
-                property("aurora_material_region", NativeMetadataType.Text, constant("gold")), snapshot))),
-            assemblyPolicy = AssemblyPolicy(PrivateCopy, ComposeDeclared, RejectDuplicate, ContributeToParent))), prototypeRole,
-            sharing = AssetReuse.PrivateCopy)
-        val names = measurements.settings(schema.beadNames)
-        val naming = InstanceNamingSpec(ids = names.map { InstanceId(it) }, names = names,
-            entityIds = measurements.settings(schema.beadEntityNames).map { QualifiedEntityId(it) })
-        val beads = createAll(layout.radial(prototype, measurements.settings(schema.beadLayout)).withNaming(naming), beadRoles)
-        transforms.bake(beads, TransformBakeSpec.ScaleOnly)
-        shading.apply(beads, ShadingSpec(mode = Smooth))
-        appearance.assign(beads, input(goldInput), MaterialAssignmentSpec.AllChildrenOneSlot)
-        output(ringOutput, assemblies.group(root, wood, bands, beads))
+        require(measurements[schema.entity].value == collarEntity && measurements[schema.name].value == collarName)
+        val fields = schema.materialFields
+        val key = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val materials = measurements[schema.materials].value.associate { row ->
+            val region = row.get(fields.region)
+            val actualName = when (region) {
+                "wood" -> "Tenali pillar wood"
+                "gold" -> "Tenali pillar gold"
+                else -> error("The shaft collar has no material region '$region'.")
+            }
+
+            region to assets.namedMaterial(NamedMaterialLoadSpec(
+                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(actualName),
+                ArtistValues.literal(row.get(fields.componentId)), ArtistValues.literal(row.get(fields.version)),
+                ArtistValues.literal(row.get(fields.entity)), key,
+            )).value
+        }
+        val wood = materials.getValue("wood")
+        val gold = materials.getValue("gold")
+
+        val parent = assemblies.collection(root)
+        assemblies.applyProperties(parent, roleProperties(
+            property("aurora_component_id", NativeMetadataType.Text, constant(shaftBeadRingComponent)),
+            property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+            property("aurora_entity_id", NativeMetadataType.Text, constant(collarEntity)),
+            snapshot,
+        ))
+
+        val measured = ShaftCollarControls(measurements, schema)
+        val parameters = roleProperties(snapshot)
+        createMesh(measured.wood(), shaftCollarSpace, parts.at(measurements, 0L), parent, listOf(wood), parameters)
+        for (index in 0L until measured.bandCount) {
+            createMesh(measured.band(index), shaftCollarSpace, parts.at(measurements, index + 1L), parent,
+                listOf(gold), parameters)
+        }
+
+        val sphere = measured.bead()
+        val firstBead = measured.bandCount + 1L
+        solids.metricUVSphere(sphere).use { recipe ->
+            for (index in 0L until measured.beadCount) {
+                val bead = create(recipe.withMaterial(gold), parts.at(measurements, firstBead + index), parent, parameters)
+                placements.apply(bead, measured.beadPose(index))
+            }
+        }
+
+        output(out_shaft_bead_ring, assemblies.finishCollection(parent))
     }
-    // The original owned collection snapshot is the capture contract.
-    // [TEN051-99] Observe the original owner-tagged stored parameter snapshot, with framework schema validation.
-    override fun captureChoice() = artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection, MetadataKey.nativeProperty("aurora_component_id", NativeMetadataType.Text)),
-            snapshot, OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Read the original construction values from the publisher's owned collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, MetadataKey.text("aurora_component_id")),
+        snapshot, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }
