@@ -11,6 +11,18 @@ import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBu
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.ColorInput
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.OwnedOrAdmitted
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupCallInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ExistingFieldProjectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupIdentityBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupNamePrefixSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupOutputSignature
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NativeNodePredicate
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.PrivateGroupProjectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ProjectionPlane
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.UpstreamSignatureSelectorSpec
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
@@ -28,6 +40,7 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecSet
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageObservationSpec
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSourceReadback
@@ -53,13 +66,12 @@ class FloorStoneMaterial : ArtistBlenderComponent<FloorStoneMaterialSchema>(Floo
     private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
         MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
     ))
+    private val sourceRole = role("stone-surface-source", roleRow(
+        constant("$entity.surface_source"), constant(stoneSurfaceSourceName),
+    ))
+    private val sourceOutput = surfaceGroupOutput("stone-surface-source", sourceRole, stoneSurfaceSourceInterface)
     private val surfaceRole = role("stone-material-bsdf", roleRow(
-        constant("$entity.bsdf"), constant("stone_material.BSDF"), roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, constant("$entity.bsdf")),
-            property("aurora_component_id", NativeMetadataType.Text, constant(floorStoneMaterialId)),
-            property("aurora_component_version", NativeMetadataType.Text, constant(version)),
-            parameters,
-        ),
+        constant("$entity.bsdf"), constant("stone_material.BSDF"),
     ))
     private val materialRole = role("stone_material", roleRow(constant(entity), constant("stone_material"), roleProperties(
         property("aurora_entity_id", NativeMetadataType.Text, constant(entity)),
@@ -99,7 +111,35 @@ class FloorStoneMaterial : ArtistBlenderComponent<FloorStoneMaterialSchema>(Floo
 
         val recipe = stoneSurface(appearance, fields, values, schema,
             StoneTextureInputs(veins, vein.address, microfinish, micro.address), calibration)
-        val group = realizeSurfaceGroup(recipe, surfaceRole)
+        val source = realizeSurfaceGroup(recipe, sourceRole)
+        output(sourceOutput, source)
+
+        // Publish the exact height already feeding Bump. Six admitted texture outputs distinguish
+        // its clamp from the roughness clamp, which reads only the microfinish roughness outputs.
+        val heightSources = textureNames.flatMap { texture ->
+            ProjectionPlane.entries.map { plane ->
+                GroupOutputSignature(ArtistValues.literal("$texture.${plane.name}"), SocketName("height"))
+            }
+        }
+        val selection = UpstreamSignatureSelectorSpec(
+            NativeNodePredicate.ScalarMath(ScalarMathOperation.MINIMUM),
+            ArtistValues.literal(0L),
+            GroupNamePrefixSpec(ArtistValues.literal("stone_")),
+            SpecSet.of(*heightSources.toTypedArray()),
+        )
+        val finishedSurface = fields.projectSavedGroup(PrivateGroupProjectionSpec(
+            SurfaceGroupCallInput.Group(OwnedOrAdmitted.Owned(source)),
+            GroupIdentityBinding(ArtistValues.literal("stone_material.BSDF")),
+            LargeSequence.of(ExistingFieldProjectionSpec(stoneHeightOutput, stoneHeightOutput.name, selection)),
+            roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, constant("$entity.bsdf")),
+                property("aurora_component_id", NativeMetadataType.Text, constant(floorStoneMaterialId)),
+                property("aurora_component_version", NativeMetadataType.Text, constant(version)),
+                parameters,
+            ),
+        ))
+        val group = realizeSurfaceGroup(finishedSurface, surfaceRole)
+
         val finish = stoneMaterial(appearance, fields, values, schema, group)
         output(groupOutput, group)
         output(out_stone_material, materialize(finish, materialRole, MaterialDisplaySpec(display(values[schema.displayColour].value))))

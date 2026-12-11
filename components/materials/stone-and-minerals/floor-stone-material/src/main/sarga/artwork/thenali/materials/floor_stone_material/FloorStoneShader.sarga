@@ -72,6 +72,10 @@ private val bsdf = SocketId("bsdf")
 private val colourSocket = SocketId("colour")
 private val roughnessSocket = SocketId("roughness")
 private val heightSocket = SocketId("height")
+internal val stoneHeightOutput = TypedSocketKey(
+    heightSocket, SocketName("Height (metres)"), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT,
+)
+internal const val stoneSurfaceSourceName = "stone_material.surface_source"
 
 // The reusable surface accepts physical coordinates and two masks, then exposes four ordered outputs.
 val stoneSurfaceInterface = SurfaceGroupInterface(
@@ -81,7 +85,13 @@ val stoneSurfaceInterface = SurfaceGroupInterface(
     listOf(SurfaceGroupOutputSlot.Shader(bsdf, SocketName("BSDF")),
         SurfaceGroupOutputSlot.Field(colourSocket, SocketName("Base color"), ShaderFieldOutput.Colour),
         SurfaceGroupOutputSlot.Field(roughnessSocket, SocketName("Roughness"), ShaderFieldOutput.Scalar),
-        SurfaceGroupOutputSlot.Field(heightSocket, SocketName("Height (metres)"), ShaderFieldOutput.Scalar)),
+        SurfaceGroupOutputSlot.Field(stoneHeightOutput.id, stoneHeightOutput.name, stoneHeightOutput.valueType)),
+)
+
+// The source keeps the height connected to Bump. The finished group exposes that same native socket.
+internal val stoneSurfaceSourceInterface = SurfaceGroupInterface(
+    stoneSurfaceInterface.inputs,
+    stoneSurfaceInterface.outputs.dropLast(1),
 )
 
 /** Carries the two declared texture ports and their exact saved native group addresses. */
@@ -172,11 +182,10 @@ internal fun stoneSurface(
         coat = CoatSpec(values[schema.coatWeight], values[schema.coatRoughness]), shaderName = ArtistValues.literal("Measured polished stone"),
         subsurface = SubsurfaceSpec(scale = length(.05))), bump)
 
-    SurfaceGroupSpec(ArtistValues.literal("stone_material.BSDF"), LargeSequence.of(coordinates, edge, bedding), LargeSequence.of(
+    SurfaceGroupSpec(ArtistValues.literal(stoneSurfaceSourceName), LargeSequence.of(coordinates, edge, bedding), LargeSequence.of(
         SurfaceGroupOutputSpec.BSDF(bsdf, SocketName("BSDF"), finish),
         SurfaceGroupOutputSpec.Colour(colourSocket, SocketName("Base color"), colour),
         SurfaceGroupOutputSpec.Scalar(roughnessSocket, SocketName("Roughness"), roughness),
-        SurfaceGroupOutputSpec.Scalar(heightSocket, SocketName("Height (metres)"), height),
     ), fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)))
 })
 
