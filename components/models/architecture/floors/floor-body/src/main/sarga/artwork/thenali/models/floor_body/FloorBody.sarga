@@ -6,9 +6,15 @@ import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBu
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupStep
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.TopologyPolicy
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshChannelEdit
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
@@ -99,18 +105,28 @@ class FloorBody : ArtistBlenderComponent<FloorBodySchema>(FloorBodySchema::class
             parameters, contactFrames,
         ))
 
-        val slabObject = createMesh(geometry.slab, floorSpace, slab.at(measurements, 0), root, stone)
-        val beddingObject = createMesh(geometry.bedding, floorSpace, bedding.at(measurements, 0), root, stone)
-        topology.finishClosed(slabObject, ClosedMeshFinish(null, null, 0.0,
-            edgeChamfer = measurements[schema.slabChamfer].value))
-        topology.finishClosed(beddingObject, ClosedMeshFinish(null, null, 0.0, orientExterior = false))
+        // Bind the saved stone to the mesh data when each authored mesh is created.
+        val slabObject = solids.indexed(geometry.slab, TopologyPolicy.Authored).use {
+            create(it.withMaterial(stone), slab.at(measurements, 0), root)
+        }
+        val beddingObject = solids.indexed(geometry.bedding, TopologyPolicy.Authored).use {
+            create(it.withMaterial(stone), bedding.at(measurements, 0), root)
+        }
+
+        // Chamfer the slab before deriving either face mask from Blender's finished normals.
+        val chamfered = if (measurements[schema.slabChamfer].value.inMeters() > 0.0) {
+            details.bevel(slabObject, BevelSpec(measurements[schema.slabChamfer], ArtistValues.literal(1L),
+                clampOverlap = ArtistValues.literal(true), disposition = ModifierDisposition.Apply)).artwork
+        } else slabObject
+        val slabWithNormals = topology.cleanup(chamfered,
+            TopologyCleanupSpec(LargeSequence.of(TopologyCleanupStep.RecalculateExterior()))).objects.single()
 
         val polished = MeshChannelEdit.NormalSelection(NativeName(edgeMask), Vec3(0.0, 0.0, 1.0),
             measurements[schema.polishedNormal].value.value, matched = 0f, unmatched = 1f)
         fun masks(bed: Float) = MeshChannelEdit.DerivedAttributes(polished, listOf(
             MeshChannelEdit.ConstantAttribute.Scalar(NativeName(beddingMask), AttributeDomain.FACE, bed),
         ))
-        details.writeAttributes(slabObject, masks(0f))
+        details.writeAttributes(slabWithNormals, masks(0f))
         details.writeAttributes(beddingObject, masks(1f))
 
         output(floorOutput, assemblies.finishCollection(root))
