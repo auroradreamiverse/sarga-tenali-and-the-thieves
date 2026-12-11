@@ -19,16 +19,22 @@ import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.Store
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RolePropertyGroup
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.BoundFragment
 import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.RecipeResult
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
 import aurora.dreamiverse.sarga.libraries.rendering.frames.schema.operation.RenderingTypes
@@ -68,11 +74,46 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.image
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.read
 import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.RenderingResourceAddress
 
+import java.util.concurrent.ConcurrentHashMap
+
 internal const val floorInlayComponentId = "tenali-court-floor-inlay-pattern-texture"
 internal const val floorInlaySourceName = "floor_09_inlay_pattern.png"
 private const val sourcePin = "a937a7b5b45218aa5c6bb72753d6dbb0645ee47c4547b7249aa47c093c659dbb"
 private const val groupEntity = "tenali.floor.texture.inlay_pattern"
 private const val groupName = "inlay_pattern"
+
+/**
+ * Resolves the measured raster report on the declared texture group. The report
+ * belongs to the current receiving workspace and exists only while its group
+ * is lowered and published. Each of the packed images keeps its separate role.
+ */
+private class InlayCropProperties : RolePropertyGroup {
+    override val names = listOf(
+        "aurora_sockets_json",
+        "source_crop_homography_json",
+        "metres_per_logical_source_pixel",
+        "blue_stone_coverage_fraction",
+    )
+    override val inputs: List<BoundFragment<*>> = emptyList()
+
+    private val byOwner = ConcurrentHashMap<OwnedBufferStore, RoleProperties>()
+
+    override fun resolve(values: Measurements, result: RecipeResult<*, *>?) =
+        checkNotNull(byOwner[DescriptorRowAccess.storage(values)]) {
+            "The measured texture report is outside its receiving workspace."
+        }.resolve(values, result).properties
+
+    suspend fun publish(values: Measurements, properties: RoleProperties, writeGroup: suspend () -> Unit) {
+        require(properties.names == names)
+        val owner = DescriptorRowAccess.storage(values)
+        check(byOwner.putIfAbsent(owner, properties) == null)
+        try {
+            writeGroup()
+        } finally {
+            byOwner.remove(owner, properties)
+        }
+    }
+}
 
 /**
  * Builds the two original source-derived inlay images and publishes the Blender texture group.
@@ -88,12 +129,13 @@ class FloorInlayPatternTexture :
     private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
         MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
     ))
+    private val rasterProperties = InlayCropProperties()
     private val group = role(groupName, roleRow(constant(groupEntity), constant(groupName), roleProperties(
         identity(groupEntity),
         property("aurora_component_id", NativeMetadataType.Text, constant(floorInlayComponentId)),
         property("aurora_component_type", NativeMetadataType.Text, constant("texture")),
         parameters,
-    )))
+    ) + RoleProperties(emptyList(), rasterProperties)))
     private val colour = imageRole("base_color")
     private val mask = imageRole("blue_stone_mask")
 
@@ -159,7 +201,9 @@ class FloorInlayPatternTexture :
                 controls.vertical.inMeters(), measurements[schema.motifHeight].value.inMeters(),
                 ImageInputSource.GroupMember(colour, rasters.colour), ImageInputSource.GroupMember(mask, rasters.blueStone)))
         }
-        output(out_inlay_pattern, realizeTexture(recipe, group, groupProperties))
+        rasterProperties.publish(measurements, groupProperties) {
+            output(out_inlay_pattern, realizeTexture(recipe, group))
+        }
     }
 
     /** Returns the original parameter snapshot written on the group owned by this component. */
