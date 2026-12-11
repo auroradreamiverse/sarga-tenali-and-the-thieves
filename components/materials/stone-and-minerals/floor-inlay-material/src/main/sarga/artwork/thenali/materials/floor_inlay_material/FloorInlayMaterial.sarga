@@ -16,11 +16,14 @@ import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.Resource
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ResolvedMaterialAppearance
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ResolvedSurfaceGroupCall
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupSource
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
@@ -39,11 +42,34 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.BorrowedArtistHandle
 import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
 
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.OwnedOrAdmitted
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupCallInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ExistingFieldProjectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupIdentityBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupNamePrefixSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupOutputSignature
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NativeNodePredicate
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.PrivateGroupProjectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ProjectionPlane
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.UpstreamSignatureSelectorSpec
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecSet
+
 internal const val floorInlayComponent = "tenali-court-floor-inlay-material"
 internal const val floorInlayVersion = "1.0.0"
+private const val inlaySourceEntity = "tenali.floor.material.inlay_material.surface_source"
 private const val entity = "tenali.floor.material.inlay_material"
 private const val stoneEntity = "tenali.floor.material.stone_material"
 private const val parametersProperty = "aurora_parameters_json"
@@ -56,20 +82,18 @@ private val exactSources = mapOf(
     "stone_material" to InlaySource("tenali-court-floor-stone-material", "blender_material", stoneEntity),
 )
 
-/** Publishes the original gold and blue-stone material, with the authored physical artwork chart. */
+/** Publishes the original material with its independently retained native graph and calibration. */
 class FloorInlayMaterial : ArtistBlenderComponent<FloorInlayMaterialSchema>(FloorInlayMaterialSchema::class) {
-    val stoneMaterial = materialInput("stone_material")
-    val pattern = textureInput("inlay_pattern", floorInlayInterface())
-    val microfinish = textureInput("stone_microfinish", microfinishInterface())
+    private val stoneMaterial = materialInput("stone_material")
+    private val microfinish = textureInput("stone_microfinish", microfinishInterface())
+    private val sourceRole = role(inlaySourceEntity, "inlay_material.source.BSDF")
+    private val sourceOutput = surfaceGroupOutput("inlay-surface-source", sourceRole, inlaySurfaceSourceInterface)
+    private val pattern = textureInput("inlay_pattern", floorInlayInterface())
     private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
         MetadataKey.text(parametersProperty), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
     ))
     private val bsdf = role("inlay-material-bsdf", roleRow(
-        constant("$entity.bsdf"), constant("inlay_material.BSDF"), roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, constant("$entity.bsdf")),
-            property("aurora_component_id", NativeMetadataType.Text, constant(floorInlayComponent)),
-            parameters,
-        ),
+        constant("$entity.bsdf"), constant("inlay_material.BSDF"),
     ))
     private val material = role("inlay_material", roleRow(
         constant(entity), constant("inlay_material"), roleProperties(
@@ -82,13 +106,9 @@ class FloorInlayMaterial : ArtistBlenderComponent<FloorInlayMaterialSchema>(Floo
     private val groupOutput = surfaceGroupOutput("inlay-material-bsdf", bsdf, inlaySurfaceInterface)
     val out_inlay_material = materialOutput("inlay_material", material)
 
-    /**
-     * Admit the three original source occurrences, recover the stone and microfinish controls,
-     * and compose a surface with no geometric displacement. The original source reuses matching
-     * imported groups and images, so the finished material remaps only equivalent native records.
-     */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
+
         val store = requireNotNull(DescriptorRowAccess.context(measurements).storage)
         val bindings = measurements[schema.sources].value.toList()
         val keys = schema.sourceFields
@@ -101,8 +121,14 @@ class FloorInlayMaterial : ArtistBlenderComponent<FloorInlayMaterialSchema>(Floo
                 binding.get(keys.version) == floorInlayVersion) { "Saved inlay source binding differs for $name." }
         }
 
-        // Check the issued receipt and exact material identity before observing either texture.
-        val stoneInput = input(stoneMaterial)
+        // Append the exact saved material by entity so the shader call can use its issued native occurrence.
+        val stoneSource = exactSources.getValue("stone_material")
+        val entityProperty = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
+        val stoneInput = assets.materialByEntity(EntityMaterialLoadSpec(
+            ArtistValues.literal("stone_material"), ArtistValues.literal(stoneSource.component),
+            ArtistValues.literal(1L), ArtistValues.literal(stoneSource.entity), entityProperty,
+        ))
         val stone = stoneInput.single()
         requireInlaySource(stoneInput, "stone_material", stone.descriptor.properties)
         val stoneAppearance = stone.descriptor.appearance as ResolvedMaterialAppearance.Surface
@@ -133,10 +159,32 @@ class FloorInlayMaterial : ArtistBlenderComponent<FloorInlayMaterialSchema>(Floo
             TextureInput(pattern, floral.address), TextureInput(microfinish, micro.address), stone,
             selected.address, controls.first, controls.second,
         ), calibration)
-        val group = realizeSurfaceGroup(shader, bsdf, roleProperties(
-            property("source_gold_mean_linear", NativeMetadataType.Text, constant(calibration.mean.components().joinToString(", ", "[", "]"))),
-            property("source_gold_colour_ratio", NativeMetadataType.Text, constant(calibration.gain.components().joinToString(", ", "[", "]"))),
+        val native = realizeSurfaceGroup(shader, sourceRole)
+        output(sourceOutput, native)
+
+        // Select the original height already wired into the Bump node. The two artwork samples
+        // distinguish this minimum from the separate roughness clamp.
+        val patternNames = listOf("Saved floral pattern", "Saved floral pattern at seam")
+        val expectedHeightSources = patternNames + ProjectionPlane.entries.map { "Saved metric microfinish.${it.name}" }
+        val selector = UpstreamSignatureSelectorSpec(
+            NativeNodePredicate.ScalarMath(ScalarMathOperation.MINIMUM), ArtistValues.literal(0L),
+            GroupNamePrefixSpec(ArtistValues.literal("Saved")),
+            SpecSet.of(*expectedHeightSources.map { GroupOutputSignature(ArtistValues.literal(it), SocketName("height")) }.toTypedArray()),
+        )
+        val height = TypedSocketKey(SocketId("height"), SocketName("Gold height (metres)"), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+        val source = SurfaceGroupCallInput.Group(OwnedOrAdmitted.Owned(native))
+        val projection = fields.projectSavedGroup(PrivateGroupProjectionSpec(
+            source, GroupIdentityBinding(ArtistValues.literal("inlay_material.BSDF")),
+            LargeSequence.of(ExistingFieldProjectionSpec(height, height.name, selector)),
+            roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, constant("$entity.bsdf")),
+                property("aurora_component_id", NativeMetadataType.Text, constant(floorInlayComponent)),
+                parameters,
+                property("source_gold_mean_linear", NativeMetadataType.Text, constant(calibration.mean.components().joinToString(", ", "[", "]"))),
+                property("source_gold_colour_ratio", NativeMetadataType.Text, constant(calibration.gain.components().joinToString(", ", "[", "]"))),
+            ),
         ))
+        val group = realizeSurfaceGroup(projection, bsdf)
         val result = materialize(floorInlayMaterial(this, schema, group), material,
             MaterialDisplaySpec(calibration.alloy.asLinearRGB()))
 
