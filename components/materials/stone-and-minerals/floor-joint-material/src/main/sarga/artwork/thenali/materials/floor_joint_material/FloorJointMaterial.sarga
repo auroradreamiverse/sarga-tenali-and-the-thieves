@@ -10,6 +10,18 @@ import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBu
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.OwnedOrAdmitted
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupCallInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ExistingFieldProjectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupIdentityBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupNamePrefixSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.GroupOutputSignature
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NativeNodePredicate
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.PrivateGroupProjectionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ProjectionPlane
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.UpstreamSignatureSelectorSpec
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecSet
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SurfaceGroupBindings
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.groupBinding
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
@@ -55,12 +67,12 @@ class FloorJointMaterial : ArtistBlenderComponent<FloorJointMaterialSchema>(Floo
     private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
         MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
     ))
+    private val sourceRole = role("joint-surface-source", roleRow(
+        constant("$jointEntity.surface_source"), constant(jointSurfaceSourceName),
+    ))
+    private val sourceOutput = surfaceGroupOutput("joint-surface-source", sourceRole, jointSurfaceSourceInterface)
     private val surfaceRole = role("joint-material-bsdf", roleRow(
-        constant("$jointEntity.bsdf"), constant("joint_material.BSDF"), roleProperties(
-            property("aurora_entity_id", NativeMetadataType.Text, constant("$jointEntity.bsdf")),
-            property("aurora_component_id", NativeMetadataType.Text, constant(floorJointMaterialId)),
-            parameters,
-        ),
+        constant("$jointEntity.bsdf"), constant("joint_material.BSDF"),
     ))
     private val materialRole = role("joint_material", roleRow(constant(jointEntity), constant("joint_material"), roleProperties(
         property("aurora_entity_id", NativeMetadataType.Text, constant(jointEntity)),
@@ -95,7 +107,32 @@ class FloorJointMaterial : ArtistBlenderComponent<FloorJointMaterialSchema>(Floo
         val colour = values[schema.colour].value
         val palette = ObservedRgbVector(colour[0L].value, colour[1L].value, colour[2L].value).asLinearRGB()
         val authored = jointSurface(appearance, fields, values, schema, source, texture.address, sourceRoughness, gain, palette)
-        val group = realizeSurfaceGroup(authored, surfaceRole)
+        val sourceGroup = realizeSurfaceGroup(authored, sourceRole)
+        output(sourceOutput, sourceGroup)
+
+        // The original clamp reads the height socket from all three triplanar samples.
+        // The roughness and grain clamps read different sockets on the same saved group.
+        val heightSources = ProjectionPlane.entries.map { plane ->
+            GroupOutputSignature(ArtistValues.literal("Saved metric microfinish.${plane.name}"), SocketName("height"))
+        }
+        val selection = UpstreamSignatureSelectorSpec(
+            NativeNodePredicate.ScalarMath(ScalarMathOperation.MINIMUM),
+            ArtistValues.literal(0L),
+            GroupNamePrefixSpec(ArtistValues.literal("Saved metric microfinish.")),
+            SpecSet.of(*heightSources.toTypedArray()),
+        )
+        val finishedSurface = fields.projectSavedGroup(PrivateGroupProjectionSpec(
+            SurfaceGroupCallInput.Group(OwnedOrAdmitted.Owned(sourceGroup)),
+            GroupIdentityBinding(ArtistValues.literal("joint_material.BSDF")),
+            LargeSequence.of(ExistingFieldProjectionSpec(jointHeightOutput, jointHeightOutput.name, selection)),
+            roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, constant("$jointEntity.bsdf")),
+                property("aurora_component_id", NativeMetadataType.Text, constant(floorJointMaterialId)),
+                parameters,
+            ),
+        ))
+        val group = realizeSurfaceGroup(finishedSurface, surfaceRole)
+
         val material = appearance.useSurfaceGroup(OwnedOrAdmitted.Owned(group),
             SurfaceGroupBindings(LargeSequence.of(groupBinding(jointCoordinates, CoordinateSpec.ObjectShadedCurrent))), jointBsdf)
         output(surfaceOutput, group)

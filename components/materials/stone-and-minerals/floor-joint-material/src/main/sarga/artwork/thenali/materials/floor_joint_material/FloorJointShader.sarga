@@ -62,6 +62,10 @@ internal val jointBsdf = SocketId("bsdf")
 private val colourSocket = SocketId("colour")
 private val roughnessSocket = SocketId("roughness")
 private val heightSocket = SocketId("height")
+internal val jointHeightOutput = TypedSocketKey(
+    heightSocket, SocketName("Height (metres)"), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT,
+)
+internal const val jointSurfaceSourceName = "joint_material.surface_source"
 
 // The original reusable group exposes its finish, colour, roughness and height in this exact order.
 internal val jointSurfaceInterface = SurfaceGroupInterface(
@@ -69,7 +73,13 @@ internal val jointSurfaceInterface = SurfaceGroupInterface(
     listOf(SurfaceGroupOutputSlot.Shader(jointBsdf, SocketName("BSDF")),
         SurfaceGroupOutputSlot.Field(colourSocket, SocketName("Base color"), ShaderFieldOutput.Colour),
         SurfaceGroupOutputSlot.Field(roughnessSocket, SocketName("Roughness"), ShaderFieldOutput.Scalar),
-        SurfaceGroupOutputSlot.Field(heightSocket, SocketName("Height (metres)"), ShaderFieldOutput.Scalar)),
+        SurfaceGroupOutputSlot.Field(jointHeightOutput.id, jointHeightOutput.name, jointHeightOutput.valueType)),
+)
+
+// The source keeps the height connected to Bump. The finished group exposes that same native socket.
+internal val jointSurfaceSourceInterface = SurfaceGroupInterface(
+    jointSurfaceInterface.inputs,
+    jointSurfaceInterface.outputs.dropLast(1),
 )
 
 /**
@@ -137,10 +147,9 @@ internal fun jointSurface(
         subsurface = SubsurfaceSpec(scale = ArtistValues.literal(Length.meters(.05), Types.length, registry, context)),
     ), bump)
 
-    SurfaceGroupSpec(ArtistValues.literal("joint_material.BSDF"), LargeSequence.of(jointCoordinates), LargeSequence.of(
+    SurfaceGroupSpec(ArtistValues.literal(jointSurfaceSourceName), LargeSequence.of(jointCoordinates), LargeSequence.of(
         SurfaceGroupOutputSpec.BSDF(jointBsdf, SocketName("BSDF"), finish),
         SurfaceGroupOutputSpec.Colour(colourSocket, SocketName("Base color"), colour),
         SurfaceGroupOutputSpec.Scalar(roughnessSocket, SocketName("Roughness"), clampedRoughness),
-        SurfaceGroupOutputSpec.Scalar(heightSocket, SocketName("Height (metres)"), clampedHeight),
     ), fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)))
 })
