@@ -7,7 +7,7 @@ import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.inlay
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.InlaySurfaceValues
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
@@ -26,6 +26,7 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authorin
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AreaUnit
 
 internal const val inlayNetworkId = "tenali-court-floor-inlay-network"
@@ -75,10 +76,16 @@ class FloorInlayNetwork : ArtistBlenderComponent<FloorInlayNetworkSchema>(FloorI
         files.backupVersions(0L)
         val values = measurements
         val entity = NativePropertyKeys.create(MaterialTypes.descriptor).property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val material = assets.namedMaterial(NamedMaterialLoadSpec(
-            values[schema.materialInput], values[schema.materialOutput], values[schema.materialComponent],
-            values[schema.materialVersion], values[schema.materialEntity], entity,
-        )).value
+        require(values[schema.materialVersion].value == inlayNetworkVersion)
+        val source = assets.materialByEntity(EntityMaterialLoadSpec(
+            values[schema.materialInput], values[schema.materialComponent], ArtistValues.literal(1L),
+            values[schema.materialEntity], entity,
+        ))
+        val material = source.single()
+        require(source.sources.single().output?.portId == values[schema.materialOutput].value &&
+            material.descriptor.name.value == values[schema.materialOutput].value) {
+            "The saved inlay material differs from its declared output and authored name."
+        }
         val snapshot = material.descriptor.properties.properties.single { it.name == "aurora_parameters_json" }.value
         val materialValues = JsonDocuments.decodeObject((snapshot as NativeMetadataValue.Text).value, 4_194_304, 64)
         require(materialValues["metric_artwork_attribute"] == values[schema.metric].value &&

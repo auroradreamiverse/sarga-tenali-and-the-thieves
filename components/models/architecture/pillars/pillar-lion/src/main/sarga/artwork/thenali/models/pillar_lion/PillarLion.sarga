@@ -1,15 +1,17 @@
 package artwork.thenali.models.pillar_lion
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FrozenSculptureSurfaceSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.SurfaceFittedFeatureMembers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.PackedArraySources
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.authoring.blender.core.component.model.EntityRoleMember
@@ -29,6 +31,7 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authorin
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
 import aurora.dreamiverse.sarga.libraries.components.port.model.PortCategory
 import aurora.dreamiverse.sarga.libraries.components.port.model.PortContract
 import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationParameterContracts
@@ -68,6 +71,14 @@ private fun lionRoles(key: String, prefix: String, count: (Measurements) -> Long
  */
 class PillarLion : ArtistBlenderComponent<PillarLionMeasured>(PillarLionMeasured::class) {
     val in_gold = materialInput("gold")
+    private val packedArrays = listOf("normalized-vertices", "triangle-indices", "front-depth", "carving-displacement")
+        .associateWith { port ->
+            val contract = PackedArraySources.filePort
+            artworkInputKey(
+                ports.input(port, contract, 1L, CardinalityMax.Finite(1L), setOf(BindingForm.EXISTING_RESOURCE)),
+                null, null,
+            ) { ArtworkProjection.resource(contract) }
+        }
     private val root = role(pillarLionEntity, pillarLionName)
     val out_lion = collectionOutput("lion", root)
     private val body = role("$pillarLionEntity.seated_sculpture", "Seated lion sculpture", lionPart("seated_sculpture"))
@@ -111,16 +122,19 @@ class PillarLion : ArtistBlenderComponent<PillarLionMeasured>(PillarLionMeasured
         val fields = schema.materialFields
         require(row.get(fields.region) == "gold" && row.get(fields.inputId) == "gold")
         val key = NativePropertyKeys.create(MaterialTypes.descriptor).property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val gold = assets.namedMaterial(NamedMaterialLoadSpec(
-            ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal("Tenali pillar gold"),
-            ArtistValues.literal(row.get(fields.componentId)), ArtistValues.literal(row.get(fields.version)),
-            ArtistValues.literal(row.get(fields.entity)), key,
+        // The body and its fitted facial features use the same verified gold entity.
+        require(row.get(fields.version) == "1.0.0") { "Unsupported saved gold material version." }
+        val savedMaterial = assets.materialByEntity(EntityMaterialLoadSpec(
+            ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(row.get(fields.componentId)),
+            ArtistValues.literal(1L), ArtistValues.literal(row.get(fields.entity)), key,
         ))
+        require(savedMaterial.sources.single().output?.portId == "material")
+        val gold = savedMaterial.single()
         files.backupVersions(0L)
 
-        val controls = PillarLionControls(measurements, schema)
+        val controls = PillarLionControls(measurements, schema, packedArrays.mapValues { (_, port) -> input(port).single() })
         val sculpt = forms.sculpture(controls.sculpture()).use {
-            create(it.geometry.withMaterial(gold.value), body, parent)
+            create(it.geometry.withMaterial(gold), body, parent)
         }
         surfaces.updateScene(sculpt)
         val uncut = surfaces.freeze(sculpt, FrozenSculptureSurfaceSpec())

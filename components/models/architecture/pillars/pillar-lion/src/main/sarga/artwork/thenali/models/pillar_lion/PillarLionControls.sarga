@@ -1,19 +1,23 @@
 package artwork.thenali.models.pillar_lion
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkResource
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.CarvedGlobeSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FrozenSurfaceRaySpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.SurfaceFittedFeaturesSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.SurfaceFittedRecessSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.PackedArraySources
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.FrontalLandmarkWarpSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GaussianLandmarkAlignmentSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LengthEndpointPairSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.NativeSculptureFairingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.PackedArraySource
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.PackedTriangleMeshSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculptureSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.ShellRasterCarvingSpec
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
@@ -30,7 +34,11 @@ internal val pillarLionSpace = CoordinateSpaceId("local")
  * The packed channels are borrowed from the admitted measurements. The SDK
  * carries out the original ordered shell operations and the fitted carving.
  */
-internal class PillarLionControls(private val values: Measurements, private val schema: PillarLionMeasured) {
+internal class PillarLionControls(
+    private val values: Measurements,
+    private val schema: PillarLionMeasured,
+    private val arrays: Map<String, ArtworkResource>,
+) {
     private val context = DescriptorRowAccess.context(values)
     private val registry = requireNotNull(context.registry)
 
@@ -44,7 +52,11 @@ internal class PillarLionControls(private val values: Measurements, private val 
         require(values[schema.triangleEncoding].value == "zlib-base64-little-endian-uint32-triples")
         require(values[schema.maneEncoding].value == "zlib-base64-little-endian-float32-row-major")
         val dimensions = ArtistValues.size3(values[schema.lengthM], values[schema.widthM], values[schema.heightM])
-        val mesh = PackedTriangleMeshSpec(values[schema.normalizedVertices], values[schema.triangleIndices], dimensions)
+        val mesh = PackedTriangleMeshSpec(
+            packed("normalized-vertices", schema.normalizedVertices),
+            packed("triangle-indices", schema.triangleIndices),
+            dimensions,
+        )
 
         val alignment = GaussianLandmarkAlignmentSpec(
             values[schema.alignStartX], values[schema.alignFullX], values[schema.alignPairY], values[schema.alignRegionZ],
@@ -71,11 +83,21 @@ internal class PillarLionControls(private val values: Measurements, private val 
 
         val halfLength = values[schema.lengthM].value.inMeters() / 2.0
         val carving = ShellRasterCarvingSpec(
-            values[schema.maneFront], values[schema.maneDisplacement], values[schema.maneHeight], values[schema.maneWidth],
+            packed("front-depth", schema.maneFront), packed("carving-displacement", schema.maneDisplacement),
+            values[schema.maneHeight], values[schema.maneWidth],
             values[schema.maneAxisX], values[schema.manePawY], values[schema.maneScale], values[schema.maneThickness],
             LengthEndpointPairSpec(length(-halfLength), length(halfLength)),
         )
         return SculptureSpec(mesh, alignment, fairing, landmarks, carving)
+    }
+
+    /** Match the measured filename to its captured port before handing it to the packed-array recipe. */
+    private fun packed(port: String, field: SchemaField<String>): PackedArraySource.File {
+        val resource = arrays.getValue(port)
+        require(resource.resource.path.substringAfterLast('/') == values[field].value) {
+            "The selected packed sculpture file differs from its measurement for '$port'."
+        }
+        return PackedArraySource.File(PackedArraySources.reference(resource))
     }
 
     /**

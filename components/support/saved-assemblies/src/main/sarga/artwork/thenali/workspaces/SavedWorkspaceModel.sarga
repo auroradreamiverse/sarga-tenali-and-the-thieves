@@ -1,0 +1,197 @@
+package artwork.thenali.workspaces
+
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.model.BlenderPins
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.BlenderCatalog
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.NativeCoordinatePolicies
+import aurora.dreamiverse.sarga.contracts.core.artifact.model.Sha256
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.resources.model.ResourceKind
+import aurora.dreamiverse.sarga.contracts.core.resources.model.ResourceRootId
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceArtifactBinding
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceArtifactTypes
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceArtifactUse
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceConfiguration
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDefinition
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDocument
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDocumentMember
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDocumentTypes
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.operation.BlenderWorkspaceMarker
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.operation.BlenderWorkspaceSources
+import aurora.dreamiverse.sarga.libraries.components.blender.model.BlenderNativeOperationIds
+import aurora.dreamiverse.sarga.libraries.components.component.model.BoundComponentRef
+import aurora.dreamiverse.sarga.libraries.components.component.model.ComponentContractRef
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.configurationFile
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.configure
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.configureComponent
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.defineComponent
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRoot
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRoots
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.SchemaConfiguredRef
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.ConfigurationSourceSnapshots
+import aurora.dreamiverse.sarga.libraries.components.definition.model.ComponentReference
+import aurora.dreamiverse.sarga.libraries.components.port.authoring.SchemaInputs
+import aurora.dreamiverse.sarga.libraries.components.port.model.OutputPortKey
+import aurora.dreamiverse.sarga.libraries.components.port.model.OutputSelection
+import aurora.dreamiverse.sarga.libraries.components.port.model.SchemaInputBinding
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentCatalogContext
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentSchema
+import aurora.dreamiverse.sarga.libraries.components.schema.operation.ComponentCatalog
+import aurora.dreamiverse.sarga.libraries.core.registry.CreativeExtension
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeContext
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModel
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModelProvider
+
+/** One port consumes the chosen output from an earlier component declaration. */
+data class SavedWorkspaceInput(val port: String, val stage: String, val output: String)
+
+/** Exact authored inputs for a component in a saved workspace. */
+data class SavedWorkspaceStage(
+    val id: String,
+    val measurements: String,
+    val inputs: List<SavedWorkspaceInput> = emptyList(),
+    val files: Map<String, String> = emptyMap(),
+)
+
+/**
+ * Declares one executable workspace and the component occurrences it references.
+ * Predecessors are present as typed declarations so the input port can select the exact
+ * saved producer. Their workspaces are built by their own targets.
+ */
+abstract class SavedWorkspaceModel(
+    private val namespace: String,
+    private val declarations: List<SavedWorkspaceStage>,
+    private val outputStage: String,
+    private val libraries: Set<Class<out CreativeExtension>>,
+) : CreativeModelProvider {
+    init {
+        require(declarations.count { it.id == outputStage } == 1) {
+            "The saved workspace must select one declared component for '$outputStage'."
+        }
+        require(declarations.map { it.id }.distinct().size == declarations.size) {
+            "The saved workspace repeats a component declaration."
+        }
+    }
+
+    override fun buildModel(context: CreativeContext): CreativeModel {
+        val authority = ComponentCatalogContext(
+            workspaceCapabilities.associateWith { "0.1.0-SNAPSHOT" },
+            libraries,
+            context.capacity, context.cancellation,
+        )
+        return ComponentCatalog.prepare(context.registry, authority, context).use { catalog ->
+            context.model(namespace) {
+                val root = ConfigurationRoot(ResourceRootId("main"), context.invocationRoot.toRealPath())
+                val roots = ConfigurationRoots(measurements = listOf(root))
+                val marker = catalog.authoredSchema(catalog.authoredSchemas.single { it.id == BlenderWorkspaceMarker.ID })
+                val target = BlenderNativeOperationIds.target
+                val profile = BlenderCatalog.prepare(catalog).profile(target)
+                val profilePin = Sha256(BlenderPins.profile(profile, codecContext).value)
+                val coordinates = NativeCoordinatePolicies.selected(profile, codecContext)
+
+                @Suppress("UNCHECKED_CAST")
+                val workspaceSchema = catalog.schema(BlenderWorkspaceDocumentTypes.definition)
+                    as ComponentSchema<BlenderWorkspaceDefinition, BlenderWorkspaceConfiguration>
+                val configured = linkedMapOf<String, SchemaConfiguredRef>()
+
+                /** Select an actual declared producer port with its original component and schema identity. */
+                fun savedInput(declaration: SavedWorkspaceInput): SchemaInputBinding.FromOutput {
+                    val producer = configured.getValue(declaration.stage)
+                    val output = catalog.authoredSchema(producer.schemaRef)
+                        .outputs.single { it.key.id == declaration.output }.key
+
+                    @Suppress("UNCHECKED_CAST")
+                    return SchemaInputs.output(bound(producer), output as OutputPortKey<Any, Any>,
+                        OutputSelection.Whole, codecContext)
+                }
+
+                for (stage in declarations) {
+                    val declared = requireNotNull(catalog.authoredSchemas.singleOrNull { it.id == stage.id }) {
+                        "Expected one registered component for stage '${stage.id}'."
+                    }
+                    val schema = catalog.authoredSchema(declared)
+                    val definition = defineComponent(stage.id, schema)
+                    val instance = instantiate(stage.id, definition.definition)
+                    val saved = stage.inputs.associate { it.port to savedInput(it) }
+                    val files = stage.files.mapValues { (port, path) ->
+                        SchemaInputBinding.ExistingResource(resource("${stage.id}-$port", path, ResourceKind.FILE))
+                    }
+
+                    // Capture the component's measurements from its declared project resource.
+                    resource("${stage.id}-measurements", stage.measurements, ResourceKind.FILE)
+                    val request = configurationFile(stage.measurements, ConfigurationFormat.JSON)
+                    ConfigurationSourceSnapshots.withSnapshot(request, roots, buffers) { snapshot ->
+                        val component = schema.loadConfiguration(snapshot, buffers).use { loaded ->
+                            configureComponent("${stage.id}-config", instance, schema, loaded) {
+                                for ((portId, binding) in saved + files) {
+                                    val port = schema.inputs.single { it.key.id == portId }.key
+                                    input(port, LargeSequence.of(binding))
+                                }
+                            }
+                        }
+                        configured[stage.id] = component
+                        if (stage.id != outputStage) return@withSnapshot
+
+                        // The stage's input family names each external occurrence in declaration order.
+                        val owner = bound(component)
+                        val imports = saved.entries.mapIndexed { ordinal, (port, binding) ->
+                            val use = BlenderWorkspaceArtifactUse(
+                                stage.id, owner, ComponentReference.from(component.configuration), port, 0, binding.output,
+                            )
+                            BlenderWorkspaceArtifactBinding(
+                                LargeSequence.of(stage.id, "input", port),
+                                BlenderWorkspaceArtifactTypes.workspaceFamily, ordinal.toLong(), use,
+                            )
+                        }
+                        val workspaceId = "${stage.id}-workspace"
+                        val workspaceOwner = defineComponent("${stage.id}-owner", marker)
+                        val owned = configureComponent("${stage.id}-owner-config",
+                            instantiate("${stage.id}-owner", workspaceOwner.definition), marker,
+                            dependsOn = LargeSequence.of(owner))
+                        val member = BlenderWorkspaceDocumentMember(stage.id, component,
+                            BlenderWorkspaceSources.capture(snapshot, buffers), LargeSequence.empty())
+                        val workspace = BlenderWorkspaceDocument(workspaceId, owned, target, profilePin,
+                            coordinates, LargeSequence.of(member), LargeSequence.inline(imports))
+                        val workspaceDefinition = define(workspaceId, BlenderWorkspaceDocumentTypes.definition) {
+                            BlenderWorkspaceDefinition(workspace)
+                        }
+                        configure("$workspaceId-config", instantiate(workspaceId, workspaceDefinition), workspaceSchema) {}
+                    }
+                }
+            }
+        }
+    }
+
+    private fun bound(component: SchemaConfiguredRef) = BoundComponentRef(
+        ComponentReference.from(component.instance), ComponentContractRef.SchemaBacked(component.schemaRef),
+    )
+}
+
+private val workspaceCapabilities = listOf(
+    "core",
+    "creative-core",
+    "language",
+    "sarga.acting",
+    "sarga.audio",
+    "sarga.blender",
+    "sarga.build",
+    "sarga.cinematics",
+    "sarga.components",
+    "sarga.execution",
+    "sarga.pipelines",
+    "sarga.pipelines.acting",
+    "sarga.pipelines.audio",
+    "sarga.pipelines.blender",
+    "sarga.pipelines.cinematics",
+    "sarga.pipelines.rendering",
+    "sarga.pipelines.video",
+    "sarga.rendering",
+    "sarga.runtime.acting",
+    "sarga.runtime.audio",
+    "sarga.runtime.blender",
+    "sarga.runtime.cinematics",
+    "sarga.runtime.media",
+    "sarga.runtime.video",
+    "sarga.unreal",
+    "sarga.video",
+)

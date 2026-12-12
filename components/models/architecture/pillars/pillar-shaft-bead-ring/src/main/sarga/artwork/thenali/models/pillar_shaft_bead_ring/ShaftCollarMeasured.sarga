@@ -178,13 +178,14 @@ internal class ShaftCollarControls(private val values: Measurements, private val
                 Point3.meters(shaftCollarSpace, row.radius * cos(angle), row.radius * sin(angle), row.height)
             }
             edges(0L) { error("The closed profile supplies polygons only.") }
+            // The caller binds the measured collar or band material after geometry lowering.
             faces(total) { index ->
                 val row = index / radial
                 val sample = index % radial
                 val nextSample = (sample + 1L) % radial
                 val nextRow = (row + 1L) % profile.size
                 Face(IndexBuffer.U32(LargeSequence.of(index, row * radial + nextSample,
-                    nextRow * radial + nextSample, nextRow * radial + sample)), 0L, FaceShade.Smooth)
+                    nextRow * radial + nextSample, nextRow * radial + sample)), -1L, FaceShade.Smooth)
             }
         }
     }
@@ -198,16 +199,17 @@ internal class ShaftCollarControls(private val values: Measurements, private val
             ArtistValues.literal(true), ArtistValues.literal(SphereMaterialStage.AfterAxisScale))
     }
 
-    /** Rotating around +Z keeps the long radial axis pointed away from the shaft. */
-    fun beadPose(index: Long): PlacementSpec.DeclaredMatrix {
+    /** Place the unparented bead in its observed world frame with its long axis pointing away from the shaft. */
+    fun beadPose(index: Long, world: CoordinateSpaceId): PlacementSpec.DeclaredMatrix {
         val angle = 2.0 * PI * index / beadCount
         val yaw = angle.toFloat().toDouble()
         val c = cos(yaw).toFloat().toDouble()
         val s = sin(yaw).toFloat().toDouble()
-        val transform = Affine3.rowMajor(shaftCollarSpace, shaftCollarSpace, listOf(
+        val transform = Affine3.rowMajor(world, world, listOf(
             c, -s, 0.0, centreRadius * cos(angle),
             s, c, 0.0, centreRadius * sin(angle),
             0.0, 0.0, 1.0, centreZ,
+            0.0, 0.0, 0.0, 1.0,
         ))
         return PlacementSpec.DeclaredMatrix(ArtistValues.literal(transform, Types.affine3, registry, context))
     }

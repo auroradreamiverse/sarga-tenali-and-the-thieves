@@ -5,7 +5,7 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captu
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
@@ -71,11 +71,14 @@ class PillarWoodPatternSleeve : ArtistBlenderComponent<PillarWoodPatternSleeveSc
 
         val key = NativePropertyKeys.create(MaterialTypes.descriptor)
             .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val wood = assets.namedMaterial(NamedMaterialLoadSpec(
-            ArtistValues.literal(binding.get(fields.input)), ArtistValues.literal("Tenali pillar wood"),
-            ArtistValues.literal(binding.get(fields.component)), ArtistValues.literal(binding.get(fields.version)),
-            ArtistValues.literal(binding.get(fields.entity)), key,
-        )).value
+        // The source measurement pins the author's release. The native producer uses schema revision 1.
+        require(binding.get(fields.version) == "1.0.0") { "Unsupported saved wood material version." }
+        val savedMaterial = assets.materialByEntity(EntityMaterialLoadSpec(
+            ArtistValues.literal(binding.get(fields.input)), ArtistValues.literal(binding.get(fields.component)),
+            ArtistValues.literal(1L), ArtistValues.literal(binding.get(fields.entity)), key,
+        ))
+        require(savedMaterial.sources.single().output?.portId == "material")
+        val wood = savedMaterial.single()
 
         val collection = assemblies.collection(root)
         assemblies.applyProperties(collection, roleProperties(

@@ -1,0 +1,157 @@
+package artwork.thenali.assemblies.floor
+
+import artwork.thenali.materials.floor_inlay_material.FloorInlayMaterialLibrary
+import artwork.thenali.materials.floor_joint_material.FloorJointMaterialLibrary
+import artwork.thenali.materials.floor_stone_material.FloorStoneMaterialLibrary
+import artwork.thenali.models.floor_body.FloorBodyLibrary
+import artwork.thenali.models.floor_inlay_network.FloorInlayNetworkLibrary
+import artwork.thenali.models.floor_panel_field.FloorPanelFieldLibrary
+import artwork.thenali.textures.floor_inlay_pattern_texture.FloorInlayPatternTextureLibrary
+import artwork.thenali.textures.floor_stone_microfinish_texture.FloorStoneMicrofinishTextureLibrary
+import artwork.thenali.textures.floor_stone_veining_texture.FloorStoneVeiningTextureLibrary
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.model.BlenderPins
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.BlenderCatalog
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.NativeCoordinatePolicies
+import aurora.dreamiverse.sarga.contracts.core.artifact.model.Sha256
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.resources.model.ResourceKind
+import aurora.dreamiverse.sarga.contracts.core.resources.model.ResourceRootId
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceArtifactBinding
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceArtifactTypes
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceArtifactUse
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceConfiguration
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDefinition
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDocument
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDocumentMember
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDocumentTypes
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.operation.BlenderWorkspaceMarker
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.operation.BlenderWorkspaceSources
+import aurora.dreamiverse.sarga.libraries.components.blender.model.BlenderNativeOperationIds
+import aurora.dreamiverse.sarga.libraries.components.component.model.BoundComponentRef
+import aurora.dreamiverse.sarga.libraries.components.component.model.ComponentContractRef
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.configurationFile
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.configure
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.configureComponent
+import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.defineComponent
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRoot
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRoots
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.SchemaConfiguredRef
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.ConfigurationSourceSnapshots
+import aurora.dreamiverse.sarga.libraries.components.definition.model.ComponentReference
+import aurora.dreamiverse.sarga.libraries.components.port.authoring.SchemaInputs
+import aurora.dreamiverse.sarga.libraries.components.port.model.OutputPortKey
+import aurora.dreamiverse.sarga.libraries.components.port.model.OutputSelection
+import aurora.dreamiverse.sarga.libraries.components.port.model.SchemaInputBinding
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentCatalogContext
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentSchema
+import aurora.dreamiverse.sarga.libraries.components.schema.operation.ComponentCatalog
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeContext
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModel
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModelProvider
+
+/** The project declares the exact ten floor workspace subjects and their admitted input ports. */
+class FloorWorkspaceModel : CreativeModelProvider {
+    override fun buildModel(context: CreativeContext): CreativeModel {
+        val authority = ComponentCatalogContext(
+            floorCapabilities.associateWith { "0.1.0-SNAPSHOT" },
+            setOf(
+                FloorStoneMicrofinishTextureLibrary::class.java, FloorStoneVeiningTextureLibrary::class.java,
+                FloorInlayPatternTextureLibrary::class.java, FloorStoneMaterialLibrary::class.java,
+                FloorInlayMaterialLibrary::class.java, FloorJointMaterialLibrary::class.java, FloorBodyLibrary::class.java,
+                FloorInlayNetworkLibrary::class.java, FloorPanelFieldLibrary::class.java, FloorCompleteLibrary::class.java,
+            ),
+            context.capacity, context.cancellation,
+        )
+        return ComponentCatalog.prepare(context.registry, authority, context).use { catalog ->
+            context.model("tenali-court-floor") {
+                val root = ConfigurationRoot(ResourceRootId("main"), context.invocationRoot.toRealPath())
+                val roots = ConfigurationRoots(measurements = listOf(root))
+                val marker = catalog.authoredSchema(catalog.authoredSchemas.single { it.id == BlenderWorkspaceMarker.ID })
+                val target = BlenderNativeOperationIds.target
+                val profile = BlenderCatalog.prepare(catalog).profile(target)
+                val profilePin = Sha256(BlenderPins.profile(profile, codecContext).value)
+                val coordinates = NativeCoordinatePolicies.selected(profile, codecContext)
+
+                @Suppress("UNCHECKED_CAST")
+                val workspaceSchema = catalog.schema(BlenderWorkspaceDocumentTypes.definition)
+                    as ComponentSchema<BlenderWorkspaceDefinition, BlenderWorkspaceConfiguration>
+                val configured = linkedMapOf<String, SchemaConfiguredRef>()
+
+                /** Select an actual declared producer port with its original component and schema identity. */
+                fun savedInput(declaration: FloorInput.Saved): SchemaInputBinding.FromOutput {
+                    val producer = configured.getValue(declaration.stage)
+                    val output = catalog.authoredSchema(producer.schemaRef)
+                        .outputs.single { it.key.id == declaration.output }.key
+
+                    @Suppress("UNCHECKED_CAST")
+                    return SchemaInputs.output(bound(producer), output as OutputPortKey<Any, Any>,
+                        OutputSelection.Whole, codecContext)
+                }
+
+                for (stage in floorStages) {
+                    val declared = requireNotNull(catalog.authoredSchemas.singleOrNull { it.id == stage.component }) {
+                        "Stage '${stage.id}' requires exactly one registered component '${stage.component}'."
+                    }
+                    val schema = catalog.authoredSchema(declared)
+                    val definition = defineComponent(stage.id, schema)
+                    val instance = instantiate(stage.id, definition.definition)
+                    val bindings = stage.inputs.associate { declaration ->
+                        declaration.port to when (declaration) {
+                            is FloorInput.Image -> SchemaInputBinding.ExistingResource(
+                                resource("${stage.id}-source-image", declaration.path, ResourceKind.FILE),
+                            )
+                            is FloorInput.Saved -> savedInput(declaration)
+                        }
+                    }
+
+                    // Capture the same physical measurements as the original floor declaration.
+                    resource("${stage.id}-measurements", stage.measurements, ResourceKind.FILE)
+                    val request = configurationFile(stage.measurements, ConfigurationFormat.JSON)
+                    ConfigurationSourceSnapshots.withSnapshot(request, roots, buffers) { snapshot ->
+                        val component = schema.loadConfiguration(snapshot, buffers).use { loaded ->
+                            configureComponent("${stage.id}-config", instance, schema, loaded) {
+                                for ((portId, binding) in bindings) {
+                                    val port = schema.inputs.single { it.key.id == portId }.key
+                                    input(port, LargeSequence.of(binding))
+                                }
+                            }
+                        }
+                        configured[stage.id] = component
+
+                        // The stage's input family names each external occurrence in declaration order.
+                        val owner = bound(component)
+                        val imports = bindings.entries.filter { it.value is SchemaInputBinding.FromOutput }
+                            .mapIndexed { ordinal, (port, binding) ->
+                                val from = binding as SchemaInputBinding.FromOutput
+                                val use = BlenderWorkspaceArtifactUse(stage.id, owner,
+                                    ComponentReference.from(component.configuration), port, 0, from.output)
+                                BlenderWorkspaceArtifactBinding(
+                                    LargeSequence.of(stage.id, "input", port),
+                                    BlenderWorkspaceArtifactTypes.workspaceFamily, ordinal.toLong(), use,
+                                )
+                            }
+                        val workspaceId = "${stage.id}-workspace"
+                        val workspaceOwner = defineComponent("${stage.id}-owner", marker)
+                        val owned = configureComponent("${stage.id}-owner-config",
+                            instantiate("${stage.id}-owner", workspaceOwner.definition), marker,
+                            dependsOn = LargeSequence.of(owner))
+                        val member = BlenderWorkspaceDocumentMember(stage.id, component,
+                            BlenderWorkspaceSources.capture(snapshot, buffers), LargeSequence.empty())
+                        val workspace = BlenderWorkspaceDocument(workspaceId, owned, target, profilePin,
+                            coordinates, LargeSequence.of(member), LargeSequence.inline(imports))
+                        val workspaceDefinition = define(workspaceId, BlenderWorkspaceDocumentTypes.definition) {
+                            BlenderWorkspaceDefinition(workspace)
+                        }
+                        configure("$workspaceId-config", instantiate(workspaceId, workspaceDefinition), workspaceSchema) {}
+                    }
+                }
+            }
+        }
+    }
+
+    private fun bound(component: SchemaConfiguredRef) = BoundComponentRef(
+        ComponentReference.from(component.instance), ComponentContractRef.SchemaBacked(component.schemaRef),
+    )
+}
+private val floorCapabilities = listOf("core", "creative-core", "language", "sarga.acting", "sarga.audio", "sarga.blender", "sarga.build", "sarga.cinematics", "sarga.components", "sarga.execution", "sarga.pipelines", "sarga.pipelines.acting", "sarga.pipelines.audio", "sarga.pipelines.blender", "sarga.pipelines.cinematics", "sarga.pipelines.rendering", "sarga.pipelines.video", "sarga.rendering", "sarga.runtime.acting", "sarga.runtime.audio", "sarga.runtime.blender", "sarga.runtime.cinematics", "sarga.runtime.media", "sarga.runtime.video", "sarga.unreal", "sarga.video")

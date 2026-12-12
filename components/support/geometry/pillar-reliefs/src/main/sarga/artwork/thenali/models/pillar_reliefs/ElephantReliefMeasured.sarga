@@ -1,7 +1,9 @@
 package artwork.thenali.models.pillar_reliefs
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkResource
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.PackedArraySources
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CellMaskBitOrder
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CellMaskOutsideBits
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CellMaskSpec
@@ -26,8 +28,8 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.author
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.TextInput
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
@@ -47,8 +49,8 @@ class ElephantReliefMaterial : ConfigurationSchema() {
 }
 
 /**
- * The preserved measurement document carries all sampled height and mask
- * channels. The image calibration remains part of the original snapshot.
+ * The measurement document selects captured height and mask channels. The
+ * image calibration and file selections remain part of the saved snapshot.
  */
 class ElephantReliefMeasured : ConfigurationSchema() {
     private val values = scope("values")
@@ -104,7 +106,11 @@ class ElephantReliefMeasured : ConfigurationSchema() {
  * The stone and gold use the same X/Z sampling lattice. The Y axis is the
  * admitted relief height and the gold has physically separate top and bottom.
  */
-internal class ElephantReliefControls(private val values: Measurements, private val schema: ElephantReliefMeasured) {
+internal class ElephantReliefControls(
+    private val values: Measurements,
+    private val schema: ElephantReliefMeasured,
+    private val arrays: Map<String, ArtworkResource>,
+) {
     private val context = DescriptorRowAccess.context(values)
     private val registry = requireNotNull(context.registry)
     private val postScale = when (values[schema.frontSign].value) {
@@ -119,29 +125,35 @@ internal class ElephantReliefControls(private val values: Measurements, private 
     }
 
     /** Close the sampled stone face with the original perimeter and flat mounting surface. */
-    fun stone() = HeightFieldBodySpec(grid(values[schema.stoneHeight]),
+    fun stone() = HeightFieldBodySpec(grid("stone-height", schema.stoneHeight),
         length(-values[schema.backing].value.inMeters()), HeightFieldShadingSpec(
             front = ArtistValues.literal(HeightFieldShade.Smooth), backing = ArtistValues.literal(HeightFieldShade.Flat),
             walls = ArtistValues.literal(HeightFieldShade.Flat),
         ))
 
     /** The bit mask retains diagonal split contacts and the two independent packed height fields. */
-    fun gold() = MaskedCellCastSpec(grid(values[schema.goldTop]), grid(values[schema.goldBottom]), CellMaskSpec(
-        payload(values[schema.mask], GridElement.UnsignedByte), ArtistValues.literal(values[schema.columns].value - 1L),
+    fun gold() = MaskedCellCastSpec(grid("gold-top-height", schema.goldTop), grid("gold-bottom-height", schema.goldBottom), CellMaskSpec(
+        payload("gold-cell-mask", schema.mask, GridElement.UnsignedByte), ArtistValues.literal(values[schema.columns].value - 1L),
         ArtistValues.literal(values[schema.rows].value - 1L), ArtistValues.literal(CellMaskBitOrder.LeastSignificantFirst),
         ArtistValues.literal(CellMaskOutsideBits.IgnoreOutsideDeclaredExtent),
     ))
 
-    private fun grid(text: TextInput) = HeightGridSpec(
-        payload(text, GridElement.SignedInt16), values[schema.columns], values[schema.rows],
+    private fun grid(port: String, field: SchemaField<String>) = HeightGridSpec(
+        payload(port, field, GridElement.SignedInt16), values[schema.columns], values[schema.rows],
         quantum = values[schema.quantum], bias = length(0.0), coordinates = GridCoordinateMap.AxisSeparated(
             GridAxisSpec.Column(values[schema.xOrigin], values[schema.xPitch]), GridAxisSpec.Height,
             GridAxisSpec.Row(values[schema.zOrigin], values[schema.zPitch]), postScale,
         ),
     )
-    private fun payload(text: TextInput, element: GridElement) = GridPayloadSpec.Inline(
-        text, ArtistValues.literal(GridEncoding.Base64), ArtistValues.literal(GridCompression.Zlib),
-        ArtistValues.literal(element), ArtistValues.literal(GridByteOrder.Little),
-    )
+    private fun payload(port: String, field: SchemaField<String>, element: GridElement): GridPayloadSpec.Resource {
+        val resource = arrays.getValue(port)
+        require(resource.resource.path.substringAfterLast('/') == values[field].value) {
+            "The selected relief file differs from its measurement for '$port'."
+        }
+        return GridPayloadSpec.Resource(
+            PackedArraySources.reference(resource), ArtistValues.literal(GridEncoding.Base64),
+            ArtistValues.literal(GridCompression.Zlib), ArtistValues.literal(element), ArtistValues.literal(GridByteOrder.Little),
+        )
+    }
     private fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
 }

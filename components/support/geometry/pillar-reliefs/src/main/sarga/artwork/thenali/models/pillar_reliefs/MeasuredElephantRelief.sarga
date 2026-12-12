@@ -1,18 +1,20 @@
 package artwork.thenali.models.pillar_reliefs
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ShadingMode
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ShadingSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupStep
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.PackedArraySources
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
@@ -27,6 +29,8 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
+import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
@@ -69,6 +73,14 @@ abstract class MeasuredElephantRelief(
 ) : ArtistBlenderComponent<ElephantReliefMeasured>(ElephantReliefMeasured::class) {
     val in_stone = materialInput("stone")
     val in_gold = materialInput("gold")
+    private val reliefArrays = listOf("stone-height", "gold-top-height", "gold-bottom-height", "gold-cell-mask")
+        .associateWith { port ->
+            val contract = PackedArraySources.filePort
+            artworkInputKey(
+                ports.input(port, contract, 1L, CardinalityMax.Finite(1L), setOf(BindingForm.EXISTING_RESOURCE)),
+                null, null,
+            ) { ArtworkProjection.resource(contract) }
+        }
     private val root = role(entity, name)
     protected val reliefOutput = collectionOutput(outputId, root)
     private val parts = declareRoleFamily(elephantReliefRoles(component, entity, stonePart, roleFamily), reliefOutput.key, NativeKind.OBJECT)
@@ -84,16 +96,16 @@ abstract class MeasuredElephantRelief(
             .property(NativeId("aurora_entity_id"), ParameterContracts.string)
         val materials = measurements[schema.materials].value.associate { row ->
             val region = row.get(fields.region)
-            val actualName = when (region) {
-                "stone" -> "Tenali pillar cream-white stone"
-                "gold" -> "Tenali pillar gold"
-                else -> error("The elephant relief has no material region '$region'.")
-            }
-            region to assets.namedMaterial(NamedMaterialLoadSpec(
-                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(actualName),
-                ArtistValues.literal(row.get(fields.componentId)), ArtistValues.literal(row.get(fields.version)),
-                ArtistValues.literal(row.get(fields.entity)), key,
-            )).value
+            require(region == "stone" || region == "gold") { "The elephant relief has no material region '$region'." }
+            require(row.get(fields.version) == "1.0.0") { "Unsupported saved $region material version." }
+
+            // Use the original producer and measured Blender entity for each material region.
+            val savedMaterial = assets.materialByEntity(EntityMaterialLoadSpec(
+                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(row.get(fields.componentId)),
+                ArtistValues.literal(1L), ArtistValues.literal(row.get(fields.entity)), key,
+            ))
+            require(savedMaterial.sources.single().output?.portId == "material")
+            region to savedMaterial.single()
         }
         val parent = assemblies.collection(root)
         assemblies.applyProperties(parent, roleProperties(
@@ -103,7 +115,7 @@ abstract class MeasuredElephantRelief(
             snapshot,
         ))
 
-        val measured = ElephantReliefControls(measurements, schema)
+        val measured = ElephantReliefControls(measurements, schema, reliefArrays.mapValues { (_, port) -> input(port).single() })
         val stone = forms.heightFieldBody(measured.stone()).use {
             create(it.withMaterial(materials.getValue("stone")), parts.at(measurements, 0L), parent, roleProperties(
                 property("sculpt_sampling_pitch_m", NativeMetadataType.Scalar,

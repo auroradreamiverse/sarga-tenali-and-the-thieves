@@ -6,16 +6,13 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captu
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
-import aurora.dreamiverse.sarga.authoring.blender.core.component.model.EntityRoleMember
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.EntityRoleVisibility
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
-import aurora.dreamiverse.sarga.libraries.blender.scene.scene.model.BlenderAssetTypes
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
@@ -26,10 +23,6 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
-import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
-import aurora.dreamiverse.sarga.libraries.components.port.model.PortCategory
-import aurora.dreamiverse.sarga.libraries.components.port.model.PortContract
-import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationParameterContracts
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
@@ -71,11 +64,11 @@ class PillarLionSeat : ArtistBlenderComponent<PillarLionSeatMeasured>(PillarLion
     ))
 
     init {
-        // The temporary solids are declared so the ordered native union can consume them.
-        val contract = PortContract(PortCategory.ASSET, FoundationParameterContracts.registered(BlenderAssetTypes.objects))
-        val port = ports.output("casting_operands", contract, 0L, CardinalityMax.Finite(1L))
-        val roles = (seats + supports + feet).map { EntityRoleMember.Native(it, NativeKind.OBJECT, EntityRoleVisibility.Export) }
-        roleMembers(port, *roles.toTypedArray())
+        // Each temporary solid has one optional role so it can be created independently.
+        // The ordered union consumes these solids before the casting collection is published.
+        for ((index, part) in (seats + supports + feet).withIndex()) {
+            modelOutput("casting-operand-$index", part, min = 0L)
+        }
     }
 
     /** Retain the source's seat-first order and each support immediately followed by its foot. */
@@ -86,11 +79,14 @@ class PillarLionSeat : ArtistBlenderComponent<PillarLionSeatMeasured>(PillarLion
         require(stoneRow.get(fields.region) == "stone" && stoneRow.get(fields.inputId) == "stone")
         val key = NativePropertyKeys.create(MaterialTypes.descriptor)
             .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val stone = assets.namedMaterial(NamedMaterialLoadSpec(
-            ArtistValues.literal(stoneRow.get(fields.inputId)), ArtistValues.literal("Tenali pillar cream-white stone"),
-            ArtistValues.literal(stoneRow.get(fields.componentId)), ArtistValues.literal(stoneRow.get(fields.version)),
-            ArtistValues.literal(stoneRow.get(fields.entity)), key,
-        )).value
+        // Resolve the original source's typed material output by the same entity recorded in bpy.
+        require(stoneRow.get(fields.version) == "1.0.0") { "Unsupported saved stone material version." }
+        val savedMaterial = assets.materialByEntity(EntityMaterialLoadSpec(
+            ArtistValues.literal(stoneRow.get(fields.inputId)), ArtistValues.literal(stoneRow.get(fields.componentId)),
+            ArtistValues.literal(1L), ArtistValues.literal(stoneRow.get(fields.entity)), key,
+        ))
+        require(savedMaterial.sources.single().output?.portId == "material")
+        val stone = savedMaterial.single()
         val controls = PillarLionSeatControls(measurements, schema)
         val parent = assemblies.collection(root)
         assemblies.applyProperties(parent, roleProperties(

@@ -2,23 +2,24 @@ package artwork.thenali.models.pillar_rims
 
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.identity.model.InstanceId
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.blender.assembly.library.model.MeshPrototypeSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
-import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamilyNativeNamePolicy
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
@@ -33,6 +34,8 @@ import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
 import kotlin.math.PI
 import kotlin.math.cos
@@ -75,18 +78,19 @@ private fun rimRoles(schema: PillarRimMeasured, component: String, entity: Strin
         }
     }, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
 
-/** The remaining beads share the prototype mesh and retain Blender's automatic copy naming. */
+/** The copied beads preserve the native names and independent entity IDs from the original builder. */
 private fun rimBeadCopies(schema: PillarRimMeasured, component: String, entity: String, family: String) =
     RoleFamily("$family-bead-copies", { values ->
         val count = values[schema.geometry].value.get(schema.geometryFields.beadCount)
         require(count >= 0L)
         val seed = indexBindings { roleRow(constant("rim-bead-seed")) }
         DescriptorRowAccess.indexed(constant((count - 1L).coerceAtLeast(0L)), seed)(values).mapIndexedValues { index, _ ->
-            val role = "bead_${(index + 1L).toString().padStart(4, '0')}"
-            roleRow(constant("$entity.$role"), rimProperties(component, entity, role, "gold"))
+            val ordinal = index + 1L
+            val role = "bead_${ordinal.toString().padStart(4, '0')}"
+            val nativeName = "bead_0000.${ordinal.toString().padStart(3, '0')}"
+            roleRow(constant("$entity.$role"), constant(nativeName), rimProperties(component, entity, role, "gold"))
         }
-    }, nativeNamePolicy = RoleFamilyNativeNamePolicy.NativeCopyAutomatic,
-        validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
+    }, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
 
 private fun rimProperties(component: String, entity: String, role: String, region: String) = roleProperties(
     property("aurora_component_id", NativeMetadataType.Text, constant(component)),
@@ -133,17 +137,16 @@ abstract class MeasuredPillarBand(
         // Resolve the exact material occurrence declared by the source measurement.
         val materials = measurements[schema.materials].value.associate { row ->
             val region = row.get(fields.region)
-            val nativeName = when (region) {
-                "stone" -> "Tenali pillar cream-white stone"
-                "gold" -> "Tenali pillar gold"
-                else -> error("The pillar rim has no material region '$region'.")
-            }
-            val material = assets.namedMaterial(NamedMaterialLoadSpec(
-                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(nativeName),
-                ArtistValues.literal(row.get(fields.componentId)), ArtistValues.literal(row.get(fields.version)),
-                ArtistValues.literal(row.get(fields.entityId)), entityProperty,
+            require(region == "stone" || region == "gold") { "The pillar rim has no material region '$region'." }
+            require(row.get(fields.version) == "1.0.0") { "Unsupported saved $region material version." }
+
+            // Use the original producer and measured Blender entity for each material region.
+            val savedMaterial = assets.materialByEntity(EntityMaterialLoadSpec(
+                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(row.get(fields.componentId)),
+                ArtistValues.literal(1L), ArtistValues.literal(row.get(fields.entityId)), entityProperty,
             ))
-            region to material.value
+            require(savedMaterial.sources.single().output?.portId == "material")
+            region to savedMaterial.single()
         }
         val gold = materials.getValue("gold")
         val stone = materials.getValue("stone")
@@ -178,14 +181,15 @@ abstract class MeasuredPillarBand(
         val windows = solids.ellipticalPrisms(layout.windows()).use { create(it.withMaterial(gold), cutter) }
         details.cutMouldingWindows(backing, windows, layout.bevel)
 
-        fun pose(centre: Vec3, face: Int = 0): PlacementSpec.DeclaredMatrix {
+        fun pose(centre: Vec3, face: Int, world: CoordinateSpaceId): PlacementSpec.DeclaredMatrix {
             val angle = (face * PI / 2.0).toFloat().toDouble()
             val c = cos(angle).toFloat().toDouble()
             val s = sin(angle).toFloat().toDouble()
-            val transform = Affine3.rowMajor(pillarRimSpace, pillarRimSpace, listOf(
+            val transform = Affine3.rowMajor(world, world, listOf(
                 c, -s, 0.0, centre.x,
                 s, c, 0.0, centre.y,
                 0.0, 0.0, 1.0, centre.z,
+                0.0, 0.0, 0.0, 1.0,
             ))
             return PlacementSpec.DeclaredMatrix(ArtistValues.literal(transform, Types.affine3, registry, context))
         }
@@ -206,7 +210,7 @@ abstract class MeasuredPillarBand(
             val angle = face * PI / 2.0
             val y = layout.insetOffset
             val centre = Vec3(u * cos(angle) - y * sin(angle), u * sin(angle) + y * cos(angle), layout.ovalHeight)
-            placements.apply(inset, pose(centre, face))
+            placements.apply(inset, pose(centre, face, inset.descriptor.transform.to))
         }
 
         // The pair of incised stems and its cast leaf occupy the gap between each pair of neighbouring ovals.
@@ -223,14 +227,28 @@ abstract class MeasuredPillarBand(
             details.reliefBacking(leaf, layout.leafBacking)
         }
 
-        val prototype = solids.metricUVSphere(layout.bead()).use {
-            create(it.withMaterial(gold), member("bead_0000"), collection)
-        }
         val points = layouts.closedRoundedSquare(layout.beadLayout()).stationsMeters
-        if (points.isNotEmpty()) {
-            val original = placements.apply(prototype, pose(points[0])).objects.single()
-            for (ordinal in 1L until points.count) {
-                placements.sharedMeshCopy(original, pose(points[ordinal]), beadCopies.at(measurements, ordinal - 1L), collection)
+        val firstBead = member("bead_0000")
+        solids.metricUVSphere(layout.bead()).use { bead ->
+            if (points.isEmpty()) {
+                // The source still creates its original bead at the origin with an empty station list.
+                create(bead.withMaterial(gold), firstBead, collection)
+            } else {
+                // Every oval inset was built as a separate Sphere. The next sphere is the shared bead mesh.
+                val sphereName = if (layout.ovalCount == 0L) "Sphere"
+                else "Sphere.${layout.ovalCount.toString().padStart(3, '0')}"
+                val prototype = assets.meshPrototype(bead.withMaterial(gold), MeshPrototypeSpec(ArtistValues.literal(sphereName)))
+                for (ordinal in points.indices) {
+                    val station = points[ordinal]
+                    val centre = Point3.meters(pillarRimSpace, station.x, station.y, station.z)
+                    val translation = ArtistValues.literal(centre, Types.point3, registry, context)
+                    val nativeName = if (ordinal == 0L) "bead_0000" else "bead_0000.${ordinal.toString().padStart(3, '0')}"
+                    val placement = placements.place(
+                        prototype, PlacementSpec.TranslationOnly(translation), InstanceId("bead-$ordinal"),
+                    ).withNaming(null, ArtistValues.literal(nativeName), null)
+                    val role = if (ordinal == 0L) firstBead else beadCopies.at(measurements, ordinal - 1L)
+                    create(placement, role, collection)
+                }
             }
         }
 

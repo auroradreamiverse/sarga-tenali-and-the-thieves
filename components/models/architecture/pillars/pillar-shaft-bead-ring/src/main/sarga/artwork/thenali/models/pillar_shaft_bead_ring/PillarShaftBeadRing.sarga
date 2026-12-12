@@ -5,9 +5,10 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captu
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.TopologyPolicy
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
@@ -95,17 +96,16 @@ class PillarShaftBeadRing : ArtistBlenderComponent<ShaftCollarMeasured>(ShaftCol
             .property(NativeId("aurora_entity_id"), ParameterContracts.string)
         val materials = measurements[schema.materials].value.associate { row ->
             val region = row.get(fields.region)
-            val actualName = when (region) {
-                "wood" -> "Tenali pillar wood"
-                "gold" -> "Tenali pillar gold"
-                else -> error("The shaft collar has no material region '$region'.")
-            }
+            require(region == "wood" || region == "gold") { "The shaft collar has no material region '$region'." }
+            require(row.get(fields.version) == "1.0.0") { "Unsupported saved $region material version." }
 
-            region to assets.namedMaterial(NamedMaterialLoadSpec(
-                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(actualName),
-                ArtistValues.literal(row.get(fields.componentId)), ArtistValues.literal(row.get(fields.version)),
-                ArtistValues.literal(row.get(fields.entity)), key,
-            )).value
+            // Keep each region bound to its own saved producer and exact Blender entity.
+            val savedMaterial = assets.materialByEntity(EntityMaterialLoadSpec(
+                ArtistValues.literal(row.get(fields.inputId)), ArtistValues.literal(row.get(fields.componentId)),
+                ArtistValues.literal(1L), ArtistValues.literal(row.get(fields.entity)), key,
+            ))
+            require(savedMaterial.sources.single().output?.portId == "material")
+            region to savedMaterial.single()
         }
         val wood = materials.getValue("wood")
         val gold = materials.getValue("gold")
@@ -120,10 +120,14 @@ class PillarShaftBeadRing : ArtistBlenderComponent<ShaftCollarMeasured>(ShaftCol
 
         val measured = ShaftCollarControls(measurements, schema)
         val parameters = roleProperties(snapshot)
-        createMesh(measured.wood(), shaftCollarSpace, parts.at(measurements, 0L), parent, listOf(wood), parameters)
+        // Use the authored indexed recipe so the original profile vertices and quads reach Blender in order.
+        solids.indexed(measured.wood(), TopologyPolicy.Authored).use {
+            create(it.withMaterial(wood), parts.at(measurements, 0L), parent, parameters)
+        }
         for (index in 0L until measured.bandCount) {
-            createMesh(measured.band(index), shaftCollarSpace, parts.at(measurements, index + 1L), parent,
-                listOf(gold), parameters)
+            solids.indexed(measured.band(index), TopologyPolicy.Authored).use {
+                create(it.withMaterial(gold), parts.at(measurements, index + 1L), parent, parameters)
+            }
         }
 
         val sphere = measured.bead()
@@ -131,7 +135,7 @@ class PillarShaftBeadRing : ArtistBlenderComponent<ShaftCollarMeasured>(ShaftCol
         solids.metricUVSphere(sphere).use { recipe ->
             for (index in 0L until measured.beadCount) {
                 val bead = create(recipe.withMaterial(gold), parts.at(measurements, firstBead + index), parent, parameters)
-                placements.apply(bead, measured.beadPose(index))
+                placements.apply(bead, measured.beadPose(index, bead.descriptor.transform.to))
             }
         }
 

@@ -5,12 +5,13 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captu
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.WeightedNormalSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.TopologyPolicy
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
@@ -72,11 +73,14 @@ class PillarStoneBody : ArtistBlenderComponent<PillarStoneBodySchema>(PillarSton
 
         val key = NativePropertyKeys.create(MaterialTypes.descriptor)
             .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val stone = assets.namedMaterial(NamedMaterialLoadSpec(
-            ArtistValues.literal(binding.get(fields.input)), ArtistValues.literal("Tenali pillar cream-white stone"),
-            ArtistValues.literal(binding.get(fields.component)), ArtistValues.literal(binding.get(fields.version)),
-            ArtistValues.literal(binding.get(fields.entity)), key,
-        )).value
+        // The source measurement pins the author's release. The native producer uses schema revision 1.
+        require(binding.get(fields.version) == "1.0.0") { "Unsupported saved stone material version." }
+        val savedMaterial = assets.materialByEntity(EntityMaterialLoadSpec(
+            ArtistValues.literal(binding.get(fields.input)), ArtistValues.literal(binding.get(fields.component)),
+            ArtistValues.literal(1L), ArtistValues.literal(binding.get(fields.entity)), key,
+        ))
+        require(savedMaterial.sources.single().output?.portId == "material")
+        val stone = savedMaterial.single()
 
         val collection = assemblies.collection(root)
         assemblies.applyProperties(collection, roleProperties(
@@ -85,8 +89,10 @@ class PillarStoneBody : ArtistBlenderComponent<PillarStoneBodySchema>(PillarSton
             property("aurora_entity_id", NativeMetadataType.Text, constant(stoneBodyEntity)),
             snapshot, profile,
         ))
-        val body = createMesh(pillarStoneBodyMesh(measurements, schema), stoneBodySpace,
-            member.at(measurements, 0L), collection, stone)
+        // Keep the original square rings and recess faces before Blender applies the editable finishes.
+        val body = solids.indexed(pillarStoneBodyMesh(measurements, schema), TopologyPolicy.Authored).use {
+            create(it.withMaterial(stone), member.at(measurements, 0L), collection)
+        }
 
         details.bevel(body, BevelSpec(measurements[schema.edgeRadius], measurements[schema.bevelSegments],
             limit = EdgeLimit.AngleDefault, name = ArtistValues.literal("Measured edge radius"),

@@ -5,9 +5,10 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captu
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.TopologyPolicy
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
@@ -66,11 +67,14 @@ class PillarShaftCore : ArtistBlenderComponent<PillarShaftCoreSchema>(PillarShaf
 
         val key = NativePropertyKeys.create(MaterialTypes.descriptor)
             .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val wood = assets.namedMaterial(NamedMaterialLoadSpec(
-            ArtistValues.literal(binding.get(fields.input)), ArtistValues.literal("Tenali pillar wood"),
-            ArtistValues.literal(binding.get(fields.component)), ArtistValues.literal(binding.get(fields.version)),
-            ArtistValues.literal(binding.get(fields.entity)), key,
-        )).value
+        // The source measurement pins the author's release. The native producer uses schema revision 1.
+        require(binding.get(fields.version) == "1.0.0") { "Unsupported saved wood material version." }
+        val savedMaterial = assets.materialByEntity(EntityMaterialLoadSpec(
+            ArtistValues.literal(binding.get(fields.input)), ArtistValues.literal(binding.get(fields.component)),
+            ArtistValues.literal(1L), ArtistValues.literal(binding.get(fields.entity)), key,
+        ))
+        require(savedMaterial.sources.single().output?.portId == "material")
+        val wood = savedMaterial.single()
 
         val collection = assemblies.collection(root)
         assemblies.applyProperties(collection, roleProperties(
@@ -79,8 +83,10 @@ class PillarShaftCore : ArtistBlenderComponent<PillarShaftCoreSchema>(PillarShaf
             property("aurora_entity_id", NativeMetadataType.Text, constant(shaftEntity)),
             snapshot,
         ))
-        createMesh(pillarShaftCoreMesh(measurements, schema), shaftCoreSpace, member.at(measurements, 0L), collection,
-            listOf(wood), roleProperties(snapshot))
+        // Preserve the shaft's two original cap polygons and the smooth wall face order.
+        solids.indexed(pillarShaftCoreMesh(measurements, schema), TopologyPolicy.Authored).use {
+            create(it.withMaterial(wood), member.at(measurements, 0L), collection, roleProperties(snapshot))
+        }
         output(out_shaft_core, assemblies.finishCollection(collection))
     }
 
