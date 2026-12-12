@@ -22,8 +22,10 @@ import aurora.dreamiverse.sarga.libraries.components.blender.authoring.rolePrope
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
@@ -60,10 +62,6 @@ class PillarStoneBody : ArtistBlenderComponent<PillarStoneBodySchema>(PillarSton
     private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
         MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
     ))
-    private val profile = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
-        MetadataKey.text("aurora_geometry_profile_json"), FieldPath.parse("/values/geometry/profile"), ConfigurationFormat.JSON,
-    ))
-
     /** Append the saved stone, preserve the section profile, and add the two editable native modifiers in order. */
     override fun buildChoice() = artistBuild {
         require(measurements[schema.entity].value == stoneBodyEntity && measurements[schema.name].value == stoneBodyName)
@@ -82,12 +80,15 @@ class PillarStoneBody : ArtistBlenderComponent<PillarStoneBodySchema>(PillarSton
         require(savedMaterial.sources.single().output?.portId == "material")
         val stone = savedMaterial.single()
 
+        // The bpy author stores the ordered profile list as JSON on the collection.
+        val profileJson = SchemaSnapshots.sourceField(measurements, from(schema.profile)).json
         val collection = assemblies.collection(root)
         assemblies.applyProperties(collection, roleProperties(
             property("aurora_component_id", NativeMetadataType.Text, constant(stoneBodyId)),
             property("aurora_component_type", NativeMetadataType.Text, constant("model")),
             property("aurora_entity_id", NativeMetadataType.Text, constant(stoneBodyEntity)),
-            snapshot, profile,
+            property("aurora_geometry_profile_json", NativeMetadataType.Text, constant(profileJson)),
+            snapshot,
         ))
         // Keep the original square rings and recess faces before Blender applies the editable finishes.
         val body = solids.indexed(pillarStoneBodyMesh(measurements, schema), TopologyPolicy.Authored).use {
