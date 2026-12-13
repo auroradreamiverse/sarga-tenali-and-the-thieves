@@ -185,7 +185,7 @@ class RoofRedPaintingTexture : ArtistBlenderComponent<RoofRedPaintingTextureSche
                 val recipe = textures.graph(finish.group, ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
                     textures.group(roofRedPaintingGroup(this@artistBuild.fields, name, members, heightMetres))
                 }
-                output(finish.output, realizeTexture(recipe, finish.group, measurementProperties(index)))
+                output(finish.output, realizeTexture(recipe, finish.group))
             }
         }
     }
@@ -229,7 +229,7 @@ class RoofRedPaintingTexture : ArtistBlenderComponent<RoofRedPaintingTextureSche
             property("aurora_sockets_json", NativeMetadataType.encodedField(schema.channels, ConfigurationFormat.JSONCompact),
                 from(schema.channels)),
             parameters,
-        )))
+        ) + measurementProperties(name)))
         val members = roofRedChannels.associateWith { channel ->
             val id = "$entity.$channel"
             role("$name-$channel", roleRow(
@@ -244,28 +244,28 @@ class RoofRedPaintingTexture : ArtistBlenderComponent<RoofRedPaintingTextureSche
     }
 
     /** Provides the source group's dimensions, original reference digest and full-panel fit fields. */
-    private fun measurementProperties(index: Long) = roleProperties(
-        measured("physical_field_m", index, NativeMetadataStorage.Text) { _, row ->
+    private fun measurementProperties(variant: String) = roleProperties(
+        measured("physical_field_m", variant, NativeMetadataStorage.Text) { _, row ->
             json(listOf(row.get(schema.variantFields.fieldWidth).inMeters(), row.get(schema.variantFields.fieldDepth).inMeters()))
         },
-        measured("art_content_dimensions_m", index, NativeMetadataStorage.Text) { _, row ->
+        measured("art_content_dimensions_m", variant, NativeMetadataStorage.Text) { _, row ->
             json(listOf(row.get(schema.variantFields.artWidth).inMeters(), row.get(schema.variantFields.artDepth).inMeters()))
         },
-        measured("reference_sha256", index, NativeMetadataStorage.Text) { values, row ->
+        measured("reference_sha256", variant, NativeMetadataStorage.Text) { values, row ->
             val name = row.get(schema.variantFields.family)
             val fields = schema.familyFields
             NativeMetadataValue.Text(values[schema.families].value.first { it.get(fields.name) == name }.get(fields.sourcePin))
         },
-        measured("art_scale", index, NativeMetadataStorage.ScalarBinary64) { _, row ->
+        measured("art_scale", variant, NativeMetadataStorage.ScalarBinary64) { _, row ->
             NativeMetadataValue.Floating(row.get(schema.variantFields.artScale).value)
         },
-        measured("art_scale_xy", index, NativeMetadataStorage.Text) { _, row ->
+        measured("art_scale_xy", variant, NativeMetadataStorage.Text) { _, row ->
             json(row.get(schema.variantFields.artScaleXY).toList().map { it.value })
         },
-        measured("full_panel_fill", index, NativeMetadataStorage.Boolean) { _, _ ->
+        measured("full_panel_fill", variant, NativeMetadataStorage.Boolean) { _, _ ->
             NativeMetadataValue.Boolean(true)
         },
-        measured("no_artwork_distortion", index, NativeMetadataStorage.Boolean) { _, row ->
+        measured("no_artwork_distortion", variant, NativeMetadataStorage.Boolean) { _, row ->
             val scale = row.get(schema.variantFields.artScaleXY)
             NativeMetadataValue.Boolean(abs(scale[0L].value - scale[1L].value) < 1e-6)
         },
@@ -273,11 +273,14 @@ class RoofRedPaintingTexture : ArtistBlenderComponent<RoofRedPaintingTextureSche
 
     /** Builds native metadata from the same admitted measurement row used to choose the image family. */
     private fun measured(
-        name: String, index: Long, storage: NativeMetadataStorage, select: (Measurements, ConfigurationRecord) -> NativeMetadataValue,
+        name: String, variant: String, storage: NativeMetadataStorage,
+        select: (Measurements, ConfigurationRecord) -> NativeMetadataValue,
     ) = object : RolePropertyBinding(name) {
-        override fun resolve(values: Measurements, result: RecipeResult<*, *>?) = NativeMetadataProperty(
-            name, storage, select(values, values[schema.variants].value[index]), metadataOrigin(values, values[schema.variants]),
-        )
+        override fun resolve(values: Measurements, result: RecipeResult<*, *>?): NativeMetadataProperty {
+            val authored = values[schema.variants]
+            val row = authored.value.single { it.get(schema.variantFields.name) == variant }
+            return NativeMetadataProperty(name, storage, select(values, row), metadataOrigin(values, authored))
+        }
     }
 
     /** Serializes a compact native metadata array, retaining the numerical measurements. */

@@ -32,7 +32,6 @@ import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
-import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamilyNativeNamePolicy
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
@@ -50,8 +49,6 @@ import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
-import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
 import aurora.dreamiverse.sarga.libraries.rendering.frames.source.operation.RenderingSourceContracts
 
 internal const val transverseBeamId = "tenali-court-roof-transverse-beam"
@@ -124,12 +121,9 @@ private fun transverseBeads(lap: HalfLapLayout, stations: SpecList<PitchStation>
 private fun beadPitch(values: Measurements, schema: TransverseBeamMeasurements) =
     CentredPitchSpec(values[schema.length], values[schema.beadPitch])
 
-/** The first occurrence names the shared source mesh. Later copies allocate Blender object names from its label. */
-private fun transverseBeadFamily(schema: TransverseBeamMeasurements, first: Boolean): RoleFamily {
-    val key = if (first) "transverse-bead-first" else "transverse-bead-copies"
-    val policy = if (first) RoleFamilyNativeNamePolicy.Authored else RoleFamilyNativeNamePolicy.NativeCopyAutomatic
-
-    return RoleFamily(key, { values ->
+/** Declare the original Blender names in side-major order and retain one shared source mesh. */
+private fun transverseBeadFamily(schema: TransverseBeamMeasurements): RoleFamily =
+    RoleFamily("transverse-beads", { values ->
         val context = DescriptorRowAccess.context(values)
         val active = { DescriptorRowAccess.check(values) }
         val controls = TransverseBeamControls(values, schema)
@@ -137,18 +131,17 @@ private fun transverseBeadFamily(schema: TransverseBeamMeasurements, first: Bool
             val stations = PreparedPlacementLayouts(context, active).centredPitch(beadPitch(values, schema))
             transverseBeads(lap, stations, values[schema.beadHeight].value)
         }
-        val selected = if (first) beads.take(1) else beads.drop(1)
         val seed = indexBindings { roleRow(constant("transverse-bead-seed"), constant("transverse-bead-seed")) }
 
-        DescriptorRowAccess.indexed(constant(selected.size.toLong()), seed)(values).mapIndexedValues { index, _ ->
-            val part = selected[index.toInt()].role
+        DescriptorRowAccess.indexed(constant(beads.size.toLong()), seed)(values).mapIndexedValues { index, _ ->
+            val part = beads[index.toInt()].role
             val entity = constant("$beamEntity.$part")
-            val properties = beamProperties(part, "gilt")
-            if (first) roleRow(entity, constant(beadObjectName), properties, dataName = constant(beadMeshName))
-            else roleRow(entity, properties)
+            // Blender names the first object with the base label and appends a numbered suffix to each repeat.
+            val objectName = if (index == 0L) beadObjectName else "$beadObjectName.${index.toString().padStart(3, '0')}"
+            roleRow(entity, constant(objectName), beamProperties(part, "gilt"),
+                dataName = constant(beadMeshName).takeIf { index == 0L })
         }
-    }, nativeNamePolicy = policy, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
-}
+    }, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
 
 /**
  * Publish one transverse beam. Its five measured timber and paint sections
@@ -170,8 +163,7 @@ class RoofTransverseBeam : ArtistBlenderComponent<TransverseBeamMeasurements>(Tr
     val out_transverse_beam = collectionOutput(nativeCollection, root)
     val collectionOutputs = mapOf(nativeCollection to out_transverse_beam)
     private val stock = declareRoleFamily(transverseStockFamily(schema), out_transverse_beam.key, NativeKind.OBJECT)
-    private val firstBead = declareRoleFamily(transverseBeadFamily(schema, first = true), out_transverse_beam.key, NativeKind.OBJECT)
-    private val beadCopies = declareRoleFamily(transverseBeadFamily(schema, first = false), out_transverse_beam.key, NativeKind.OBJECT)
+    private val beadMembers = declareRoleFamily(transverseBeadFamily(schema), out_transverse_beam.key, NativeKind.OBJECT)
     private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
         MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
     ))
@@ -326,23 +318,10 @@ class RoofTransverseBeam : ArtistBlenderComponent<TransverseBeamMeasurements>(Tr
         val lateral = profile.get(schema.profileFields.width).inMeters() / 2.0 -
             measurements[schema.beadDiameter].value.inMeters() / 2.0
 
-        val first = beads.first()
-        val site = controls.point(first.station.position.inMeters(), first.side * lateral, height.inMeters())
-        val instance = placements.place(prototype, PlacementSpec.TranslationOnly(site), InstanceId(first.role))
-        val original = create(instance, firstBead.at(measurements, 0L), collection)
-
-        val context = DescriptorRowAccess.context(measurements)
-        val registry = requireNotNull(context.registry)
-        for (index in 1 until beads.size) {
-            val bead = beads[index]
-            val affine = Affine3.rowMajor(transverseSpace, transverseSpace, listOf(
-                1.0, 0.0, 0.0, bead.station.position.inMeters(),
-                0.0, 1.0, 0.0, bead.side * lateral,
-                0.0, 0.0, 1.0, height.inMeters(),
-                0.0, 0.0, 0.0, 1.0,
-            ))
-            val pose = PlacementSpec.DeclaredMatrix(ArtistValues.literal(affine, Types.affine3, registry, context))
-            placements.sharedMeshCopy(original, pose, beadCopies.at(measurements, index.toLong() - 1L), collection)
+        for ((index, bead) in beads.withIndex()) {
+            val site = controls.point(bead.station.position.inMeters(), bead.side * lateral, height.inMeters())
+            val instance = placements.place(prototype, PlacementSpec.TranslationOnly(site), InstanceId(bead.role))
+            create(instance, beadMembers.at(measurements, index.toLong()), collection)
         }
     }
 

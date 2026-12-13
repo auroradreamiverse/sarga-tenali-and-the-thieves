@@ -5,16 +5,12 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Sur
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.SourceMaterialGroupCheck
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.SourceMaterialGroupRequirementSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.NativeSegmentsBevelSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LengthEndpointPairSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MitredRailSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MitredRailStorageSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.PanelBackingSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.PanelUVSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RailInsetScaling
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.RectangleSide
@@ -24,7 +20,6 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Mea
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
@@ -35,15 +30,7 @@ import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import java.math.BigInteger
-
-internal val redPanelSpace = CoordinateSpaceId("local")
-private val backingFaces = listOf(
-    listOf(0, 2, 3, 1), listOf(4, 5, 7, 6), listOf(0, 1, 5, 4),
-    listOf(2, 6, 7, 3), listOf(0, 4, 6, 2), listOf(1, 3, 7, 5),
-)
 
 /** One variant's measured panel dimensions and independently calibrated painted field. */
 internal data class RedFrame(
@@ -83,26 +70,10 @@ internal class RoofRedPanelControls(private val values: Measurements, private va
         ),
     )
 
-    /** Own the exact six quads, two slots, and ordered loop UVs of the continuous backing. */
-    fun backing(frame: RedFrame): MeshData {
-        val x = frame.width.value.inMeters() / 2.0
-        val y = frame.depth.value.inMeters() / 2.0
-        val fieldWidth = frame.painting.value.width.inMeters()
-        val fieldDepth = frame.painting.value.height.inMeters()
-        val points = buildList {
-            for (z in listOf(0.0, values[schema.thickness].value.inMeters()))
-                for (b in listOf(-y, y))
-                    for (a in listOf(-x, x)) add(Point3.meters(redPanelSpace, a, b, z))
-        }
-        val polygons = backingFaces.mapIndexed { index, corners -> Face(corners, if (index == 0) 1 else 0, FaceShade.Flat) }
-        val uv = backingFaces.flatten().map { index ->
-            val point = points[index]
-            UV2(point.x.inMeters() / fieldWidth + 0.5, -point.y.inMeters() / fieldDepth + 0.5)
-        }
-
-        return MeshData(points, emptyList(), polygons, listOf(UVMap(NativeId("panel-uv"), LargeSequence.inline(uv),
-            NativeName("UVMap"))), emptyList())
-    }
+    /** Select the ordered backing and apply the original painted field to its loop UVs. */
+    fun backing(frame: RedFrame) = PanelBackingSpec(
+        frame.width, frame.depth, values[schema.thickness], PanelUVSpec.Field(frame.painting), uvName,
+    )
 
     /** The red rails sample one constant pigment UV. The two longitudinal timber sides retain their native Euler placement. */
     fun rail(frame: RedFrame, layer: ConfigurationRecord): MitredRailSpec {

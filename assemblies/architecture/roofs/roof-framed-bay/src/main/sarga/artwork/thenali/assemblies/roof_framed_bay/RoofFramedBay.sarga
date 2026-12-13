@@ -30,12 +30,17 @@ import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.Owned
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataProperty
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataStorage
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RolePropertyBinding
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.MeasuredRow
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.RecipeValueDocuments
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.bounds3Binding
@@ -50,6 +55,7 @@ import aurora.dreamiverse.sarga.libraries.contracts.blender.ObjectKind
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AngleVector3
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTranslationSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.ObservedBoundsRequirement
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.RecipeResult
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementMethod
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementSpec
@@ -122,8 +128,7 @@ class RoofFramedBay : ArtistBlenderComponent<RoofFramedBaySchema>(RoofFramedBayS
                 constant("Exact saved children, shared mesh/material/texture data and measured rigid placements only.")),
             resultProperty("aurora_source_artifacts_json", AssemblyValues.sourceRecords,
                 NativeMetadataType.recipeJson(AssemblyValues.sourceRecords, ConfigurationFormat.JSONSortedKeys)),
-            resultProperty("aurora_evaluated_bounds_json", AssemblyValues.currentBoundsIntervals,
-                NativeMetadataType.recipeJson(AssemblyValues.currentBoundsIntervals, ConfigurationFormat.JSON)),
+            evaluatedBoundsProperty(),
             snapshot,
         )))
     }
@@ -261,6 +266,17 @@ class RoofFramedBay : ArtistBlenderComponent<RoofFramedBaySchema>(RoofFramedBayS
 
         assets.releaseTemporarySceneLinks(sources)
         assets.verifySavedSources(sources)
+    }
+
+    /** Store the evaluated world bounds in the original ordered XYZ interval array. */
+    private fun evaluatedBoundsProperty() = object : RolePropertyBinding("aurora_evaluated_bounds_json") {
+        override val requiresObservationBinding = true
+
+        override fun resolve(values: Measurements, result: RecipeResult<*, *>?): NativeMetadataProperty {
+            val observed = RecipeValueDocuments.selectObserved(values, AssemblyValues.currentBounds)
+            val intervals = RecipeValueDocuments.text(values, AssemblyValues.sourceBounds, observed.bounds, ConfigurationFormat.JSON)
+            return NativeMetadataProperty(name, NativeMetadataStorage.Text, NativeMetadataValue.Text(intervals), origin = null)
+        }
     }
 
     /** Read the original construction values from the first owned bay collection. */
