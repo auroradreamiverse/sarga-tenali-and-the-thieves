@@ -1,0 +1,116 @@
+package artwork.thenali.assemblies.roof_complete_ceiling
+
+import aurora.dreamiverse.sarga.contracts.core.resources.model.PortableRelativePath
+import aurora.dreamiverse.sarga.execution.blender.core.bindings.model.BlenderTools
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceBlend
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceConfiguration
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDefinition
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceDocumentTypes
+import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceResourceTypes
+import aurora.dreamiverse.sarga.execution.core.artifact.model.ArtifactInputContract
+import aurora.dreamiverse.sarga.execution.core.artifact.model.InputSlotFamily
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentSchema
+import aurora.dreamiverse.sarga.libraries.core.registry.CreativeExtension
+import aurora.dreamiverse.sarga.libraries.core.registry.RegistryBuilder
+import aurora.dreamiverse.sarga.libraries.workflows.blender.authoring.BlenderWorkspaceOperations
+import aurora.dreamiverse.sarga.libraries.workflows.blender.model.BlenderPipelineArtifacts
+import aurora.dreamiverse.sarga.libraries.workflows.blender.planning.model.BlenderWorkspaceArtifactProjectionContract
+import aurora.dreamiverse.sarga.libraries.workflows.blender.planning.model.BlenderWorkspaceResourceProjectionContract
+import aurora.dreamiverse.sarga.orchestration.contracts.model.PipelineTemplateRef
+import aurora.dreamiverse.sarga.orchestration.core.authoring.PipelineContributor
+import aurora.dreamiverse.sarga.orchestration.core.authoring.PipelineOperations
+import aurora.dreamiverse.sarga.orchestration.core.authoring.PipelineRegistrar
+import aurora.dreamiverse.sarga.orchestration.core.authoring.PipelineRegistrationContext
+import aurora.dreamiverse.sarga.orchestration.core.authoring.PipelineTemplate
+import aurora.dreamiverse.sarga.orchestration.core.authoring.PipelineTemplateKeys
+import aurora.dreamiverse.sarga.orchestration.core.authoring.pipelineDefinition
+import aurora.dreamiverse.sarga.orchestration.core.model.PipelineArtifactRef
+import aurora.dreamiverse.sarga.orchestration.core.model.PipelineDefinition
+import aurora.dreamiverse.sarga.orchestration.core.model.PipelineInputs
+import aurora.dreamiverse.sarga.orchestration.core.model.PipelineNoParameters
+import aurora.dreamiverse.sarga.orchestration.core.model.PipelineNoParametersType
+import aurora.dreamiverse.sarga.orchestration.core.planning.PipelinePlanningContext
+
+/** Registers the roof's public output pipeline and its existing Blender workspace operation. */
+class RoofCeilingPipeline : CreativeExtension, PipelineContributor {
+    override fun register(registry: RegistryBuilder) = Unit
+
+    override fun registerPipelines(registrar: PipelineRegistrar, context: PipelineRegistrationContext) {
+        @Suppress("UNCHECKED_CAST")
+        val workspace = context.catalog.schema(BlenderWorkspaceDocumentTypes.definition)
+            as ComponentSchema<BlenderWorkspaceDefinition, BlenderWorkspaceConfiguration>
+        registrar.register(RoofCeilingStages(workspace))
+    }
+}
+
+/**
+ * Saves textures, materials, beams and panels in dependency order. The framed bay and ceiling each
+ * consume their own declared saved inputs, including the selected port for every original variant.
+ */
+private class RoofCeilingStages(
+    workspace: ComponentSchema<BlenderWorkspaceDefinition, BlenderWorkspaceConfiguration>,
+) : PipelineTemplate<PipelineNoParameters> {
+    override val ref = PipelineTemplateRef("tenali.court-roof-ceiling", 1)
+    override val parameterType = PipelineNoParametersType
+    override val defaultParameters = PipelineNoParameters
+    override val keys = PipelineTemplateKeys.create(ref)
+
+    private val stages = listOf(
+        "roof-gilt-microfinish-texture",
+        "roof-beam-floral-texture",
+        "roof-blue-painting-texture",
+        "roof-red-painting-texture",
+        "roof-timber-grain-texture",
+        "roof-gilt-material",
+        "roof-painted-timber-material",
+        "roof-timber-material",
+        "roof-blue-panel",
+        "roof-longitudinal-beam",
+        "roof-red-panel",
+        "roof-transverse-beam",
+        "roof-framed-bay",
+        "roof-complete-ceiling",
+    )
+    private val workspaces = stages.associateWith { keys.component("tenali-court-$it", workspace) }
+    private val tools = stages.associateWith { keys.tool("$it-blender", BlenderTools.nativeContract, BlenderTools.settingsType) }
+    private val blend = keys.output("blend", BlenderPipelineArtifacts.workspaceBlend)
+    override val formals = keys.formals()
+
+    override fun expand(
+        context: PipelinePlanningContext,
+        parameters: PipelineNoParameters,
+        inputs: PipelineInputs,
+    ): PipelineDefinition = pipelineDefinition(context) {
+        val operation = PipelineOperations.select(BlenderWorkspaceOperations.commonWorkspace())
+        val completed = linkedMapOf<String, PipelineArtifactRef<BlenderWorkspaceBlend>>()
+
+        for (stageName in stages) {
+            val id = "tenali-court-$stageName"
+            val component = inputs.component(workspaces.getValue(stageName))
+            val resources = context.domain(component, BlenderWorkspaceResourceProjectionContract.contract)
+            val artifacts = context.domain(component, BlenderWorkspaceArtifactProjectionContract.contract)
+            val tool = inputs.tool(tools.getValue(stageName))
+
+            completed[id] = stage(id, context.instance.projectPath, component, operation, tool) {
+                // Keep resource and saved-port ordinals aligned with the workspace declaration.
+                for (resource in resources.uses) {
+                    @Suppress("UNCHECKED_CAST")
+                    val family = operation.resourceFamily(resource.familyId) as InputSlotFamily<Any>
+                    val contract = family.contract as ArtifactInputContract.ModelResourceContract<Any>
+                    val use = resource.source
+                    val input = context.inputResource(
+                        component, operation.operation, use.component, use.inputPortId, use.occurrenceIndex, contract,
+                    )
+                    family(family).bind(input, authorization = authorize(family, BlenderWorkspaceResourceTypes.use, use))
+                }
+                for (binding in artifacts.bindings) {
+                    val source = binding.use.source.producer.reference.targetId
+                    family(operation.workspaceArtifacts).bind(completed.getValue(source))
+                }
+            }.output(operation.blend)
+        }
+
+        export(blend, completed.getValue("tenali-court-roof-complete-ceiling"),
+            PortableRelativePath("assets/thenali/royal_court/roof/1.0.0/assemblys/complete_ceiling.blend"))
+    }
+}
