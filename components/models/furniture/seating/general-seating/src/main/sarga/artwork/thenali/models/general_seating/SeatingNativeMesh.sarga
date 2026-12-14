@@ -202,10 +202,21 @@ internal class SeatingNativeMesh(
             // Shells keep disjoint indices, including where two authored cutters intersect.
             orient(mesh)
             metricUv(mesh, newMetricUv(mesh))
+            val stone = get(read(read(target, "data"), "materials"), integer(0))
+            call(read(mesh, "materials"), "append", ref(stone))
             val cutter = call(objects, "new", text("construction.seating.recess"), ref(mesh))
             call(cleanup, "callback", ref(read(objects, "remove")), ref(cutter), keywords = mapOf("do_unlink" to bool(true)))
-            val collection = get(read(target, "users_collection"), integer(0))
-            call(read(collection, "objects"), "link", ref(cutter))
+
+            // Owned geometry runs before assembly linking. Both operands need temporary scene links for evaluation.
+            val context = readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+            val sceneObjects = read(read(read(context, "scene"), "collection"), "objects")
+            val alreadyLinked = call(sceneObjects, "__contains__", ref(read(target, "name")))
+            whenApi(origin, call(alreadyLinked, "__eq__", bool(false))) {
+                call(sceneObjects, "link", ref(target))
+                call(cleanup, "callback", ref(read(sceneObjects, "unlink")), ref(target))
+            }
+            call(sceneObjects, "link", ref(cutter))
+            call(read(context, "view_layer"), "update")
 
             val before = volume(read(target, "data"))
             val modifier = call(read(target, "modifiers"), "new", text("Actual recessed stone joints and diamond carving"), text("BOOLEAN"))
@@ -220,7 +231,6 @@ internal class SeatingNativeMesh(
             val removed = call(before, "__sub__", ref(volume(result)))
             plan.requireApi(origin, call(removed, "__gt__", number(minimumRemoved)), "The measured seating cut removed too little stone")
             plan.writeApi(origin, BlenderScriptApiTarget.Item(target, text(removedStoneVolume)), ref(removed))
-            finishSolid(result)
         }
     }
 
