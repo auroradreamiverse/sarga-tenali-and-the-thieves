@@ -2,12 +2,19 @@ package artwork.thenali.stages
 
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.VerifiedMaterialSelections
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.metadata.native.operation.BlenderNativeNames
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BlenderMaterialAsset
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkInputKey
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.authoring.materialFieldMatch
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.authoring.materialRecordMatch
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeRef
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
@@ -17,6 +24,7 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.author
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
@@ -80,21 +88,26 @@ abstract class RoyalStageMaterialFields(
      * material name and producer output, the authored entity ID, and the independent parameter digest.
      * Sarga uses the declared input occurrence to check the actual saved artifact.
      */
-    fun materialBindings(measurements: Measurements): LargeSequence<VerifiedMaterialBindingSpec> {
+    internal suspend fun materialBindings(
+        measurements: Measurements,
+        nativeName: suspend (String) -> String,
+    ): LargeSequence<VerifiedMaterialBindingSpec> {
         val fields = materialRow.schema
         val entityProperty = NativePropertyKeys.create(MaterialTypes.descriptor)
             .property(NativeId("aurora_entity_id"), ParameterContracts.string)
         val parameters = MetadataKey.text("aurora_parameters_json")
         val materialRows = measurements.rows(surfaceBindings)
 
-        return LargeSequence.inline(materialRows.map { row ->
+        val bindings = ArrayList<VerifiedMaterialBindingSpec>()
+        for (row in materialRows) {
             val values = row.values
+            val input = values[fields.inputId]
             val output = ArtistValues.literal(values[fields.outputName])
-            VerifiedMaterialBindingSpec(
+            bindings += VerifiedMaterialBindingSpec(
                 region = ArtistValues.literal(values[fields.region]),
                 source = VerifiedNamedMaterialLoadSpec(
-                    inputId = ArtistValues.literal(values[fields.inputId]),
-                    nativeName = output,
+                    inputId = ArtistValues.literal(input),
+                    nativeName = ArtistValues.literal(nativeName(input)),
                     producerComponent = ArtistValues.literal(values[fields.componentId]),
                     producerVersion = ArtistValues.literal(values[fields.version]),
                     output = output,
@@ -104,6 +117,30 @@ abstract class RoyalStageMaterialFields(
                     parameterProperty = parameters,
                 ),
             )
-        })
+        }
+        return LargeSequence.inline(bindings)
     }
+}
+
+/**
+ * The measured names identify producer ports. Resolve the physical Blender name from each
+ * admitted material's original address before asking the SDK to verify the saved material.
+ * The verified loader still checks the exact producer port, entity and parameter hash.
+ */
+suspend fun BlenderArtwork.bindRoyalStageMaterials(
+    schema: RoyalStageMaterialFields,
+    ports: Map<String, ArtworkInputKey<BlenderMaterialAsset, ArtworkMaterial>>,
+): VerifiedMaterialSelections {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val bindings = schema.materialBindings(measurements) { inputId ->
+        val material = input(ports.getValue(inputId)).single()
+        val reference = material.reference as? NativeRef.Resolved
+            ?: error("The declared stage material '$inputId' needs its original saved Blender address.")
+        BlenderNativeNames.native(reference.address, registry)
+    }
+    require(bindings.count == ports.size.toLong() && bindings.map { it.source.inputId.value }.toSet() == ports.keys) {
+        "The stage requires every declared material input exactly once."
+    }
+    return assets.verifiedNamedMaterials(bindings)
 }
