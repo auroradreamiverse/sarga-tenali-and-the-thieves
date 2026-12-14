@@ -2,7 +2,6 @@ package artwork.thenali.models.lamps
 
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
@@ -10,8 +9,9 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.model.Configu
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
-import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.inspection.authoring.InspectionSchemaTypes
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
@@ -20,7 +20,10 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 private val lampTriple = NativeMetadataType.primitiveList(
-    ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
+    ListType(InspectionSchemaTypes.number, minimum = 3L, maximum = 3L),
+)
+private val lampPair = NativeMetadataType.primitiveList(
+    ListType(InspectionSchemaTypes.number, minimum = 2L, maximum = 2L),
 )
 
 /**
@@ -288,9 +291,15 @@ internal class CourtLampArtwork(
     private fun text(name: String, value: String) = property(name, NativeMetadataType.Text, constant(value))
     private fun integer(name: String, value: Long) = property(name, NativeMetadataType.Integer, constant(value))
     private fun number(name: String, value: Double) = property(name, NativeMetadataType.Scalar, constant(FiniteScalar(value)))
-    private fun vector(name: String, value: Vec3) = property(name, lampTriple,
-        constant(LargeSequence.of(FiniteScalar(value.x), FiniteScalar(value.y), FiniteScalar(value.z))))
-    private fun scalarList(name: String, values: List<Double>) = property(name,
-        NativeMetadataType.primitiveList(ListType(ScalarType.binary64(PrecisionConversion.AllowRounding),
-            minimum = 2L, maximum = 2L)), constant(LargeSequence.inline(values.map(::FiniteScalar))))
+
+    // The original builder writes calculated coordinates as binary64 arrays.
+    // Keep that native array representation and each component's exact value.
+    private fun vector(name: String, value: Vec3) = property(name, lampTriple, constant(LargeSequence.of<OriginalNumericValue>(
+        OriginalNumericValue.Floating(value.x),
+        OriginalNumericValue.Floating(value.y),
+        OriginalNumericValue.Floating(value.z),
+    )))
+
+    private fun scalarList(name: String, values: List<Double>) = property(name, lampPair,
+        constant(LargeSequence.inline<OriginalNumericValue>(values.map { OriginalNumericValue.Floating(it) })))
 }
