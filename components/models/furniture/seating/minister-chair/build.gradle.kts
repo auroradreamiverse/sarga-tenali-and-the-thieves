@@ -13,6 +13,7 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-minister-chair", "1.0.0"))
         providerClass.set("artwork.thenali.models.minister_chair.MinisterChairProvider")
+        implementationLibraries.add(GradleLibraries.project(":components:support:saved-assemblies", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:metals:furnishing-metal-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:textiles:seating-upholstery-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:stone-and-minerals:seating-gem-material", "components"))

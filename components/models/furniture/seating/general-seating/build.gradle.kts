@@ -10,6 +10,7 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-general-seating", "1.0.0"))
         providerClass.set("artwork.thenali.models.general_seating.GeneralSeatingProvider")
+        implementationLibraries.add(GradleLibraries.project(":components:support:saved-assemblies", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:stone-and-minerals:gallery-stone-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:gallery-rosewood-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:textiles:seating-upholstery-material", "components"))

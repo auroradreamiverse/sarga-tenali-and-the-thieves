@@ -1,14 +1,13 @@
 package artwork.thenali.models.general_seating
 
+import artwork.thenali.workspaces.bindCourtMaterials
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
@@ -78,8 +77,13 @@ class GeneralSeating : ArtistBlenderComponent<GeneralSeatingSchema>(GeneralSeati
             }
         }
 
-        val admitted = assets.verifiedNamedMaterials(schema.materialBindings(measurements))
-        val materials = admitted.entries().mapValues { (_, occurrence) -> occurrence.single() }
+        val materialPorts = listOf(
+            in_pale_stone_material.key,
+            in_dark_rosewood_material.key,
+            in_crimson_cloth_material.key,
+            in_antique_brass_material.key,
+        ).associateBy { it.id }
+        val (materials, sourceRecords) = bindCourtMaterials(schema.materialBindings(measurements), materialPorts)
         val root = assemblies.collection(section)
         assemblies.applyProperties(root, roleProperties(
             property("aurora_entity_id", NativeMetadataType.Text, constant(generalSeatingEntity)),
@@ -89,8 +93,7 @@ class GeneralSeating : ArtistBlenderComponent<GeneralSeatingSchema>(GeneralSeati
             property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
             property("whole_section_front_axis", NativeMetadataType.Text, constant("-Y")),
             parameters, this@GeneralSeating.placement,
-            resultProperty("aurora_source_artifacts_json", admitted.records,
-                NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys)),
+            sourceRecords,
         ))
 
         val masonry = buildSeatingMasonry(schema, root, masonryRoles, materials.getValue("pale_stone"))

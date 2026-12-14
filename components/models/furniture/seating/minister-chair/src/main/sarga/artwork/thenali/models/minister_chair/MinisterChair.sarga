@@ -1,15 +1,14 @@
 package artwork.thenali.models.minister_chair
 
+import artwork.thenali.workspaces.bindCourtMaterials
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
@@ -82,7 +81,13 @@ class MinisterChair : ArtistBlenderComponent<MinisterChairSchema>(MinisterChairS
             }
         }
 
-        val admitted = assets.verifiedNamedMaterials(schema.inputs.materialBindings(measurements))
+        val materialPorts = listOf(
+            in_gilt_material.key,
+            in_crimson_damask_material.key,
+            in_ruby_material.key,
+            in_emerald_material.key,
+        ).associateBy { it.id }
+        val (materials, sourceRecords) = bindCourtMaterials(schema.inputs.materialBindings(measurements), materialPorts)
         val root = assemblies.collection(chair)
         assemblies.applyProperties(root, roleProperties(
             text("aurora_entity_id", ministerChairEntity),
@@ -91,8 +96,7 @@ class MinisterChair : ArtistBlenderComponent<MinisterChairSchema>(MinisterChairS
             text("aurora_component_type", "model"),
             property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
             parameters,
-            resultProperty("aurora_source_artifacts_json", admitted.records,
-                NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys)),
+            sourceRecords,
             text("placement_interface_json",
                 """{"floor_z_m":0,"local_front_axis":"+Y","same_prototype_for_16":true,"standing_helpers_and_guard_are_metadata_only":true}"""),
         ))
@@ -102,7 +106,7 @@ class MinisterChair : ArtistBlenderComponent<MinisterChairSchema>(MinisterChairS
         val ordinals = plan.names.withIndex().associate { it.value.role to it.index.toLong() }
         require(ordinals.size.toLong() == selected.rows.count)
         val stock = MinisterChairStockBuild(this, root, { role -> members.at(measurements, ordinals.getValue(role)) },
-            admitted.entries().mapValues { (_, occurrence) -> occurrence.single() },
+            materials,
             plan.frame.projection, plan.bevelSegments, schema.inputs.recessAttribute(measurements))
 
         val back = stock.back(plan.back)

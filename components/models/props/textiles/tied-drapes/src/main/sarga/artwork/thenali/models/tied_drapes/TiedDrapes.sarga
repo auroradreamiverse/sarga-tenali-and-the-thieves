@@ -1,5 +1,6 @@
 package artwork.thenali.models.tied_drapes
 
+import artwork.thenali.workspaces.bindCourtMaterials
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
@@ -11,15 +12,12 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Mat
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
@@ -27,13 +25,13 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
-import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
@@ -112,8 +110,13 @@ class TiedDrapes : ArtistBlenderComponent<TiedDrapesSchema>(TiedDrapesSchema::cl
                 "Approved drapery reference $index differs from its pinned source."
             }
         }
-        val admitted = assets.verifiedNamedMaterials(materialBindings(measurements))
-        val materials = admitted.entries().mapValues { (_, occurrence) -> occurrence.single() }
+        val materialPorts = listOf(
+            in_crimson_silk_material.key,
+            in_gold_thread_material.key,
+            in_antique_brass_material.key,
+            in_emerald_material.key,
+        ).associateBy { it.id }
+        val (materials, sourceRecords) = bindCourtMaterials(materialBindings(measurements), materialPorts)
         val silk = materials.getValue("crimson_silk").descriptor.properties.properties
         for ((property, path) in listOf(
             "aurora_geometry_region_contract_json" to "/values/saved_region_binding",
@@ -140,8 +143,7 @@ class TiedDrapes : ArtistBlenderComponent<TiedDrapesSchema>(TiedDrapesSchema::cl
             drapeCount("actual_header_tab_count", 4L),
             drapeFlag("no_preview_additions", true),
             snapshot,
-            resultProperty("aurora_source_artifacts_json", admitted.records,
-                NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys)),
+            sourceRecords,
         ))
         val resolved = members.resolve(measurements).rows.rows
         val ordinals = resolved.withIndex().associate { it.value.value.nativeName.value to it.index.toLong() }

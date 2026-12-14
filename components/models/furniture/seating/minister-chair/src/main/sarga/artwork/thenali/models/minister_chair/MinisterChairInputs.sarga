@@ -1,20 +1,11 @@
 package artwork.thenali.models.minister_chair
 
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
-import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
+import artwork.thenali.workspaces.CourtMaterialBinding
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
-import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
-import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
-import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 
 private const val chairBoard = "Storyboards/tenali-court-minister-chair/1.0.0/images"
 internal val ministerChairReferencePaths = listOf(
@@ -70,29 +61,23 @@ internal class MinisterChairInputFields(values: SchemaScope) {
         return row.get(fields.attribute)
     }
 
-    /** Resolve the native material names as well as the original producer, port and parameter digest. */
-    fun materialBindings(values: Measurements): LargeSequence<VerifiedMaterialBindingSpec> {
+    /** Read the original producer, output, entity, and parameter digest for each finish. */
+    internal fun materialBindings(values: Measurements): List<CourtMaterialBinding> {
         val fields = materialType.schema
         val admitted = values.rows(surfaces)
         val pairs = admitted.map { it.values[fields.input] to it.values[fields.region] }.toMap()
         require(pairs == mapOf("gilt_material" to "gilt", "crimson_damask_material" to "crimson_damask",
             "ruby_material" to "ruby", "emerald_material" to "emerald"))
-        val identity = NativePropertyKeys.create(MaterialTypes.descriptor)
-            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val parameters = MetadataKey.text("aurora_parameters_json")
-        return LargeSequence.inline(admitted.map { row ->
-            val output = DescriptorRowAccess.value(values, row.binding(fields.output))
-            VerifiedMaterialBindingSpec(ArtistValues.literal(row.values[fields.region]), VerifiedNamedMaterialLoadSpec(
-                inputId = DescriptorRowAccess.value(values, row.binding(fields.input)),
-                nativeName = output,
-                producerComponent = DescriptorRowAccess.value(values, row.binding(fields.component)),
-                producerVersion = DescriptorRowAccess.value(values, row.binding(fields.version)),
-                output = output,
-                entity = DescriptorRowAccess.value(values, row.binding(fields.entity)),
-                parameterDigest = DescriptorRowAccess.value(values, row.binding(fields.digest)),
-                entityProperty = identity,
-                parameterProperty = parameters,
-            ))
-        })
+        return admitted.map { row ->
+            CourtMaterialBinding(
+                row.values.get(fields.region),
+                row.values.get(fields.input),
+                row.values.get(fields.component),
+                row.values.get(fields.version),
+                row.values.get(fields.output),
+                row.values.get(fields.entity),
+                row.values.get(fields.digest),
+            )
+        }
     }
 }

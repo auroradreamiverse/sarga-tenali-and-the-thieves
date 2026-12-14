@@ -1,5 +1,6 @@
 package artwork.thenali.models.throne
 
+import artwork.thenali.workspaces.bindCourtMaterials
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
@@ -11,11 +12,9 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Mat
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
@@ -27,13 +26,13 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
-import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
@@ -119,8 +118,14 @@ class Throne : ArtistBlenderComponent<ThroneSchema>(ThroneSchema::class) {
             }
         }
         val frontDigest = images[1L].get(schema.imageKeys.digest)
-        val admitted = assets.verifiedNamedMaterials(materialBindings(measurements))
-        val materials = admitted.entries().mapValues { (_, occurrence) -> occurrence.single() }
+        val materialPorts = listOf(
+            in_gilt_material.key,
+            in_crimson_upholstery_material.key,
+            in_emerald_material.key,
+            in_ruby_material.key,
+            in_pearl_material.key,
+        ).associateBy { it.id }
+        val (materials, sourceRecords) = bindCourtMaterials(materialBindings(measurements), materialPorts)
         val giltContract = materials.getValue("gilt").descriptor.properties.properties
             .single { it.name == "aurora_recess_finish_contract_json" }.value
         require(giltContract is NativeMetadataValue.Text &&
@@ -141,8 +146,7 @@ class Throne : ArtistBlenderComponent<ThroneSchema>(ThroneSchema::class) {
             text("approved_source_profile_policy", selected[schema.profilePolicy].value),
             property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
             snapshot,
-            resultProperty("aurora_source_artifacts_json", admitted.records,
-                NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys)),
+            sourceRecords,
         ))
 
         // Reserve roles from exactly the same measured descriptions used during construction.
