@@ -9,7 +9,7 @@ import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedColl
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
@@ -202,10 +202,19 @@ class RoofLongitudinalBeam : ArtistBlenderComponent<LongitudinalBeamMeasurements
             val input = material.get(fields.input)
             val name = material.get(fields.output)
             val origin = material.get(fields.producer)
-            input to assets.namedMaterial(NamedMaterialLoadSpec(
-                ArtistValues.literal(input), ArtistValues.literal(name), ArtistValues.literal(origin.get(producers.component)),
-                ArtistValues.literal(origin.get(producers.version)), ArtistValues.literal("tenali.roof.material.$name"), materialKey,
-            )).value
+            require(origin.get(producers.version) == "1.0.0") {
+                "Roof material $name uses a different producer revision."
+            }
+
+            // Bind the original producer port and stable entity. Saved Blender names are allocated per workspace.
+            val saved = assets.materialByEntity(EntityMaterialLoadSpec(
+                ArtistValues.literal(input), ArtistValues.literal(origin.get(producers.component)),
+                ArtistValues.literal(1L), ArtistValues.literal("tenali.roof.material.$name"), materialKey,
+            ))
+            require(saved.sources.single().output?.portId == name) {
+                "Saved roof material for $input came from a different output."
+            }
+            input to saved.single()
         }
 
         val stock = LongitudinalStockControls(measurements, schema)

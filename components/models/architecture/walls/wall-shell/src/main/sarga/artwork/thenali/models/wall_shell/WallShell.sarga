@@ -6,7 +6,8 @@ import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocum
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
@@ -14,7 +15,6 @@ import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.Store
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
@@ -26,6 +26,7 @@ import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 
 internal const val wallShellId = "tenali-court-wall-shell"
 internal const val wallShellVersion = "1.0.0"
@@ -77,10 +78,23 @@ class WallShell : ArtistBlenderComponent<WallShellMeasurements>(WallShellMeasure
         files.backupVersions(0L)
         val values = measurements
         val entity = NativePropertyKeys.create(MaterialTypes.descriptor).property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val saved = assets.namedMaterial(NamedMaterialLoadSpec(
-            values[schema.materialInput], values[schema.materialOutput], values[schema.materialComponent],
-            values[schema.materialVersion], values[schema.materialEntity], entity,
-        )).value
+        val output = values[schema.materialOutput]
+        require(values[schema.materialVersion].value == "1.0.0") {
+            "Saved wall material was bound to a different producer revision."
+        }
+
+        // Resolve the authored material entity through its exact producer port.
+        val material = assets.materialByEntity(EntityMaterialLoadSpec(
+            values[schema.materialInput],
+            values[schema.materialComponent],
+            ArtistValues.literal(1L),
+            values[schema.materialEntity],
+            entity,
+        ))
+        require(material.sources.single().output?.portId == output.value) {
+            "Saved wall material came from a different declared output."
+        }
+        val saved = material.single()
 
         // IDs stay in source order. The face channel stores their one-based indices and zero elsewhere.
         val openings = wallOpenings(values, schema)

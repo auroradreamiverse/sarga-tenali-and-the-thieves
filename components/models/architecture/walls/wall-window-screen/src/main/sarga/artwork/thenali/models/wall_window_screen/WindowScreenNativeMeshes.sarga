@@ -8,7 +8,7 @@ import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderA
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
@@ -49,13 +49,23 @@ internal suspend fun BlenderArtwork.loadWindowScreenMaterials(fields: WindowScre
     val bindings = LinkedHashMap<String, ArtworkMaterial>()
     for (row in rows) {
         val input = DescriptorRowAccess.value(measurements, row.binding(keys.input))
-        bindings[input.value] = assets.namedMaterial(NamedMaterialLoadSpec(
-            input, DescriptorRowAccess.value(measurements, row.binding(keys.output)),
+        val output = DescriptorRowAccess.value(measurements, row.binding(keys.output))
+        require(DescriptorRowAccess.value(measurements, row.binding(keys.version)).value == "1.0.0") {
+            "Saved wall material was bound to a different producer revision."
+        }
+
+        // Resolve the authored material entity through its exact producer port.
+        val material = assets.materialByEntity(EntityMaterialLoadSpec(
+            input,
             DescriptorRowAccess.value(measurements, row.binding(keys.component)),
-            DescriptorRowAccess.value(measurements, row.binding(keys.version)),
+            ArtistValues.literal(1L),
             DescriptorRowAccess.value(measurements, row.binding(keys.entity)),
             entity,
-        )).value
+        ))
+        require(material.sources.single().output?.portId == output.value) {
+            "Saved wall material came from a different declared output."
+        }
+        bindings[input.value] = material.single()
     }
     return bindings
 }

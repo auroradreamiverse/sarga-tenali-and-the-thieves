@@ -6,7 +6,7 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captu
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.WeightedNormalSpec
@@ -136,15 +136,23 @@ class RoofRedPanel : ArtistBlenderComponent<RoofRedPanelSchema>(RoofRedPanelSche
             val producer = row.get(materialFields.producer)
             val port = row.get(materialFields.input)
             val name = row.get(materialFields.output)
-            port to assets.namedMaterial(NamedMaterialLoadSpec(
-                ArtistValues.literal(port), ArtistValues.literal(name),
-                ArtistValues.literal(producer.get(producerFields.component)), ArtistValues.literal(producer.get(producerFields.version)),
-                ArtistValues.literal("tenali.roof.material.$name"), key,
+            require(producer.get(producerFields.version) == "1.0.0") {
+                "Roof material $name uses a different producer revision."
+            }
+
+            // Bind the original producer port and stable entity. Saved Blender names are allocated per workspace.
+            val saved = assets.materialByEntity(EntityMaterialLoadSpec(
+                ArtistValues.literal(port), ArtistValues.literal(producer.get(producerFields.component)),
+                ArtistValues.literal(1L), ArtistValues.literal("tenali.roof.material.$name"), key,
             ))
+            require(saved.sources.single().output?.portId == name) {
+                "Saved roof material for $port came from a different output."
+            }
+            port to saved.single()
         }
 
         val frames = RoofRedPanelControls(measurements, schema)
-        val timber = materials.getValue("timber").value
+        val timber = materials.getValue("timber")
         val variants = measurements.rows(schema.variants)
         val fields = schema.variantFields
         val trimFields = schema.trimFields
@@ -169,14 +177,14 @@ class RoofRedPanel : ArtistBlenderComponent<RoofRedPanelSchema>(RoofRedPanelSche
 
             val family = members.getValue(name)
             forms.panelBacking(frames.backing(variant)).use { backing ->
-                create(backing.withMaterials(timber, paint.value), family.at(measurements, 0L), collection)
+                create(backing.withMaterials(timber, paint), family.at(measurements, 0L), collection)
             }
 
             var ordinal = 1L
             for (layer in measurements[schema.trimLayers].value) {
                 val region = layer.get(trimFields.region)
                 val rail = frames.rail(variant, layer)
-                val material = materials[region]?.value ?: paint.value
+                val material = materials[region] ?: paint
                 val bevel = frames.bevel(layer)
                 for (side in RectangleSide.entries) {
                     val part = forms.mitredRail(rail, side).use {
