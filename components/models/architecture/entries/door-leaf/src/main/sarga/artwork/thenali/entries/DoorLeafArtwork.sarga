@@ -1,8 +1,6 @@
 package artwork.thenali.entries
 
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
@@ -17,14 +15,16 @@ import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadat
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
-import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.bind
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.memberBinding
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.inspection.authoring.InspectionSchemaTypes
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
@@ -46,10 +46,7 @@ internal data class DoorLeafPartRoles(
     val carving: RoleFamily, val flowers: List<DoorLeafFlowerRoles>,
 )
 
-private val carvingPitchType = ListType(
-    LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)),
-    minimum = 2L, maximum = 2L,
-)
+private val carvingPitchType = ListType(InspectionSchemaTypes.number, minimum = 2L, maximum = 2L)
 
 /** Owns the construction sequence and meter-based mesh channels for an admitted leaf. */
 internal class DoorLeafArtwork(
@@ -64,7 +61,8 @@ internal class DoorLeafArtwork(
     private val fields = schema.variantFields
 
     /** Create the same frame and panels first, followed by gilt geometry and mounted metadata. */
-    suspend fun compose(record: ConfigurationRecord) {
+    suspend fun compose(variant: SchemaField<ConfigurationRecord>) {
+        val record = values[variant].value
         val layout = DoorLeafLayout(record, fields)
         val frame = part(layout.core(length(schema.weld)), roles.core, "wood_material")
         if (layout.bevel != 0.0) {
@@ -94,7 +92,8 @@ internal class DoorLeafArtwork(
         }
         val mount = layout.hardwareMount()
         art.assemblies.applyProperties(root, roleProperties(
-            property("hinge_origin_xyz_m", NativeMetadataType.primitiveList(fields.hingeType), constant(layout.hinge)),
+            property("hinge_origin_xyz_m", NativeMetadataType.primitiveList(fields.hingeType),
+                memberBinding(from(variant), fields.hinge)),
             property("handed_direction", NativeMetadataType.Text, constant(layout.handedness)),
             property("panel_count", NativeMetadataType.Integer, constant(layout.panels.size.toLong())),
             property("hardware_mount_panel_index", NativeMetadataType.Integer, constant(layout.hardwarePanel.toLong())),
@@ -123,7 +122,11 @@ internal class DoorLeafArtwork(
             }
             val model = leafRelief(layout.x0, layout.z0, layout.width, layout.height, field, controls.embed, layout::surfaceY)
             val actual = model.reconstructLeafDepth(layout.rayOrigin, layout.front, controls.rayIterations, layout::surfaceY)
-            val pitch = LargeSequence.of(Length.meters(layout.width / width), Length.meters(layout.height / height))
+            // Blender stores the two computed grid spacings in metres as a floating-point array.
+            val pitch = LargeSequence.of<OriginalNumericValue>(
+                OriginalNumericValue.Floating(layout.width / width),
+                OriginalNumericValue.Floating(layout.height / height),
+            )
             part(actual, roles.carving, "gilt_material", properties = roleProperties(
                 property("geometry_control_pitch_xz_m", NativeMetadataType.primitiveList(carvingPitchType), constant(pitch)),
                 property("source_design_sha256", NativeMetadataType.Text, from(schema.sourceHash)),
