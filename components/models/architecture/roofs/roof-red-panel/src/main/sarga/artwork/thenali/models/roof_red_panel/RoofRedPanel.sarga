@@ -4,9 +4,10 @@ import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProje
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.metadata.native.operation.BlenderNativeNames
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.NamedMaterialLoadSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.WeightedNormalSpec
@@ -18,6 +19,7 @@ import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.Store
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeRef
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
@@ -132,6 +134,17 @@ class RoofRedPanel : ArtistBlenderComponent<RoofRedPanelSchema>(RoofRedPanelSche
             .property(NativeId("aurora_entity_id"), ParameterContracts.string)
         val materialFields = schema.materialFields
         val producerFields = materialFields.producerFields
+        val registry = requireNotNull(DescriptorRowAccess.context(measurements).registry)
+        val ports = listOf(
+            in_timber,
+            in_gilt,
+            in_paint_red_wide_standard,
+            in_paint_red_wide_compact,
+            in_paint_red_wide_extended,
+            in_paint_red_narrow_standard,
+            in_paint_red_narrow_compact,
+            in_paint_red_narrow_extended,
+        ).associateBy { it.key.id }
         val materials = measurements[schema.materials].value.associate { row ->
             val producer = row.get(materialFields.producer)
             val port = row.get(materialFields.input)
@@ -140,19 +153,22 @@ class RoofRedPanel : ArtistBlenderComponent<RoofRedPanelSchema>(RoofRedPanelSche
                 "Roof material $name uses a different producer revision."
             }
 
-            // Bind the original producer port and stable entity. Saved Blender names are allocated per workspace.
-            val saved = assets.materialByEntity(EntityMaterialLoadSpec(
-                ArtistValues.literal(port), ArtistValues.literal(producer.get(producerFields.component)),
-                ArtistValues.literal(1L), ArtistValues.literal("tenali.roof.material.$name"), key,
-            ))
-            require(saved.sources.single().output?.portId == name) {
+            // Inspect the exact admitted material without treating the saved shader as an owned panel material.
+            val selected = input(ports.getValue(port))
+            require(selected.sources.single().output?.portId == name) {
                 "Saved roof material for $port came from a different output."
             }
-            port to saved.single()
+            val reference = selected.single().reference as? NativeRef.Resolved
+                ?: error("Roof material $port needs its original saved Blender address.")
+            port to assets.namedMaterial(NamedMaterialLoadSpec(
+                ArtistValues.literal(port), ArtistValues.literal(BlenderNativeNames.native(reference.address, registry)),
+                ArtistValues.literal(producer.get(producerFields.component)), ArtistValues.literal(producer.get(producerFields.version)),
+                ArtistValues.literal("tenali.roof.material.$name"), key,
+            ))
         }
 
         val frames = RoofRedPanelControls(measurements, schema)
-        val timber = materials.getValue("timber")
+        val timber = materials.getValue("timber").value
         val variants = measurements.rows(schema.variants)
         val fields = schema.variantFields
         val trimFields = schema.trimFields
@@ -162,9 +178,10 @@ class RoofRedPanel : ArtistBlenderComponent<RoofRedPanelSchema>(RoofRedPanelSche
             val name = row.values[fields.name]
             val entity = row.values[fields.entity]
             require(entity == panelEntity(name) && built.add(name))
-            val paint = materials.getValue(row.values[fields.paintInput])
+            val paintSource = materials.getValue(row.values[fields.paintInput])
             val variant = frames.variant(row)
-            appearance.requireSourceGroup(paint, frames.paintingRequirement(variant))
+            appearance.requireSourceGroup(paintSource, frames.paintingRequirement(variant))
+            val paint = paintSource.value
 
             val collection = assemblies.collection(roots.getValue(name))
             assemblies.applyProperties(collection, roleProperties(
@@ -184,7 +201,7 @@ class RoofRedPanel : ArtistBlenderComponent<RoofRedPanelSchema>(RoofRedPanelSche
             for (layer in measurements[schema.trimLayers].value) {
                 val region = layer.get(trimFields.region)
                 val rail = frames.rail(variant, layer)
-                val material = materials[region] ?: paint
+                val material = materials[region]?.value ?: paint
                 val bevel = frames.bevel(layer)
                 for (side in RectangleSide.entries) {
                     val part = forms.mitredRail(rail, side).use {
