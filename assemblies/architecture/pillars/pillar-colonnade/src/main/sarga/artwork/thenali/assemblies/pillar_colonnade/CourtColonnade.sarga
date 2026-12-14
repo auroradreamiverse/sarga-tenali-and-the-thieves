@@ -1,5 +1,6 @@
 package artwork.thenali.assemblies.pillar_colonnade
 
+import artwork.thenali.assemblies.pillar.PillarSourceGeometry
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjections
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
@@ -7,8 +8,8 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.model.EntityRol
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.contracts.core.serialization.operation.CanonicalJson
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceShapeSpec
-import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.ObservationKey
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.PlacedSourceObservationSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.PlacedVerticalBoundsSpec
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedSourceLoadMode
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.ContactBandSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionBindingSpec
@@ -52,7 +53,6 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
-import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.lengthRangeBinding
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.sourceNumeric
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
@@ -61,17 +61,16 @@ import aurora.dreamiverse.sarga.libraries.components.port.model.PortContract
 import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationParameterContracts
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthRangeSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AngleVector3
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.CountComparisonSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantComparison
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantKind
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativePlacementCheck
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTransformStep
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.ObservedBoundsRequirement
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.RecipeResult
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
-import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.requireObservedBounds
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
@@ -93,8 +92,6 @@ private val ownerProperty = MetadataKey.text("aurora_component_id")
 private val sourceEntityProperty = MetadataKey.text("aurora_source_entity_id")
 private val parametersProperty = MetadataKey.text("aurora_parameters_json")
 private val world = CoordinateSpaceId("world")
-private val floorBand = ObservationKey.footprint("pillar-floor")
-private val capBand = ObservationKey.footprint("pillar-cap")
 
 /** Retain the evaluated bounds of the placed pillars as the original XYZ interval pairs in metres. */
 private object ColonnadeBoundsProperty : RolePropertyBinding("actual_bounds_xyz_m") {
@@ -211,14 +208,14 @@ class CourtColonnade : ArtistBlenderComponent<CourtColonnadeSchema>(CourtColonna
         scenes.update()
         val gallery = ColonnadeGallery(measurements, schema)
         val geometry = assets.measureSource(source, SourceGeometryObservationSpec(
-            contacts = LargeSequence.of(ContactBandSpec(floorBand, measurements[schema.sourceFloor], tolerance),
-                ContactBandSpec(capBand, measurements[schema.sourceCap], tolerance)),
+            contacts = LargeSequence.of(ContactBandSpec(PillarSourceGeometry.floor, measurements[schema.sourceFloor], tolerance),
+                ContactBandSpec(PillarSourceGeometry.cap, measurements[schema.sourceCap], tolerance)),
             heights = gallery.heights(),
         ))
 
         val eps = tolerance.value.inMeters()
-        val floor = geometry.contact(floorBand)
-        val cap = geometry.contact(capBand)
+        val floor = geometry.contact(PillarSourceGeometry.floor)
+        val cap = geometry.contact(PillarSourceGeometry.cap)
         val floorSize = measurements[schema.floorFootprint].value
         val capSize = measurements[schema.capFootprint].value
         require(listOf(
@@ -281,11 +278,11 @@ class CourtColonnade : ArtistBlenderComponent<CourtColonnadeSchema>(CourtColonna
         })
 
         val owned = assemblies.objectCounts(root)
+        val vertical = LengthRangeSpec(measurements[schema.floor], measurements[schema.cap])
         val observed = assemblies.observeInstances(placed, PlacedSourceObservationSpec(
             entityProperty, entityProperty, ".", expectedPerPlacement = count,
+            verticalBounds = PlacedVerticalBoundsSpec(vertical, tolerance),
         ))
-        val vertical = DescriptorRowAccess.value(measurements, lengthRangeBinding(from(schema.floor), from(schema.cap)))
-        requireObservedBounds(observed.bounds, ObservedBoundsRequirement.Range(Axis.Z, vertical, tolerance))
         assets.verifySavedSources(sources)
         output(out_colonnade, assemblies.finishCollection(root, observed,
             sourceRecords = sources.records, sourceGeometry = geometry, ownedCounts = owned))
