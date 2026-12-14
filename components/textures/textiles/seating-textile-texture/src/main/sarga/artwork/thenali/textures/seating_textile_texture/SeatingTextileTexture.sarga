@@ -182,7 +182,6 @@ class SeatingTextileTexture : ArtistBlenderComponent<SeatingTextileTextureSchema
         }
         require(photos.keys == sourceByKey.keys)
         val variants = measurements[schema.variants].value
-        val rows = measurements.rows(schema.variants)
         val fields = schema.variantFields
         val context = DescriptorRowAccess.context(measurements)
         val storage = requireNotNull(context.storage)
@@ -222,19 +221,7 @@ class SeatingTextileTexture : ArtistBlenderComponent<SeatingTextileTextureSchema
                 ))
             }
 
-            val measured = rows[index]
-            val properties = mutableListOf(
-                snapshotProperty("variant_parameters_json", measured.snapshot(ConfigurationFormat.JSONSortedKeys)),
-                property("physical_repeat_m", NativeMetadataType.encodedField(fields.repeat, ConfigurationFormat.JSON),
-                    measured.binding(fields.repeat)),
-                property("weave_pitch_m", NativeMetadataType.encodedField(fields.weavePitch, ConfigurationFormat.JSON),
-                    measured.binding(fields.weavePitch)),
-            )
-            if (macro != null) {
-                properties += property("macro_physical_repeat_m",
-                    NativeMetadataType.encodedField(fields.macroRepeat, ConfigurationFormat.JSON), measured.binding(fields.macroRepeat))
-            }
-            output(finish.output, realizeTexture(recipe, finish.group, roleProperties(*properties.toTypedArray())))
+            output(finish.output, realizeTexture(recipe, finish.group))
         }
 
         // The two side-chair variants share one native original, as in the Blender source.
@@ -264,6 +251,10 @@ class SeatingTextileTexture : ArtistBlenderComponent<SeatingTextileTextureSchema
     private fun finish(name: String, sourceKey: String, macroKey: String? = null): SeatingFinish {
         val source = sourceByKey.getValue(sourceKey)
         val entity = "$seatingEntity.$name"
+        val fields = schema.variantFields
+        val macroProperties: Array<RolePropertyBinding> = if (macroKey == null) emptyArray() else arrayOf(
+            measuredProperty("macro_physical_repeat_m", name, fields.macroRepeat),
+        )
         val group = role(name, roleRow(constant(entity), constant(name), roleProperties(
             property("aurora_component_id", NativeMetadataType.Text, constant(seatingTextileId)),
             property("aurora_component_type", NativeMetadataType.Text, constant("texture")),
@@ -272,6 +263,10 @@ class SeatingTextileTexture : ArtistBlenderComponent<SeatingTextileTextureSchema
             property("aurora_sockets_json", NativeMetadataType.encodedField(schema.channels, ConfigurationFormat.JSON),
                 from(schema.channels)),
             parameters,
+            variantSnapshot(name),
+            measuredProperty("physical_repeat_m", name, fields.repeat),
+            measuredProperty("weave_pitch_m", name, fields.weavePitch),
+            *macroProperties,
         )))
         val photo = role("$name-original", "Seating immutable reference $sourceKey", roleProperties(
             property("source_relative_path", NativeMetadataType.Text, constant(source.path)),
@@ -303,15 +298,18 @@ class SeatingTextileTexture : ArtistBlenderComponent<SeatingTextileTextureSchema
         property: String, variant: String,
         field: SchemaField<T>,
     ) = object : RolePropertyBinding(property) {
-        override fun resolve(values: Measurements, result: RecipeResult<*, *>?): NativeMetadataProperty {
-            val rows = values.rows(schema.variants)
-            val variants = values[schema.variants].value
-            val index = variants.indices.single {
-                variants[it].get(schema.variantFields.name) == variant
-            }
-            return property(this.name, NativeMetadataType.encodedField(field, ConfigurationFormat.JSON),
-                rows[index].binding(field)).resolve(values, result)
-        }
+        override fun resolve(values: Measurements, result: RecipeResult<*, *>?): NativeMetadataProperty =
+            property(this.name, NativeMetadataType.encodedField(field, ConfigurationFormat.JSON),
+                variantRow(values, variant).binding(field)).resolve(values, result)
+    }
+
+    private fun variantRow(values: Measurements, variant: String) =
+        values.rows(schema.variants).single { it.values.get(schema.variantFields.name) == variant }
+
+    private fun variantSnapshot(variant: String) = object : RolePropertyBinding("variant_parameters_json") {
+        override fun resolve(values: Measurements, result: RecipeResult<*, *>?): NativeMetadataProperty =
+            snapshotProperty(name, variantRow(values, variant).snapshot(ConfigurationFormat.JSONSortedKeys))
+                .resolve(values, result)
     }
 
     /**
