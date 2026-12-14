@@ -9,6 +9,7 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.author
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.MapType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
@@ -228,6 +229,62 @@ class GeneralSeatingClothUv : ConfigurationSchema() {
     }
 }
 
+/** One published gallery contact frame and its original occupied footprint in the full court. */
+class GeneralSeatingPlacement : ConfigurationSchema() {
+    val id = required("id", text)
+    val side = required("side", text)
+    val translation = required("translation_xyz_m", metricTriple)
+    val rotation = required("rotation_xyz_deg", ListType(degrees, minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", basis)
+    val worldXBounds = required("world_x_bounds_m", metricPair)
+    val worldYBounds = required("world_y_bounds_m", metricPair)
+}
+
+/** The authored placement handoff used by the furniture assembly to preserve all eight gallery sections. */
+class GeneralSeatingPlacementInterface : ConfigurationSchema() {
+    val owner = required("placement_owner", text)
+    val publicStripOwner = required("source_public_strip_owner", text)
+    val colonnadeOwner = required("source_colonnade_owner", text)
+    val geometryPolicy = required("source_geometry_policy", text)
+    val sections = required("sections_count", count)
+    val sectionsPerSide = required("sections_per_side", count)
+    val seatsPerSection = required("seats_per_section", count)
+    val seatsTotal = required("court_general_seats_total", count)
+    val instances = required("instances", ListType(RecordType(GeneralSeatingPlacement::class), minimum = 1L))
+    val pillarAxes = required("pillar_axes_x_m", metricPair)
+    val pillarStations = required("pillar_stations_y_m", ListType(metres, minimum = 1L))
+    val publicStripBounds = required("public_strip_bounds_xyz_m", ListType(metricTriple, minimum = 2L, maximum = 2L))
+    val accessAisleRanges = required("front_access_aisle_x_ranges_m", ListType(metricPair, minimum = 1L))
+    val aisleWidth = required("aisle_width_m", metres)
+    val bufferWidth = required("aisle_to_gallery_buffer_m", metres)
+    val depth = required("gallery_depth_m", metres)
+    val publicStripWidth = required("public_strip_width_m", metres)
+    val sectionGaps = required("section_gaps_y_m", ListType(metres, minimum = 1L))
+    val pillarFaceClearances = required("gallery_end_to_corresponding_nominal_pillar_face_y_clear_m",
+        ListType(metres, minimum = 1L))
+    val minimumColumnFaceClearance = required("minimum_column_face_y_clear_m", metres)
+    val minimumOuterClearance = required("minimum_gallery_to_nominal_pillar_outer_x_clear_m", metres)
+    val publicStripYRange = required("front_rear_public_strip_y_range_m", metricPair)
+    val originPolicy = required("origin_frame_policy", text)
+    val placementRefinement = required("placement_refinement", text)
+}
+
+/** Approved elevation reference and the original pixel observations retained in the parameters snapshot. */
+class GeneralSeatingElevationReview : ConfigurationSchema() {
+    private val pixels = ListType(scalar, minimum = 2L, maximum = 2L)
+
+    val authority = required("final_authority", RecordType(GeneralSeatingReference::class))
+    val context = required("verified_read_only_context", text)
+    val camera = required("camera_position_xyz_m", metricTriple)
+    val focalLength = required("focal_length_px", scalar)
+    val principal = required("principal_xy_px", pixels)
+    val earlierCrest = required("earlier_actual_back_row_crest_y_px_range", pixels)
+    val approvedReading = required("approved_overview_gallery_upper_red_and_crest_reading_y_px_range", pixels)
+    val stoneTop = required("selected_stone_top_z_m", metres)
+    val wholeTop = required("selected_whole_top_z_m", metres)
+    val reason = required("reason", text)
+}
+
 /** Retains the gallery measurements, the native material bindings and the original source evidence. */
 class GeneralSeatingSchema : ConfigurationSchema() {
     private val values = scope("values")
@@ -270,15 +327,28 @@ class GeneralSeatingSchema : ConfigurationSchema() {
     internal val clothUvPolicyFields get() = clothUvPolicyType.schema
     val clothUvPolicy = values.required("cloth_uv_policy", clothUvPolicyType)
 
+    // The full measurement snapshot is also consumed by the saved-workspace and furniture assemblies.
+    val units = values.required("units", MapType(text))
+    val origin = values.required("origin_axes", text)
+    val overallSize = values.required("overall_width_depth_height_m", metricTriple)
+    val seatsPerBank = values.required("seats_per_side_bank_per_tier", count)
+    val seatPitch = values.required("seat_pitch_m", metres)
+    val aisleEdgeGap = values.required("chair_to_aisle_edge_gap_m", metres)
+    val sectionEdgeGap = values.required("chair_to_section_outer_edge_gap_m", metres)
+    val frontClearance = values.required("row_front_floor_clear_depth_m", metres)
+    val rearClearance = values.required("row_rear_chair_edge_clear_m", metres)
+    val materialRegions = values.required("material_regions", MapType(text))
+    val sectionRule = values.required("whole_object_rule", text)
+    val visualAuthority = values.required("visual_authority", text)
+    val materialOwnership = values.required("material_ownership", text)
+    val dimensionRefinement = values.required("visual_dimension_refinement", text)
+    val elevationReview = values.required("overview_elevation_refinement", RecordType(GeneralSeatingElevationReview::class))
+    val joineryRefinement = values.required("chair_joinery_surface_refinement", text)
+    val placement = values.required("placement_interface", RecordType(GeneralSeatingPlacementInterface::class))
+    val placementRule = values.required("placement_interface_rule", text)
+
     init {
         metadata("schema_version", "measurement_id", "component")
-        values.metadata(
-            "units", "origin_axes", "overall_width_depth_height_m", "seats_per_side_bank_per_tier", "seat_pitch_m",
-            "chair_to_aisle_edge_gap_m", "chair_to_section_outer_edge_gap_m", "row_front_floor_clear_depth_m",
-            "row_rear_chair_edge_clear_m", "material_regions", "whole_object_rule", "visual_authority", "material_ownership",
-            "visual_dimension_refinement", "overview_elevation_refinement", "chair_joinery_surface_refinement",
-            "placement_interface", "placement_interface_rule",
-        )
         constructionValues("values")
     }
 
