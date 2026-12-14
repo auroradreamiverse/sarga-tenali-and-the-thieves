@@ -79,9 +79,6 @@ class Lamps : ArtistBlenderComponent<CourtLampMeasurements>(CourtLampMeasurement
 
     private val parameters = snapshot("aurora_parameters_json", "/values")
     private val placement = snapshot("placement_interface_json", "/values/placement_interface")
-    private val variants = CourtLampOutput.entries.associateWith { variant ->
-        snapshot("actual_variant_geometry_json", "/values/variants/${variant.ordinal}")
-    }
 
     /**
      * Admit the exact source imagery and saved material occurrences before
@@ -146,7 +143,12 @@ class Lamps : ArtistBlenderComponent<CourtLampMeasurements>(CourtLampMeasurement
             ConfigurationFormat.JSONSortedKeys,
         )
 
+        val variantRows = measurements.rows(schema.variants).associateBy { it.values[schema.variantFields.id] }
         for ((variant, port) in outputs) {
+            val variantSnapshot = snapshotProperty(
+                "actual_variant_geometry_json",
+                variantRows.getValue(variant.portId).snapshot(ConfigurationFormat.JSONSortedKeys),
+            )
             val layout = CourtLampLayout(measurements, schema, variant)
             val root = assemblies.collection(roots.getValue(variant))
             val origin = when (variant) {
@@ -164,7 +166,7 @@ class Lamps : ArtistBlenderComponent<CourtLampMeasurements>(CourtLampMeasurement
                 property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
                 property("actual_unlit_static_lamp", NativeMetadataType.Boolean, constant(true)),
                 property("actual_floor_or_ceiling_origin", NativeMetadataType.Text, constant(origin)),
-                parameters, this@Lamps.placement, variants.getValue(variant), sourceRecords,
+                parameters, this@Lamps.placement, variantSnapshot, sourceRecords,
             ))
 
             val geometry = CourtLampNativeParts(this, schema, root, layout, members.getValue(variant), materials)
