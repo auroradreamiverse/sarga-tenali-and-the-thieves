@@ -17,6 +17,7 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldDomain
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ClampFieldSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ColourMixMethod
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
@@ -112,11 +113,17 @@ internal fun seatingUpholsterySurface(
             region.get(regionKeys.priest).value == 1.0 && region.get(regionKeys.minimum).value == 0.0 &&
             region.get(regionKeys.maximum).value == 1.0)
 
-        // Both dye and cloth signals use the same clamped geometry attribute in the shared material.
-        val selector = fields.clamp(fields.attribute(AttributeFieldSpec(
+        // The shared material uses the original native Clamp before selecting both dye and cloth.
+        // Its scalar geometry attribute samples the shading point independently of the cloth UVs.
+        val regionFactor = fields.attribute(AttributeFieldSpec(
             ArtistValues.literal(region.get(regionKeys.attribute)), ShaderFieldOutput.Scalar,
             AttributeFieldDomain.Geometry, AttributeOutput.Factor,
-        )), scalar(region.get(regionKeys.minimum).value), scalar(region.get(regionKeys.maximum).value))
+        ))
+        val selector = fields.clamp(ClampFieldSpec(
+            ShaderValue.Link(regionFactor),
+            ShaderValue.Literal(scalar(region.get(regionKeys.minimum).value)),
+            ShaderValue.Literal(scalar(region.get(regionKeys.maximum).value)),
+        ))
         val priest = response(secondary, "Saved Priest lotus Texture",
             surface.get(keys.secondaryMotif).value, surface.get(keys.secondaryContrast).value, surface.get(keys.secondaryFibre).value)
         val secondDye = seatingUpholsteryColour(surface.get(keys.secondaryColour))
