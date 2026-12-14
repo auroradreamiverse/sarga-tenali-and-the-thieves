@@ -1,5 +1,6 @@
 package artwork.thenali.models.entry_wall_trim
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
@@ -70,12 +71,16 @@ internal class TrimArtwork(
     /** Preserve each admitted member name and its original insertion order after full exclusions. */
     suspend fun realize() {
         val declared = family.resolve(values)
-        for ((ordinal, part) in layout.parts.withIndex()) create(part, ordinal.toLong())
+        val members = layout.parts.mapIndexed { ordinal, part -> create(part, ordinal.toLong()) }
+
+        // The exclusion count belongs to the actual owning collection, so link all authored members before cutting.
+        art.scenes.update()
+        for ((target, controls) in members) finish(target, controls)
 
         check(declared.rows.count == layout.parts.size.toLong()) { "Trim role rows changed during realization." }
     }
 
-    private suspend fun create(part: TrimPart, ordinal: Long) {
+    private suspend fun create(part: TrimPart, ordinal: Long): Pair<ArtworkObject, MeshXzFinishSpec> {
         val raw = part.mesh()
         val mesh = meshData(storage, trimSpace) {
             vertices(raw.vertices.size.toLong()) { index ->
@@ -125,9 +130,12 @@ internal class TrimArtwork(
         val finish = MeshXzFinishSpec(part.exclusions.map {
             MeshXzExclusion(Length.meters(it.left), Length.meters(it.right), Length.meters(it.bottom), Length.meters(it.top))
         }, depth, tolerance, projection, faceValues, part.smooth, offset, count, resetMaterialSlots)
+        return target to finish
+    }
 
+    private suspend fun finish(target: ArtworkObject, finish: MeshXzFinishSpec) {
         // All three source BMesh operations run on the same live mesh before the first exact cut.
-        art.details.editOwnedGeometry(SpecList.of(target), OwnedNativeGeometryPlan { builder, origin, targets, coordinates ->
+        art.details.editOwnedGeometry(SpecList.of(target), OwnedNativeGeometryPlan.withMaterialSlots { builder, origin, targets, coordinates ->
             val member = targets.single()
             val weld = NativeCoordinates.writeLength(Length.meters(trimWeldMetres), coordinates)
             val dissolve = NativeCoordinates.writeLength(Length.meters(1e-10), coordinates)
