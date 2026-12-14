@@ -1,5 +1,7 @@
 package artwork.thenali.materials.seating_gem_material
 
+import artwork.thenali.workspaces.CourtMaterialBinding
+import artwork.thenali.workspaces.bindCourtMaterials
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
@@ -11,7 +13,6 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Emi
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialEditCopy
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialEditSpec
-import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ResolvedMaterialAppearance
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SheenSpec
@@ -20,14 +21,9 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Vol
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedMaterialBindingSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.VerifiedNamedMaterialLoadSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecord
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.PrincipledBsdf
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
@@ -41,8 +37,6 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
@@ -121,24 +115,22 @@ class SeatingGemMaterial : ArtistBlenderComponent<SeatingGemMaterialSchema>(Seat
         require(sourceRows.map { it.values[sourceFields.input] } == componentInputs.keys.toList()) {
             "The seating gem sources must retain their original emerald, ruby and pearl order."
         }
-        val entityKey = NativePropertyKeys.create(MaterialTypes.descriptor)
-            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val sources = sourceRows.associateBy { it.values[sourceFields.input] }
-        val admitted = assets.verifiedNamedMaterials(LargeSequence.inline(sourceRows.map { row ->
-            val input = DescriptorRowAccess.value(values, row.binding(sourceFields.input))
-            val output = DescriptorRowAccess.value(values, row.binding(sourceFields.output))
-            VerifiedMaterialBindingSpec(ArtistValues.literal(input.value), VerifiedNamedMaterialLoadSpec(
-                input, output,
-                DescriptorRowAccess.value(values, row.binding(sourceFields.component)),
-                DescriptorRowAccess.value(values, row.binding(sourceFields.version)),
-                output,
-                DescriptorRowAccess.value(values, row.binding(sourceFields.entity)),
-                DescriptorRowAccess.value(values, row.binding(sourceFields.parameterDigest)),
-                entityKey, parametersKey,
-            ))
-        }))
-        val provenance = resultProperty("aurora_source_artifacts_json", admitted.records,
-            NativeMetadataType.admittedArtifactRecords<SourceArtifactRecord>(ConfigurationFormat.JSONSortedKeys))
+        // The declared producer port and original entity select the saved shader.
+        // Compare its canonical measurement digest before copying the editable graph.
+        val bindings = sourceRows.map { row ->
+            val source = row.values
+            CourtMaterialBinding(
+                source[sourceFields.input],
+                source[sourceFields.input],
+                source[sourceFields.component],
+                source[sourceFields.version],
+                source[sourceFields.output],
+                source[sourceFields.entity],
+                source[sourceFields.parameterDigest],
+            )
+        }
+        val sources = bindings.associateBy { it.input }
+        val (admitted, provenance) = bindCourtMaterials(bindings, componentInputs.mapValues { it.value.key })
         val fields = schema.surfaceFields
         val surfaces = values.rows(schema.surfaces)
         require(surfaces.map { it.values[fields.name] } == this@SeatingGemMaterial.roles.keys.toList()) {
@@ -152,7 +144,7 @@ class SeatingGemMaterial : ArtistBlenderComponent<SeatingGemMaterialSchema>(Seat
             val name = surface[fields.name]
             val sourceName = surface[fields.source]
             require(sourceNames.getValue(name) == sourceName && surface[fields.entity] == "$seatingEntity.$name")
-            val original = admitted.material(sourceName).single()
+            val original = admitted.getValue(sourceName)
             val oldGraph = (original.descriptor.appearance as? ResolvedMaterialAppearance.Surface)?.graph
                 ?: error("The selected $sourceName does not publish an editable surface.")
             val principled = oldGraph.nodes.filterIsInstance<PrincipledBsdf>().single()
@@ -172,7 +164,7 @@ class SeatingGemMaterial : ArtistBlenderComponent<SeatingGemMaterialSchema>(Seat
                 principledName = ArtistValues.literal("Measured $name"),
                 absorptionName = if (density > 0.0) ArtistValues.literal("Owned measured gem absorption") else null,
             ))
-            val origin = sources.getValue(sourceName).values[sourceFields.entity]
+            val origin = sources.getValue(sourceName).entity
             val material = materialize(
                 edit,
                 this@SeatingGemMaterial.roles.getValue(name),
