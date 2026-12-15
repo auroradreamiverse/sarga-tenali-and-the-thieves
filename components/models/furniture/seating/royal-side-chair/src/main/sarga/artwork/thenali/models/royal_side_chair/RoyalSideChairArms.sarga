@@ -1,6 +1,7 @@
 package artwork.thenali.models.royal_side_chair
 
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
@@ -295,8 +296,7 @@ private fun Vec3.storedCross(other: Vec3) = Vec3(
 private class RoyalSideChairArmFitting(private val plan: BlenderScriptPlan.Builder, private val origin: BlenderScriptOrigin) {
     private val native = SideChairNativeCalls(plan, origin)
 
-    fun volute(cap: BlenderScriptRef<*>, tube: BlenderScriptRef<*>, sign: Int, lift: Double) = with(native) {
-        updateView()
+    fun volute(cap: BlenderScriptRef<*>, tube: BlenderScriptRef<*>, sign: Int, lift: Double) = withEvaluatedSupport(cap) {
         val direction = vector(Vec3(-sign.toDouble(), 0.0, 0.0))
         val spline = item(read(mesh(tube), "splines"), 0)
         plan.forEachApi(origin, read(spline, "points")) { point ->
@@ -310,8 +310,7 @@ private class RoyalSideChairArmFitting(private val plan: BlenderScriptPlan.Build
         }
     }
 
-    fun leaf(support: BlenderScriptRef<*>, leaf: BlenderScriptRef<*>, x: Double, z: Double, embed: Double) = with(native) {
-        updateView()
+    fun leaf(support: BlenderScriptRef<*>, leaf: BlenderScriptRef<*>, x: Double, z: Double, embed: Double) = withEvaluatedSupport(support) {
         val direction = vector(Vec3(0.0, -1.0, 0.0))
         val root = ray(support, vector(Vec3(x, 2.0, z)), direction, 4.0, "The measured priest arm leaf has no support root")
         val centre = vector(number(x), ref(call(read(item(root, 1), "y"), "__sub__", number(embed))), number(z))
@@ -345,8 +344,24 @@ private class RoyalSideChairArmFitting(private val plan: BlenderScriptPlan.Build
         cast
     }
 
-    private fun updateView() = with(native) {
+    /**
+     * The original builder links these supports before it casts against them.
+     * Owned meshes can reach the editing plan before their final assembly link,
+     * so admit the support to the active view layer for the duration of the fit.
+     */
+    private fun withEvaluatedSupport(target: BlenderScriptRef<*>, edit: SideChairNativeCalls.() -> Unit) = with(native) {
         val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
-        call(read(context, "view_layer"), "update")
+        val viewLayer = read(context, "view_layer")
+        val visible = call(read(viewLayer, "objects"), "__contains__", ref(read(target, "name")))
+        val sceneObjects = read(read(read(context, "scene"), "collection"), "objects")
+
+        plan.withApiScope(origin, builtin(BlenderScriptApiBuiltin.CleanupStack)) { cleanup ->
+            whenApi(origin, call(visible, "__eq__", bool(false))) {
+                call(sceneObjects, "link", ref(target))
+                call(cleanup, "callback", ref(read(sceneObjects, "unlink")), ref(target))
+            }
+            call(viewLayer, "update")
+            edit()
+        }
     }
 }
