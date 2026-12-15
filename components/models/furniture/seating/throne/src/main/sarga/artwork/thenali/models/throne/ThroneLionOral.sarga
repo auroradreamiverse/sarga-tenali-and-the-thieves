@@ -175,7 +175,7 @@ internal class ThroneLionOral(
         val target = stock.ellipsoid("$name.ear_cup_$index", Vec3(x, 0.0, z), radius)
         val cutName = "$name.inner_ear_$index"
         val tool = stock.ellipsoid(cutName, Vec3(x, 0.0, z), vector(row.get(k.inner)))
-        native(listOf(head, target, tool)) { refs ->
+        native(listOf(head, target, tool), supportCount = 1) { refs ->
             val owner = refs[0]
             val cup = refs[1]
             val cutter = refs[2]
@@ -281,7 +281,7 @@ internal class ThroneLionOral(
         val fraction = fit.get(fk.fraction).value
         val clearance = fit.get(fk.clearance).inMeters()
         val tooth = stock.blankMesh("$name.fang_$index", material)
-        native(listOf(head, tooth)) { refs ->
+        native(listOf(head, tooth), supportCount = 1) { refs ->
             val owner = refs[0]
             val part = refs[1]
             val face = ThroneFaceNative(this)
@@ -337,10 +337,19 @@ internal class ThroneLionOral(
     private fun ThroneNativeApi.clamp(value: BlenderScriptRef<*>) =
         builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(builtin(BlenderScriptApiBuiltin.Min, number(1.0), ref(value))))
 
-    private suspend fun native(objects: List<ArtworkObject>, write: ThroneNativeApi.(List<BlenderScriptRef<*>>) -> Unit) {
+    private suspend fun native(
+        objects: List<ArtworkObject>,
+        supportCount: Int = 0,
+        write: ThroneNativeApi.(List<BlenderScriptRef<*>>) -> Unit,
+    ) {
         art.details.editOwnedGeometry(SpecList.inline(objects), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
             require(coordinates == NativeCoordinatePolicy.Metres)
-            ThroneNativeApi(plan, origin).write(meshes)
+            val native = ThroneNativeApi(plan, origin)
+            if (supportCount == 0) {
+                native.write(meshes)
+            } else {
+                native.withEvaluatedSupports(meshes.take(supportCount)) { write(meshes) }
+            }
         })
     }
 

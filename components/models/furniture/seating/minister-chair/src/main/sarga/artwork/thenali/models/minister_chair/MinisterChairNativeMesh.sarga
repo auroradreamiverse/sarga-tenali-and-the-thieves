@@ -186,16 +186,18 @@ internal class MinisterChairNativeMesh(
 
     /** Fit the raised mesh to the original support with a negative-Y native object ray per vertex. */
     fun fit(target: BlenderScriptRef<*>, support: BlenderScriptRef<*>, rayY: Double, distance: Double, embed: Double) {
-        val surface = mesh(target)
-        val direction = vector(nativeVector(0.0, -1.0, 0.0))
-        points(surface) { point ->
-            val start = vector(ref(read(point, "x")), number(rayY), ref(read(point, "z")))
-            val ray = call(support, "ray_cast", ref(start), ref(direction), keywords = mapOf("distance" to number(distance)))
-            plan.requireApi(origin, item(ray, integer(0)), "The measured raised relief missed its native support")
-            val offset = call(read(item(ray, integer(1)), "y"), "__add__", ref(read(point, "y")))
-            write(point, "y", ref(arithmetic(offset, "__sub__", embed)))
+        withEvaluatedSupports(listOf(support)) {
+            val surface = mesh(target)
+            val direction = vector(nativeVector(0.0, -1.0, 0.0))
+            points(surface) { point ->
+                val start = vector(ref(read(point, "x")), number(rayY), ref(read(point, "z")))
+                val ray = call(support, "ray_cast", ref(start), ref(direction), keywords = mapOf("distance" to number(distance)))
+                plan.requireApi(origin, item(ray, integer(0)), "The measured raised relief missed its native support")
+                val offset = call(read(item(ray, integer(1)), "y"), "__add__", ref(read(point, "y")))
+                write(point, "y", ref(arithmetic(offset, "__sub__", embed)))
+            }
+            close(surface)
         }
-        close(surface)
     }
 
     /** Assign the geometry-owned patina without altering the admitted material. */
@@ -283,20 +285,33 @@ internal class MinisterChairNativeMesh(
         close(mesh(target))
     }
 
-    /** Evaluate an existing modifier in Blender's real view layer, then restore temporary membership. */
-    fun applyModifier(target: BlenderScriptRef<*>, modifier: BlenderScriptRef<*>) {
+    /**
+     * Make native support queries see the objects that the source builder links before fitting.
+     * The assembly publishes its own links later, so remove only the temporary scene membership.
+     */
+    fun withEvaluatedSupports(supports: List<BlenderScriptRef<*>>, edit: () -> Unit) {
         val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
         val viewLayer = read(context, "view_layer")
         val objects = read(viewLayer, "objects")
-        val visible = call(objects, "__contains__", ref(read(target, "name")))
         val sceneObjects = read(read(read(context, "scene"), "collection"), "objects")
+        val unlink = read(sceneObjects, "unlink")
         plan.withApiScope(origin, builtin(BlenderScriptApiBuiltin.CleanupStack)) { cleanup ->
-            whenApi(origin, call(visible, "__eq__", bool(false))) {
-                call(sceneObjects, "link", ref(target))
-                call(cleanup, "callback", ref(read(sceneObjects, "unlink")), ref(target))
-                call(viewLayer, "update")
+            for (support in supports) {
+                val visible = call(objects, "__contains__", ref(read(support, "name")))
+                whenApi(origin, call(visible, "__eq__", bool(false))) {
+                    call(sceneObjects, "link", ref(support))
+                    call(cleanup, "callback", ref(unlink), ref(support))
+                }
             }
-            withApiContext(origin, mapOf(BlenderScriptApiName("object") to ref(target), BlenderScriptApiName("active_object") to ref(target))) {
+            call(viewLayer, "update")
+            edit()
+        }
+    }
+
+    /** Apply a modifier using the object's actual evaluated mesh and restore membership afterwards. */
+    fun applyModifier(target: BlenderScriptRef<*>, modifier: BlenderScriptRef<*>) {
+        withEvaluatedSupports(listOf(target)) {
+            plan.withApiContext(origin, mapOf(BlenderScriptApiName("object") to ref(target), BlenderScriptApiName("active_object") to ref(target))) {
                 callApiOperator(origin, BlenderScriptApiName("object"), BlenderScriptApiName("modifier_apply"),
                     BlenderScriptApiArguments(keywords = mapOf(BlenderScriptApiName("modifier") to ref(read(modifier, "name")))))
             }

@@ -107,7 +107,7 @@ internal class ThroneJewelMounts(
             val role = requireNotNull(row.support)
             val leaf = stock.leaf(role, throneOrigin, Vec3(0.0, 0.0, 1.0), profile, leafSamples, leafAcross)
             art.topology.finishClosed(leaf, ClosedMeshFinish(weld, weld, 1e-12))
-            native(listOf(head, leaf)) { refs ->
+            native(listOf(head, leaf), supportCount = 1) { refs ->
                 val owner = refs[0]
                 val target = refs[1]
                 val (_, high) = vertexExtent(mesh(owner))
@@ -148,7 +148,7 @@ internal class ThroneJewelMounts(
         }
 
         val indexed = supports.withIndex().associate { it.value.first to it.index }
-        native(supports.map { it.second } + work.flatMap { listOf(it.cup) + it.parts }) { refs ->
+        native(supports.map { it.second } + work.flatMap { listOf(it.cup) + it.parts }, supportCount = supports.size) { refs ->
             val candidates = list(*refs.take(supports.size).map(::ref).toTypedArray())
             val operations = ThroneMountNative(this)
             var cursor = supports.size
@@ -173,7 +173,7 @@ internal class ThroneJewelMounts(
             val parts = ornament.jewel(row.name, centre, row.radii, row.material, main, rear.jewelKeys, dressed = true)
             tasks.add(ThroneSideGemWork(row, cup, parts))
         }
-        native(supports.map { it.second } + tasks.flatMap { listOf(it.cup) + it.parts }) { refs ->
+        native(supports.map { it.second } + tasks.flatMap { listOf(it.cup) + it.parts }, supportCount = supports.size) { refs ->
             val operations = ThroneMountNative(this)
             val candidates = list(*refs.take(supports.size).map(::ref).toTypedArray())
             var cursor = supports.size
@@ -315,12 +315,20 @@ internal class ThroneJewelMounts(
         else -> main to rear.jewelKeys
     }
 
-    private suspend fun native(objects: List<ArtworkObject>, write: ThroneNativeApi.(List<ThroneBlenderObjectRef>) -> Unit) {
+    private suspend fun native(
+        objects: List<ArtworkObject>,
+        supportCount: Int = 0,
+        write: ThroneNativeApi.(List<ThroneBlenderObjectRef>) -> Unit,
+    ) {
         art.details.editOwnedGeometry(SpecList.inline(objects), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
             require(coordinates == NativeCoordinatePolicy.Metres)
             val native = ThroneNativeApi(plan, origin)
-            ThroneFaceNative(native).updateView()
-            native.write(meshes)
+            if (supportCount == 0) {
+                ThroneFaceNative(native).updateView()
+                native.write(meshes)
+            } else {
+                native.withEvaluatedSupports(meshes.take(supportCount)) { write(meshes) }
+            }
         })
     }
 

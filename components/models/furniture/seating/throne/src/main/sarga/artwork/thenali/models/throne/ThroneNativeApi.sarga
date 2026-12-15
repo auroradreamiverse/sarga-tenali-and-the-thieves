@@ -31,6 +31,31 @@ internal class ThroneNativeApi(val plan: BlenderScriptPlan.Builder, val origin: 
     fun arguments(values: List<BlenderScriptApiValue>, keywords: Map<String, BlenderScriptApiValue> = emptyMap()) =
         BlenderScriptApiArguments(values, keywords.mapKeys { (key, _) -> BlenderScriptApiName(key) })
 
+    /**
+     * Admit the original supports to Blender's active view layer while a native fit reads them.
+     * Leave existing memberships intact and release introduced links even when the fit fails.
+     */
+    fun withEvaluatedSupports(supports: List<BlenderScriptRef<*>>, edit: ThroneNativeApi.() -> Unit) {
+        val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
+        val viewLayer = read(context, "view_layer")
+        val visibleObjects = read(viewLayer, "objects")
+        val sceneObjects = read(read(read(context, "scene"), "collection"), "objects")
+        val unlink = read(sceneObjects, "unlink")
+        val members = list(*supports.map(::ref).toTypedArray())
+
+        plan.withApiScope(origin, builtin(BlenderScriptApiBuiltin.CleanupStack)) { cleanup ->
+            forEachApi(origin, members) { support ->
+                val visible = call(visibleObjects, "__contains__", ref(read(support, "name")))
+                whenApi(origin, call(visible, "__eq__", bool(false))) {
+                    call(sceneObjects, "link", ref(support))
+                    call(cleanup, "callback", ref(unlink), ref(support))
+                }
+            }
+            call(viewLayer, "update")
+            edit()
+        }
+    }
+
     fun mesh(owner: BlenderScriptRef<*>) = read(owner, "data")
     fun ref(value: BlenderScriptRef<*>) = BlenderScriptApiValue.Ref(value)
     fun bool(value: Boolean) = BlenderScriptApiValue.Bool(value)

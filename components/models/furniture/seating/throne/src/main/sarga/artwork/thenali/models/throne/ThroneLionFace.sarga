@@ -107,7 +107,7 @@ internal class ThroneLionFace(
     }
 
     suspend fun build(name: String, skin: ArtworkObject, registration: ThroneRegisteredFace): ArtworkObject {
-        native(listOf(skin)) { part ->
+        native(listOf(skin), supportCount = 1) { part ->
             val head = part.single()
             ThroneFaceNative(this).begin(head)
             protectedEyes(head, registration)
@@ -118,7 +118,7 @@ internal class ThroneLionFace(
         val opened = stock.ellipsoid("$name.actual_roaring_mouth", mouth.centre, mouth.radii)
         val mouthCavity = ThroneCavity("mouth", mouth.centre.x, mouth.centre.z, mouth.radii, 0.0)
         head = cut(head, opened, "$name.actual_roaring_mouth", mouthCavity, existingY = mouth.centre.y)
-        native(listOf(head)) { refs ->
+        native(listOf(head), supportCount = 1) { refs ->
             val target = refs.single()
             set(target, text("actual_local_reference_anatomical_sculpt"), bool(true))
             set(target, text("actual_feline_head_surface"), bool(true))
@@ -213,7 +213,7 @@ internal class ThroneLionFace(
             val cutName = "$name.true_whisker_follicle_$index"
             val cutter = stock.ellipsoid(cutName, Vec3(x, 0.0, z), cavity.radii)
             head = cut(head, cutter, cutName, cavity)
-            native(listOf(head)) { refs ->
+            native(listOf(head), supportCount = 1) { refs ->
                 val fit = ThroneFaceNative(this)
                 fit.updateView()
                 val contact = fit.requireFront(refs.single(), x, z, "Shallow follicle must retain the actual closed skin beneath its cut")
@@ -249,7 +249,7 @@ internal class ThroneLionFace(
             face.beforeUnion(refs[0], refs[1])
         }
         val result = union(head, part, "Actual rounded natural nasal union", nativeSolver(nose.get(keys.solver)))
-        native(listOf(result)) { refs ->
+        native(listOf(result), supportCount = 1) { refs ->
             val target = refs.single()
             ThroneFaceNative(this).afterUnion(target, unionLoss, nose.get(keys.overlap).value)
             set(target, text("actual_single_natural_nasal_solid"), bool(true))
@@ -271,7 +271,7 @@ internal class ThroneLionFace(
                     relative[1L].inMeters() + registration.skin.eyeZ, factors[index].value)
             }
             val part = stock.blankMesh("$name.temporary_anatomical_brow_$side")
-            native(listOf(head, part)) { refs ->
+            native(listOf(head, part), supportCount = 1) { refs ->
                 val fit = ThroneFaceNative(this)
                 fit.fittedBrow(refs[0], refs[1], points, brow.get(k.radius).inMeters(), brow.get(k.normalLift).inMeters(),
                     brow.get(k.embed).inMeters(), curve, brow.get(k.weld).inMeters())
@@ -291,7 +291,7 @@ internal class ThroneLionFace(
         head: ArtworkObject, cutter: ArtworkObject, name: String, cavity: ThroneCavity,
         existingY: Double? = null, contactZ: Double = cavity.z,
     ): ArtworkObject {
-        native(listOf(head, cutter)) { refs ->
+        native(listOf(head, cutter), supportCount = 1) { refs ->
             val fit = ThroneFaceNative(this)
             val target = refs[0]
             val tool = refs[1]
@@ -308,7 +308,7 @@ internal class ThroneLionFace(
             fit.beforeCut(target, tool, cavity.x, cavity.z, cavity.radii, samplesX, samplesZ, margin)
         }
         val result = art.solids.difference(head, cutter, differenceSpec("Closed anatomical difference $name", solver)).singleObject()
-        native(listOf(result)) { refs -> ThroneFaceNative(this).afterCut(refs.single(), minimum, roundoff, rayTolerance) }
+        native(listOf(result), supportCount = 1) { refs -> ThroneFaceNative(this).afterCut(refs.single(), minimum, roundoff, rayTolerance) }
         return result
     }
 
@@ -403,10 +403,19 @@ internal class ThroneLionFace(
         }
     }
 
-    private suspend fun native(objects: List<ArtworkObject>, write: ThroneNativeApi.(List<BlenderScriptRef<*>>) -> Unit) {
+    private suspend fun native(
+        objects: List<ArtworkObject>,
+        supportCount: Int = 0,
+        write: ThroneNativeApi.(List<BlenderScriptRef<*>>) -> Unit,
+    ) {
         art.details.editOwnedGeometry(SpecList.inline(objects), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
             require(coordinates == NativeCoordinatePolicy.Metres)
-            ThroneNativeApi(plan, origin).write(meshes)
+            val native = ThroneNativeApi(plan, origin)
+            if (supportCount == 0) {
+                native.write(meshes)
+            } else {
+                native.withEvaluatedSupports(meshes.take(supportCount)) { write(meshes) }
+            }
         })
     }
 
