@@ -20,6 +20,14 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.model.Configu
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 
+/** Apply the measured eye yaw to the mesh that Blender produced after cutting the iris. */
+internal suspend fun BlenderArtwork.rotateGuardianEye(eye: ArtworkObject, centre: GuardianVector, radians: Double) {
+    details.editOwnedGeometry(LargeSequence.of(eye)) { builder, origin, selected, coordinates ->
+        require(coordinates == NativeCoordinatePolicy.Metres)
+        GuardianNativeGeometry(builder, origin).rotateEye(selected.single(), centre, radians)
+    }
+}
+
 /** Measurements for one closed swept lock, in the source's anatomical coordinate frame. */
 private data class ManeGuide(
     val points: List<GuardianVector>,
@@ -131,6 +139,23 @@ internal suspend fun BlenderArtwork.carveGuardianCreases(body: ArtworkObject, pr
  */
 private class GuardianNativeGeometry(plan: BlenderScriptPlan.Builder, origin: BlenderScriptOrigin) :
     GuardianNativeCalls(plan, origin) {
+    /** Rotate around the globe centre using Blender's translation, rotation and mesh operations. */
+    fun rotateEye(eye: BlenderScriptRef<BlenderScriptValue.Object>, centre: GuardianVector, radians: Double) {
+        fun translation(point: GuardianVector) = plan.callApi(
+            origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation"), arguments(ref(vector(point))),
+        )
+
+        val toCentre = translation(centre)
+        val rotation = plan.callApi(
+            origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Rotation"),
+            arguments(number(radians), integer(4), text("Z")),
+        )
+        val fromCentre = translation(GuardianVector(-centre.x, -centre.y, -centre.z))
+        val rotated = call(toCentre, "__matmul__", ref(rotation))
+        val aroundCentre = call(rotated, "__matmul__", ref(fromCentre))
+        call(read(eye, "data"), "transform", ref(aroundCentre))
+    }
+
     fun project(body: BlenderScriptRef<BlenderScriptValue.Object>, locks: List<BlenderScriptRef<BlenderScriptValue.Object>>,
         guides: List<ManeGuide>, across: Int, distance: Double, limit: Double, offset: Double) {
         val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))

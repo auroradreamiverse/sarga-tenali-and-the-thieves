@@ -9,7 +9,6 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Art
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TransformBakeSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeasuredEdgeFinishSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
@@ -22,14 +21,10 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authorin
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * Realizes the pieces that the original builder places before the projected mane,
@@ -83,7 +78,8 @@ internal class RoyalStageGuardianConstruction(
             val pupil = ellipsoid(roles.pupils, i, centre + GuardianVector(0.0, -radii[1], 0.0), List(3) { pupilRadius })
             val suffix = i.toString().padStart(2, '0')
             val carved = cut(eye, pupil, "$prefix.pupil_$suffix")
-            detail += bakeLocalRotation(carved, centre, source.get(fields.eyeYaw)[i].inRadians())
+            art.rotateGuardianEye(carved, centre, source.get(fields.eyeYaw)[i].inRadians())
+            detail += carved
         }
         val fangs = source.get(fields.fangs)
         for (i in 0L until fangs.count) {
@@ -142,21 +138,6 @@ internal class RoyalStageGuardianConstruction(
         art.solids.difference(target, cutter, BooleanDifferenceSpec(
             ArtistValues.literal(name), NativeBooleanSolver.Exact, ModifierDisposition.Apply, DifferenceOperandDisposal.ObjectOnlyUnlink,
         )).singleObject()
-
-    private suspend fun bakeLocalRotation(body: ArtworkObject, origin: GuardianVector, radians: Double): ArtworkObject {
-        val c = cos(radians.toFloat())
-        val s = sin(radians.toFloat())
-        val tx = origin.x - (origin.x * c - origin.y * s)
-        val ty = origin.y - (origin.x * s + origin.y * c)
-        val matrix = Affine3.rowMajor(world, world, listOf(
-            c.toDouble(), -s.toDouble(), 0.0, tx.toDouble(),
-            s.toDouble(), c.toDouble(), 0.0, ty.toDouble(),
-            0.0, 0.0, 1.0, 0.0,
-            0.0, 0.0, 0.0, 1.0,
-        ))
-        art.placements.apply(body, PlacementSpec.DeclaredMatrix(ArtistValues.literal(matrix, Types.affine3, registry, context)))
-        return art.transforms.bake(body, TransformBakeSpec.LocationAndRotation).objects.single()
-    }
 
     private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
     private fun point(value: GuardianVector) = ArtistValues.literal(value.point(world), Types.point3, registry, context)
