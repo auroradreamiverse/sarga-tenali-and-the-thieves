@@ -70,10 +70,11 @@ import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationPara
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AngleVector3
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTranslationSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantComparison
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativePlacementCheck
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTransformStep
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementMethod
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
@@ -326,12 +327,18 @@ class EntryWall : ArtistBlenderComponent<EntryWallSchema>(EntryWallSchema::class
     private fun pose(values: Measurements, origin: Point3, rotation: ScalarVector3): PlacementSpec {
         val context = DescriptorRowAccess.context(values)
         val registry = requireNotNull(context.registry)
-        return PlacementSpec.SavedRigid(SavedRigidPlacementSpec(
-            NativeTranslationSpec.Single(ArtistValues.literal(origin, Types.point3, registry, context)),
-            ArtistValues.literal(AngleVector3(rotation, AngleUnit.DEGREE), Types.angleVector3, registry, context),
-            ArtistValues.literal(ScalarVector3(1.0, 1.0, 1.0), Types.scalarVector3, registry, context),
-            determinantTolerance = ArtistValues.literal(FiniteScalar(0.00001), Types.finiteScalar, registry, context),
-            method = ArtistValues.literal(SavedRigidPlacementMethod.NativeTranslationEulerXYZV1),
-        ))
+        val translation = ArtistValues.literal(origin, Types.point3, registry, context)
+        val euler = ArtistValues.literal(AngleVector3(rotation, AngleUnit.DEGREE), Types.angleVector3, registry, context)
+        val properBasis = NativePlacementCheck.Determinant(
+            NativeDeterminantKind.Basis3,
+            ArtistValues.literal(FiniteScalar(1.0), Types.finiteScalar, registry, context),
+            ArtistValues.literal(FiniteScalar(0.00001), Types.finiteScalar, registry, context),
+            NativeDeterminantComparison.RejectOnlyGreaterV1,
+        )
+
+        return PlacementSpec.NativeChain(LargeSequence.of(
+            NativeTransformStep.Translation(translation),
+            NativeTransformStep.EulerXYZ(euler),
+        )).withNativeChecks(LargeSequence.of(properBasis))
     }
 }
