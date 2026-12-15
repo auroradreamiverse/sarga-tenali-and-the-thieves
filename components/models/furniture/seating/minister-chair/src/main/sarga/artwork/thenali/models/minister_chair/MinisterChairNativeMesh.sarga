@@ -112,6 +112,36 @@ internal class MinisterChairNativeMesh(
         }
     }
 
+    /**
+     * Recreate the padding prism using the source's native face insertion order.
+     * Blender derives the edges from the original polygon loops before orienting
+     * the faces. The evaluated braid support uses the resulting triangulation.
+     */
+    fun sourcePaddingPrism(mesh: BlenderScriptRef<*>) {
+        val vertices = builtin(BlenderScriptApiBuiltin.List)
+        forEachApi(origin, read(mesh, "vertices")) { vertex ->
+            call(vertices, "append", ref(call(read(vertex, "co"), "copy")))
+        }
+
+        val faces = builtin(BlenderScriptApiBuiltin.List)
+        forEachApi(origin, read(mesh, "polygons")) { polygon ->
+            val corners = builtin(BlenderScriptApiBuiltin.Tuple, ref(read(polygon, "vertices")))
+            call(faces, "append", ref(corners))
+        }
+
+        val edges = builtin(BlenderScriptApiBuiltin.List)
+        call(mesh, "clear_geometry")
+        call(mesh, "from_pydata", ref(vertices), ref(edges), ref(faces))
+        call(mesh, "update")
+
+        plan.withApiBMesh(origin) { body ->
+            call(body, "from_mesh", ref(mesh))
+            op(body, "recalc_face_normals", "faces" to ref(asList(read(body, "faces"))))
+            call(body, "to_mesh", ref(mesh))
+        }
+        call(mesh, "update")
+    }
+
     /** Repeat the source's actual BMesh weld, degeneracy removal and winding. */
     fun close(mesh: BlenderScriptRef<*>) {
         plan.withApiBMesh(origin) { body ->
@@ -390,6 +420,9 @@ internal suspend fun BlenderArtwork.finishMinisterChairPart(
         val native = MinisterChairNativeMesh(builder, origin, coordinates)
         val objectRef = meshes.single()
         val mesh = native.mesh(objectRef)
+        if (lift != null && piece.material == "crimson_damask") {
+            native.sourcePaddingPrism(mesh)
+        }
         native.initialUv(mesh, nativeUv)
         if (lift != null) native.rake(mesh, projection, lift)
         if (railTaper != null) native.taperRail(mesh, railTaper)
