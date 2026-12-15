@@ -2,6 +2,7 @@ package artwork.thenali.models.royal_side_chair
 
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
@@ -136,10 +137,23 @@ internal class RoyalSideChairDecoration(
                 val rotation = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Rotation"),
                     arguments(listOf(number(radians), integer(4L), text(axis))))
                 val matrix = call(offset, "__matmul__", ref(rotation))
-                val mesh = mesh(meshes.single())
-                call(mesh, "transform", ref(matrix))
-                if (curve) call(mesh, "update_tag") else call(mesh, "update")
-                recess?.let { uniformFinish(mesh, it.first, it.second) }
+                val data = mesh(meshes.single())
+                if (curve) {
+                    // A rigid pose moves the Bézier controls and handles without changing the wire profile.
+                    val controls = read(item(read(data, "splines"), 0), "bezier_points")
+                    val count = call(controls, "__len__")
+                    val component = builtin(BlenderScriptApiBuiltin.List, tuple(number(0.0)))
+                    val radii = call(component, "__mul__", ref(count))
+
+                    call(controls, "foreach_get", text("radius"), ref(radii))
+                    call(data, "transform", ref(matrix))
+                    call(controls, "foreach_set", text("radius"), ref(radii))
+                    call(data, "update_tag")
+                } else {
+                    call(data, "transform", ref(matrix))
+                    call(data, "update")
+                }
+                recess?.let { uniformFinish(data, it.first, it.second) }
             }
         })
     }
