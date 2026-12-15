@@ -105,18 +105,37 @@ internal class ThroneMountNative(private val native: ThroneNativeApi) {
         translate(cup, point, meshOnly = true)
     }
 
-    /** Crown ornaments are authored in placed data coordinates, including the bezel spline. */
+    /**
+     * Place crown ornaments in their authored data coordinates. The original bezel
+     * sets the translated poly control positions and leaves their radii, weights,
+     * and tilts intact. Blender's Curve.transform also rescales the radii.
+     */
     fun translate(part: ThroneBlenderObjectRef, point: BlenderScriptRef<*>, meshOnly: Boolean = false) = with(native) {
-        val matrix = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation"), arguments(listOf(ref(point))))
         val data = mesh(part)
-        call(data, "transform", ref(matrix))
-        if (meshOnly) {
+        fun translateMesh() {
+            val translation = qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation")
+            val matrix = plan.callApi(origin, translation, arguments(listOf(ref(point))))
+            call(data, "transform", ref(matrix))
             call(data, "update")
             initialMetricUv(data, existing = true)
+        }
+        if (meshOnly) {
+            translateMesh()
         } else {
-            plan.whenApi(origin, call(read(part, "type"), "__eq__", text("MESH"))) {
-                call(data, "update")
-                initialMetricUv(data, existing = true)
+            val kind = read(part, "type")
+            plan.whenApi(origin, call(kind, "__eq__", text("MESH"))) {
+                translateMesh()
+            }
+            plan.whenApi(origin, call(kind, "__eq__", text("CURVE"))) {
+                forEachApi(origin, read(data, "splines")) { spline ->
+                    forEachApi(origin, read(spline, "points")) { control ->
+                        val position = read(control, "co")
+                        val moved = (0..2).map { axis ->
+                            ref(call(item(position, axis), "__add__", ref(item(point, axis))))
+                        }
+                        write(control, "co", tuple(*(moved + ref(item(position, 3))).toTypedArray()))
+                    }
+                }
             }
         }
     }
