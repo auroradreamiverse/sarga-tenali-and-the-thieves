@@ -348,10 +348,13 @@ private class RoyalSideChairArmFitting(private val plan: BlenderScriptPlan.Build
      * The original builder links these supports before it casts against them.
      * Owned meshes can reach the editing plan before their final assembly link,
      * so admit the support to the active view layer for the duration of the fit.
+     * Refresh the layer before checking membership because unlinking a support
+     * after the previous leaf leaves the evaluated membership stale until update.
      */
     private fun withEvaluatedSupport(target: BlenderScriptRef<*>, edit: SideChairNativeCalls.() -> Unit) = with(native) {
         val context = plan.readApi(origin, qualified(BlenderScriptApiModule.Bpy, "context"))
         val viewLayer = read(context, "view_layer")
+        call(viewLayer, "update")
         val visible = call(read(viewLayer, "objects"), "__contains__", ref(read(target, "name")))
         val sceneObjects = read(read(read(context, "scene"), "collection"), "objects")
 
@@ -359,8 +362,8 @@ private class RoyalSideChairArmFitting(private val plan: BlenderScriptPlan.Build
             whenApi(origin, call(visible, "__eq__", bool(false))) {
                 call(sceneObjects, "link", ref(target))
                 call(cleanup, "callback", ref(read(sceneObjects, "unlink")), ref(target))
+                call(viewLayer, "update")
             }
-            call(viewLayer, "update")
             edit()
         }
     }
