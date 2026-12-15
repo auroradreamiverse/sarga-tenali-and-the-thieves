@@ -82,7 +82,8 @@ internal class ThroneJewelMounts(
                 add(ThroneOrnamentMember("${row.name}.stone", row.material))
                 add(ThroneOrnamentMember("${row.name}.bezel", "gilt", curve = true))
             } else {
-                addAll(ornament.jewelMembers(row.name, row.material, dressing(row), fields.jewelKeys, row.dressed))
+                val (source, keys) = dressing(row)
+                addAll(ornament.jewelMembers(row.name, row.material, source, keys, row.dressed))
             }
         }
         for (row in secondary) {
@@ -137,8 +138,12 @@ internal class ThroneJewelMounts(
             val oversize = if (row.small) smallOversize else mainOversize
             val radius = Vec3(row.radii.x + oversize, depth, row.radii.z + oversize)
             val cup = stock.ellipsoid("${row.name}.support_cup", throneOrigin, radius, stock.round)
-            val parts = if (row.plain) plain(row) else ornament.jewel(row.name, throneOrigin, row.radii, row.material,
-                dressing(row), fields.jewelKeys, row.dressed)
+            val parts = if (row.plain) {
+                plain(row)
+            } else {
+                val (source, keys) = dressing(row)
+                ornament.jewel(row.name, throneOrigin, row.radii, row.material, source, keys, row.dressed)
+            }
             work.add(ThroneFrontGemWork(row, cup, parts))
         }
 
@@ -299,10 +304,15 @@ internal class ThroneJewelMounts(
             it.role.startsWith("rear.central_ruby") || it.role.startsWith("secondary_apron.") }
         .map { it.role }.toSet())
 
+    /**
+     * Keep each authored jewel record with the field keys of the schema that read it.
+     * The main settings belong to the rear schema, while the small and collar settings
+     * share the front schema's jewel type.
+     */
     private fun dressing(row: ThroneJewelAt) = when {
-        row.small -> small
-        row.collar -> collar
-        else -> main
+        row.small -> small to fields.jewelKeys
+        row.collar -> collar to fields.jewelKeys
+        else -> main to rear.jewelKeys
     }
 
     private suspend fun native(objects: List<ArtworkObject>, write: ThroneNativeApi.(List<ThroneBlenderObjectRef>) -> Unit) {
