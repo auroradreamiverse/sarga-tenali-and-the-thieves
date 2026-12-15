@@ -133,14 +133,13 @@ internal class RoyalSideChairFeet(
         val mouldings = source.get(keys.baseMoulding)
         for ((ordinal, centre) in centres.withIndex()) {
             val prefix = "foot.$ordinal"
-            // Carving already adds the measured XY centre to each vertex. The
-            // fitted leaf uses those same world coordinates on the actual closed foot.
+            // The authored foot is already closed and outward-facing. Its world-space
+            // surface is available to the leaves while the Blender plan is being built.
             val foot = createSideChairMesh(
                 art, carveFoot(prefix, centre, profile), role("$prefix.profile"), root, gilt,
                 roleProperties(property("actual_carved_flute_count", NativeMetadataType.Integer, constant(fluteCount))),
                 space = fitSpace,
             )
-            art.topology.finishClosed(foot, sideChairClosedMeshFinish)
             val leaf = SculpturalLeafSpec(
                 point(0.0, 0.0, 0.0), ArtistValues.scalarVector3(
                     ArtistValues.scalar(0.0), ArtistValues.scalar(0.0), ArtistValues.scalar(-1.0),
@@ -149,7 +148,7 @@ internal class RoyalSideChairFeet(
                 length(source.get(keys.lotusCurl)), ArtistValues.literal(leafSamples), ArtistValues.literal(leafAcross),
             )
 
-            // Each leaf is its own native object and uses the real fluted support, not a proxy tube.
+            // Each independent leaf projects onto the actual fluted foot.
             for (index in 0L until florets) {
                 val fit = EllipticSurfaceFitSpec(
                     point(centre.x, centre.y, 0.0),
@@ -162,6 +161,8 @@ internal class RoyalSideChairFeet(
                 val fitted = art.details.fitLeaf(foot, FittedLeafSpec(leaf, fit), role("$prefix.actual_lotus_leaf.$index"), root, gilt)
                 art.topology.finishClosed(fitted, sideChairClosedMeshFinish)
             }
+            // Check the finished support in Blender once all fitted leaves have been planned.
+            art.topology.finishClosed(foot, sideChairClosedMeshFinish)
 
             // Select the original nearest sampled radius, preserving the first station on a tie.
             for (index in mouldings.indices) {
@@ -195,9 +196,9 @@ internal class RoyalSideChairFeet(
     }
 
     /**
-     * Keep the original N+1 vertices around each lathe ring and the pre-cut
-     * UV chart. Blender receives the same seam and polygon order and welds
-     * them after the flutes are cut.
+     * Sample the original N+1 points on each ring. Join the coincident seam
+     * after carving, as the source weld does, while keeping distinct UVs
+     * at the first and last corner of the original chart.
      */
     private fun carveFoot(prefix: String, centre: SideChairFootCentre, profile: List<SideChairLatheStation>): RoyalSideChairStockMesh {
         val columns = Math.addExact(segments, 1)
@@ -241,7 +242,16 @@ internal class RoyalSideChairFeet(
             add((segments - 1 downTo 0).toList())
             add(List(segments) { profile.lastIndex * columns + it })
         }
-        return RoyalSideChairStockMesh("$prefix.profile", vertices, faces, faces.flatMap { face -> face.map { uv[it] } })
+        val closedVertices = vertices.filterIndexed { index, _ -> index % columns < segments }
+        val closedFaces = faces.map { face ->
+            face.map { index ->
+                val ring = index / columns
+                val column = index % columns
+                ring * segments + column % segments
+            }
+        }
+        val loopUv = faces.flatMap { face -> face.map { uv[it] } }
+        return RoyalSideChairStockMesh("$prefix.profile", closedVertices, closedFaces, loopUv)
     }
 
     private fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
