@@ -11,6 +11,9 @@ import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.AnnularCollarSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.EllipticalTubeRingSpec
@@ -48,6 +51,8 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authorin
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.RowBindingScope
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentOwner
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.core.registry.CreativeExtension
 import aurora.dreamiverse.sarga.libraries.core.registry.RegistryBuilder
@@ -157,15 +162,31 @@ class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSche
         val keys = schema.materialSource.schema
         val admitted = assemblies.source(gilt.key, 0L)
         val reference = admitted.record(SourceArtifactRecords.codec).value
-        val material = input(gilt).single()
-        val nativeEntity = material.descriptor.properties.properties.single { it.name == entityKey.name }.value
         require(admitted.declaredCount == 1L && reference.inputId == authority[keys.inputId] &&
             reference.componentId == authority[keys.componentId] && reference.componentVersion == authority[keys.version] &&
-            reference.outputName == authority[keys.outputName] && authority[keys.entity] in reference.entityIds &&
-            nativeEntity == NativeMetadataValue.Text(authority[keys.entity])) {
+            reference.outputName == authority[keys.outputName] && authority[keys.entity] in reference.entityIds) {
             "The hardware requires the exact authored roof gilt material output"
         }
-        suspend fun currentMaterial() = input(gilt).single()
+
+        // Load the admitted gilt into this Blender scene before any kit mesh uses it.
+        val materialEntity = NativePropertyKeys.create(MaterialTypes.descriptor)
+            .property(NativeId(entityKey.name), ParameterContracts.string)
+        val selected = assets.materialByEntity(EntityMaterialLoadSpec(
+            ArtistValues.literal(authority[keys.inputId]),
+            ArtistValues.literal(authority[keys.componentId]),
+            ArtistValues.literal(1L),
+            ArtistValues.literal(authority[keys.entity]),
+            materialEntity,
+        ))
+        require(selected.sources.single().output?.portId == authority[keys.outputName]) {
+            "The loaded gilt material has a different authored roof output"
+        }
+        val material = selected.single()
+        val nativeEntity = material.descriptor.properties.properties.single { it.name == entityKey.name }.value
+        require(nativeEntity == NativeMetadataValue.Text(authority[keys.entity])) {
+            "The loaded gilt material has a different native entity"
+        }
+
         val groupNames = measurements[schema.groups].value
         for (kit in kits) {
             val root = assemblies.collection(kit.root)
@@ -189,7 +210,7 @@ class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSche
                     position, pitch, from(schema.minimumThickness), constant(Length.meters(1e-6)), uv,
                 )
                 forms.measuredReliefSolid(measurements.settings(spec, row)).use {
-                    create(it.withMaterial(currentMaterial()), kit.relief.at(row), groups.getValue(row.values[relief.group]))
+                    create(it.withMaterial(material), kit.relief.at(row), groups.getValue(row.values[relief.group]))
                 }
             }
 
@@ -202,7 +223,7 @@ class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSche
                     row.binding(element(collar.radii, 0L)), row.binding(element(collar.radii, 1L)),
                     row.binding(collar.height), row.binding(collar.segments), uv)
                 forms.annularCollar(measurements.settings(spec, row)).use {
-                    create(it.withMaterial(currentMaterial()), kit.collars.at(row), groups.getValue(row.values[collar.group]))
+                    create(it.withMaterial(material), kit.collars.at(row), groups.getValue(row.values[collar.group]))
                 }
             }
 
@@ -215,7 +236,7 @@ class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSche
                 val spec = EllipticalTubeRingSpec.bind(centre, radii,
                     row.binding(ring.tubeRadius), row.binding(ring.majorSegments), row.binding(ring.crossSegments), uv)
                 forms.ellipticalTubeRing(measurements.settings(spec, row)).use {
-                    create(it.withMaterial(currentMaterial()), kit.rings.at(row), groups.getValue(row.values[ring.group]))
+                    create(it.withMaterial(material), kit.rings.at(row), groups.getValue(row.values[ring.group]))
                 }
             }
             output(kit.output, assemblies.finishCollection(root))
