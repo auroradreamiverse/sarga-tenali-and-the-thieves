@@ -60,10 +60,11 @@ import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AngleVector3
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.CountComparisonSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.ObservedBoundsRequirement
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTranslationSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantComparison
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantKind
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativePlacementCheck
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTransformStep
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementMethod
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.requireObservedBounds
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.requireObservedCount
@@ -206,8 +207,12 @@ class WallSideWalls : ArtistBlenderComponent<WallSideWallsSchema>(WallSideWallsS
         require(occurrences.map { it.values[keys.id] } == instanceIds)
         val context = DescriptorRowAccess.context(measurements)
         val registry = requireNotNull(context.registry)
-        val unit = ArtistValues.literal(ScalarVector3(1.0, 1.0, 1.0), Types.scalarVector3, registry, context)
-        val determinantTolerance = ArtistValues.literal(FiniteScalar(eps), Types.finiteScalar, registry, context)
+        val properBasis = NativePlacementCheck.Determinant(
+            NativeDeterminantKind.Basis3,
+            ArtistValues.literal(FiniteScalar(1.0), Types.finiteScalar, registry, context),
+            ArtistValues.literal(FiniteScalar(eps), Types.finiteScalar, registry, context),
+            NativeDeterminantComparison.RejectOnlyGreaterV1,
+        )
 
         assemblies.unlinkSceneContent(SceneUnlinkSpec.RootCollectionsOnly)
         val root = assemblies.collection(rootRole)
@@ -233,10 +238,11 @@ class WallSideWalls : ArtistBlenderComponent<WallSideWallsSchema>(WallSideWallsS
             val translation = ArtistValues.literal(Point3.meters(world, x, y, base), Types.point3, registry, context)
             val euler = ArtistValues.literal(AngleVector3(ScalarVector3(0.0, 0.0, yaw), AngleUnit.DEGREE),
                 Types.angleVector3, registry, context)
-            val pose = PlacementSpec.SavedRigid(SavedRigidPlacementSpec(
-                NativeTranslationSpec.Single(translation), euler, unit, determinantTolerance,
-                ArtistValues.literal(SavedRigidPlacementMethod.NativeTranslationEulerXYZV1),
-            ))
+            // The original Blender pose multiplies translation by XYZ Euler rotation in world axes.
+            val pose = PlacementSpec.NativeChain(LargeSequence.of(
+                NativeTransformStep.Translation(translation),
+                NativeTransformStep.EulerXYZ(euler),
+            )).withNativeChecks(LargeSequence.of(properBasis))
             assets.instanceSavedCollection(source, root, instances.getValue(row.values[keys.id]), pose)
         })
 
