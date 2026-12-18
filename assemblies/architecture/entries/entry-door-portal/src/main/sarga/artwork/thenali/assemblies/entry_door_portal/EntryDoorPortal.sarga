@@ -204,15 +204,25 @@ class EntryDoorPortal : ArtistBlenderComponent<EntryDoorPortalSchema>(EntryDoorP
             require((0L..2L).all { row[fields.scale][it].value == 1.0 }) { "Saved portal children require unit scale." }
 
             val root = assemblies.collection(roots.getValue(name))
+
+            // Write the original keeper records in their authored order and preserve their numeric kinds.
             val receiverPath = variantPath.child(name).child("receiver_floor_installations")
+            val receiverRecords = SchemaSnapshots.sourceInput(values, values.selection(receiverPath)).elements()
+            val receiverJson = receiverRecords.indices.joinToString(prefix = "[", postfix = "]") { index ->
+                SchemaSnapshots.sourceText(
+                    values,
+                    values.selection(receiverPath.child(index.toString())),
+                    ConfigurationFormat.JSONSortedKeys,
+                    originalNumericKinds = true,
+                )
+            }
+
             assemblies.applyProperties(root, roleProperties(
                 property(parameterProperty, constant(parameters)),
                 property("state", NativeMetadataType.Text, constant(state)),
                 property("floor_contact_z_m", NativeMetadataType.SourceNumeric,
                     declaredUnitScalar(from(schema.floorContact))),
-                property("floor_keeper_installations_json", NativeMetadataType.Text, constant(SchemaSnapshots.sourceText(
-                    values, values.selection(receiverPath), ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true,
-                ))),
+                property("floor_keeper_installations_json", NativeMetadataType.Text, constant(receiverJson)),
             ))
 
             // A holder identifies the selected source independently from the copy's
