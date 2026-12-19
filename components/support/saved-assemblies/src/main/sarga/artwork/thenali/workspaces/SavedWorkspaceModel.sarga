@@ -5,6 +5,7 @@ import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.Blen
 import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.NativeCoordinatePolicies
 import aurora.dreamiverse.sarga.contracts.core.artifact.model.Sha256
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.identity.model.InstanceId
 import aurora.dreamiverse.sarga.contracts.core.resources.model.ResourceKind
 import aurora.dreamiverse.sarga.contracts.core.resources.model.ResourceRootId
 import aurora.dreamiverse.sarga.execution.blender.core.workspace.model.BlenderWorkspaceArtifactBinding
@@ -92,71 +93,63 @@ abstract class SavedWorkspaceModel(
                 @Suppress("UNCHECKED_CAST")
                 val workspaceSchema = catalog.schema(BlenderWorkspaceDocumentTypes.definition)
                     as ComponentSchema<BlenderWorkspaceDefinition, BlenderWorkspaceConfiguration>
-                val configured = linkedMapOf<String, SchemaConfiguredRef>()
+                val stage = declarations.single { it.id == outputStage }
+                val declared = catalog.authoredSchemas.single { it.id == stage.id }
+                val schema = catalog.authoredSchema(declared)
+                val definition = defineComponent(stage.id, schema)
+                val instance = instantiate(stage.id, definition.definition)
 
-                /** Select an actual declared producer port with its original component and schema identity. */
-                fun savedInput(declaration: SavedWorkspaceInput): SchemaInputBinding.FromOutput {
-                    val producer = configured.getValue(declaration.stage)
-                    val output = catalog.authoredSchema(producer.schemaRef)
-                        .outputs.single { it.key.id == declaration.output }.key
+                // Select each original port from its schema. The execution request supplies its saved generation.
+                val saved = stage.inputs.associate { input ->
+                    val producer = catalog.authoredSchemas.single { it.id == input.stage }
+                    val output = catalog.authoredSchema(producer).outputs.single { it.key.id == input.output }.key
 
                     @Suppress("UNCHECKED_CAST")
-                    return SchemaInputs.output(bound(producer), output as OutputPortKey<Any, Any>,
-                        OutputSelection.Whole, codecContext)
+                    val binding = SchemaInputs.savedOutput(modelId, InstanceId(input.stage), producer,
+                        output as OutputPortKey<Any, Any>, OutputSelection.Whole, codecContext)
+                    input.port to binding
+                }
+                val files = stage.files.mapValues { (port, path) ->
+                    SchemaInputBinding.ExistingResource(resource("${stage.id}-$port", path, ResourceKind.FILE))
                 }
 
-                for (stage in declarations) {
-                    val declared = requireNotNull(catalog.authoredSchemas.singleOrNull { it.id == stage.id }) {
-                        "Expected one registered component for stage '${stage.id}'."
-                    }
-                    val schema = catalog.authoredSchema(declared)
-                    val definition = defineComponent(stage.id, schema)
-                    val instance = instantiate(stage.id, definition.definition)
-                    val saved = stage.inputs.associate { it.port to savedInput(it) }
-                    val files = stage.files.mapValues { (port, path) ->
-                        SchemaInputBinding.ExistingResource(resource("${stage.id}-$port", path, ResourceKind.FILE))
-                    }
-
-                    // Capture the component's measurements from its declared project resource.
-                    resource("${stage.id}-measurements", stage.measurements, ResourceKind.FILE)
-                    val request = configurationFile(stage.measurements, ConfigurationFormat.JSON)
-                    ConfigurationSourceSnapshots.withSnapshot(request, roots, buffers) { snapshot ->
-                        val component = schema.loadConfiguration(snapshot, buffers).use { loaded ->
-                            configureComponent("${stage.id}-config", instance, schema, loaded) {
-                                for ((portId, binding) in saved + files) {
-                                    val port = schema.inputs.single { it.key.id == portId }.key
-                                    input(port, LargeSequence.of(binding))
-                                }
+                // Only this stage constructs a new result and needs its measurements bound into the workspace.
+                resource("${stage.id}-measurements", stage.measurements, ResourceKind.FILE)
+                val request = configurationFile(stage.measurements, ConfigurationFormat.JSON)
+                ConfigurationSourceSnapshots.withSnapshot(request, roots, buffers) { snapshot ->
+                    val component = schema.loadConfiguration(snapshot, buffers).use { loaded ->
+                        configureComponent("${stage.id}-config", instance, schema, loaded) {
+                            for ((portId, binding) in saved + files) {
+                                val port = schema.inputs.single { it.key.id == portId }.key
+                                input(port, LargeSequence.of(binding))
                             }
                         }
-                        configured[stage.id] = component
-                        if (stage.id != outputStage) return@withSnapshot
-
-                        // The stage's input family names each external occurrence in declaration order.
-                        val owner = bound(component)
-                        val imports = saved.entries.mapIndexed { ordinal, (port, binding) ->
-                            val use = BlenderWorkspaceArtifactUse(
-                                stage.id, owner, ComponentReference.from(component.configuration), port, 0, binding.output,
-                            )
-                            BlenderWorkspaceArtifactBinding(
-                                LargeSequence.of(stage.id, "input", port),
-                                BlenderWorkspaceArtifactTypes.workspaceFamily, ordinal.toLong(), use,
-                            )
-                        }
-                        val workspaceId = "${stage.id}-workspace"
-                        val workspaceOwner = defineComponent("${stage.id}-owner", marker)
-                        val owned = configureComponent("${stage.id}-owner-config",
-                            instantiate("${stage.id}-owner", workspaceOwner.definition), marker,
-                            dependsOn = LargeSequence.of(owner))
-                        val member = BlenderWorkspaceDocumentMember(stage.id, component,
-                            BlenderWorkspaceSources.capture(snapshot, buffers), LargeSequence.empty())
-                        val workspace = BlenderWorkspaceDocument(workspaceId, owned, target, profilePin,
-                            coordinates, LargeSequence.of(member), LargeSequence.inline(imports))
-                        val workspaceDefinition = define(workspaceId, BlenderWorkspaceDocumentTypes.definition) {
-                            BlenderWorkspaceDefinition(workspace)
-                        }
-                        configure("$workspaceId-config", instantiate(workspaceId, workspaceDefinition), workspaceSchema) {}
                     }
+
+                    // Keep the family's occurrence order identical to the authored inputs.
+                    val owner = bound(component)
+                    val imports = saved.entries.mapIndexed { ordinal, (port, binding) ->
+                        val use = BlenderWorkspaceArtifactUse(
+                            stage.id, owner, ComponentReference.from(component.configuration), port, 0, binding.output,
+                        )
+                        BlenderWorkspaceArtifactBinding(
+                            LargeSequence.of(stage.id, "input", port),
+                            BlenderWorkspaceArtifactTypes.workspaceFamily, ordinal.toLong(), use,
+                        )
+                    }
+                    val workspaceId = "${stage.id}-workspace"
+                    val workspaceOwner = defineComponent("${stage.id}-owner", marker)
+                    val owned = configureComponent("${stage.id}-owner-config",
+                        instantiate("${stage.id}-owner", workspaceOwner.definition), marker,
+                        dependsOn = LargeSequence.of(owner))
+                    val member = BlenderWorkspaceDocumentMember(stage.id, component,
+                        BlenderWorkspaceSources.capture(snapshot, buffers), LargeSequence.empty())
+                    val workspace = BlenderWorkspaceDocument(workspaceId, owned, target, profilePin,
+                        coordinates, LargeSequence.of(member), LargeSequence.inline(imports))
+                    val workspaceDefinition = define(workspaceId, BlenderWorkspaceDocumentTypes.definition) {
+                        BlenderWorkspaceDefinition(workspace)
+                    }
+                    configure("$workspaceId-config", instantiate(workspaceId, workspaceDefinition), workspaceSchema) {}
                 }
             }
         }
