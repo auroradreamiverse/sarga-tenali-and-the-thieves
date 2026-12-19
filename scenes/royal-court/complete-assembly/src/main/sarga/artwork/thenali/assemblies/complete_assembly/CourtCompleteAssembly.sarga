@@ -61,15 +61,16 @@ import aurora.dreamiverse.sarga.libraries.foundation.artist.model.CountCompariso
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantComparison
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantKind
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativePlacementCheck
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTransformStep
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTranslationSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementMethod
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthRange
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
 import java.math.BigInteger
@@ -79,7 +80,6 @@ internal const val completeAssemblyVersion = "1.0.0"
 
 private const val formalPath = "assets/thenali/royal_court/assembly/1.0.0/assemblies"
 private val valuesPath = FieldPath.parse("/values")
-private val world = CoordinateSpaceId("world")
 private val sourceIds = listOf("floor", "colonnade", "ceiling", "enclosure_closed", "enclosure_front_open", "enclosure_both_open")
 private val occurrenceIds = listOf("floor", "colonnade", "ceiling", "enclosure")
 private val parameterProperty = MetadataKey.text("aurora_parameters_json")
@@ -115,8 +115,8 @@ class CourtCompleteAssembly : ArtistBlenderComponent<CourtCompleteAssemblySchema
                 constant("Ordered placement identity path followed by the unchanged saved source mesh entity identity.")),
             resultProperty("aurora_source_artifacts_json", AssemblyValues.sourceRecords,
                 NativeMetadataType.recipeJson(AssemblyValues.sourceRecords, ConfigurationFormat.JSONSortedKeys)),
-            resultProperty("actual_bounds_xyz_m", AssemblyValues.currentBoundsIntervals,
-                NativeMetadataType.recipeJson(AssemblyValues.currentBoundsIntervals, ConfigurationFormat.JSON)),
+            resultProperty("actual_bounds_xyz_m", AssemblyValues.sourceBounds,
+                NativeMetadataType.recipeJson(AssemblyValues.sourceBounds, ConfigurationFormat.JSON)),
             resultProperty("saved_child_count", AssemblyValues.savedChildCount, NativeMetadataType.Integer),
             resultProperty("saved_source_mesh_instance_count", AssemblyValues.sourceMeshCount, NativeMetadataType.Integer),
             resultProperty("expected_evaluated_mesh_instances", AssemblyValues.sourceMeshCount, NativeMetadataType.Integer),
@@ -161,6 +161,7 @@ class CourtCompleteAssembly : ArtistBlenderComponent<CourtCompleteAssemblySchema
 
         val original = measurements.original()
         val tolerance = original[schema.tolerance]
+        val placementSpace = assemblies.placementSpace
         val context = DescriptorRowAccess.context(original)
         val registry = requireNotNull(context.registry)
         val fields = schema.sourceKeys
@@ -174,6 +175,8 @@ class CourtCompleteAssembly : ArtistBlenderComponent<CourtCompleteAssemblySchema
         // Group the actual archived libraries by content and measure each
         // selected collection before creating any scene variant.
         val meshCounting = AssemblyCountSpec.MeshOnlyCollectionInstancesV1
+        // The three Enclosure variants share one retained native library.
+        val enclosureArchive = rows.single { it.values[fields.input] == "enclosure_closed" }
         val sources = assets.savedCollections(SavedSourcesSpec(
             SavedCollectionInputs.of(*sourceIds.map { input(inputsById.getValue(it)) }.toTypedArray()),
             LargeSequence.inline(rows.map { row ->
@@ -184,7 +187,9 @@ class CourtCompleteAssembly : ArtistBlenderComponent<CourtCompleteAssemblySchema
                     text(fields.output), text(fields.name), text(fields.entity),
                     measurementId = text(fields.measurement), logicalPath = ArtistValues.literal("Blender/$path"),
                     parameterDigest = text(fields.parameters), expectedMeshCount = count(row.values[fields.meshes]),
-                    storageLogicalPath = text(fields.path),
+                    storageLogicalPath = DescriptorRowAccess.value(original,
+                        (if (row.values[fields.input].startsWith("enclosure_")) enclosureArchive else row)
+                            .binding(fields.path)),
                 )
             }),
             SavedSourceLoadSpec(
@@ -199,6 +204,7 @@ class CourtCompleteAssembly : ArtistBlenderComponent<CourtCompleteAssemblySchema
         // Compute the exact native translation × XYZ Euler pose and reject
         // changes to scale or handedness before Blender links the copy.
         val keys = schema.occurrenceKeys
+        val unit = ArtistValues.literal(ScalarVector3(1.0, 1.0, 1.0), Types.scalarVector3, registry, context)
         val determinantCheck = LargeSequence.of(NativePlacementCheck.Determinant(
             NativeDeterminantKind.Basis3, ArtistValues.scalar(1.0),
             ArtistValues.scalar(tolerance.value.inMeters()), NativeDeterminantComparison.RejectOnlyGreaterV1,
@@ -220,12 +226,13 @@ class CourtCompleteAssembly : ArtistBlenderComponent<CourtCompleteAssemblySchema
                 val scale = row.values[keys.scale]
                 require((0L..2L).all { scale[it].value == 1.0 }) { "Saved empty-hall placement requires unit scale." }
 
-                val point = Point3(world, translation[0L], translation[1L], translation[2L])
+                val point = Point3(placementSpace, translation[0L], translation[1L], translation[2L])
                 val angles = AngleVector3(ScalarVector3(euler[0L].inDegrees(), euler[1L].inDegrees(), euler[2L].inDegrees()),
                     AngleUnit.DEGREE)
-                val placement = PlacementSpec.NativeChain(LargeSequence.of(
-                    NativeTransformStep.Translation(ArtistValues.literal(point, Types.point3, registry, context)),
-                    NativeTransformStep.EulerXYZ(ArtistValues.literal(angles, Types.angleVector3, registry, context)),
+                val placement = PlacementSpec.SavedRigid(SavedRigidPlacementSpec(
+                    NativeTranslationSpec.Single(ArtistValues.literal(point, Types.point3, registry, context)),
+                    ArtistValues.literal(angles, Types.angleVector3, registry, context), unit,
+                    method = ArtistValues.literal(SavedRigidPlacementMethod.NativeTranslationEulerXYZV1),
                 )).withNativeChecks(determinantCheck)
 
                 // Preserve both provenance records against the observed
@@ -273,6 +280,8 @@ class CourtCompleteAssembly : ArtistBlenderComponent<CourtCompleteAssemblySchema
             SourceBoundsObservationSpec(MetadataKey.text("actual_bounds_xyz_m"),
                 SourceBoundsFallback.EvaluatedVerticesProbeV1, meshCounting),
             AssemblyStorageSpec.PrimaryFilesPackOrRelative(ArtistValues.literal(2147483647L)),
+        ), sourceBoundsProperties = mapOf(
+            "ceiling" to MetadataKey.text("aurora_evaluated_bounds_json"),
         ))
 
         for (name in emptyHallVariants) {
