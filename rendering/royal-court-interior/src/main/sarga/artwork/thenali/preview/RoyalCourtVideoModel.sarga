@@ -21,6 +21,7 @@ import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.B
 import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderRequestDefinition
 import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderRequestSchema
 import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderRoute
+import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderSettingsSelection
 import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderTarget
 import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderToolSettings
 import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderingTypes
@@ -198,9 +199,19 @@ class RoyalCourtVideoModel : CreativeModelProvider {
 
             // Pin the exact authored settings and beauty plane to the ordered frame range.
             val sceneOutput = outputOf(sceneInstance, scene.scene, OutputSelection.Scalar)
-            val quality = renderingProfile("tour-quality", BlenderRenderingTypes.qualityProfile,
-                BlenderRenderQualityProfile(declareAgxSrgb = true))
-            val colorSource = BlenderRenderColor.sceneSource(sceneOutput)
+            val settingsOutput = outputOf(renderer, settings.settings, OutputSelection.Scalar)
+            // The retained court scene supplies geometry. The tour explicitly supplies its quality recipe.
+            val quality = renderingProfile(
+                "tour-quality",
+                BlenderRenderingTypes.qualityProfile,
+                BlenderRenderQualityProfile(
+                    settings = BlenderRenderSettingsSelection.Bound(
+                        request.uses.renderSettings.create(request.renderSettings, 0),
+                    ),
+                    declareAgxSrgb = true,
+                ),
+            )
+            val colorSource = BlenderRenderColor.boundSource(settingsOutput)
             val expectedColor = BlenderRenderColor.expected(
                 requestedSettings, configuredProfile, quality, colorSource,
                 RenderColorProfileSelection.None(), codecContext, declareAgxSrgb = true,
@@ -221,6 +232,7 @@ class RoyalCourtVideoModel : CreativeModelProvider {
                     BlenderRenderPlaneSource.ViewLayer(NativeId("view"), NativePass.combined),
                 )))
                 bind(request.scenes, InputBinding.FromOutput(sceneOutput))
+                bind(request.renderSettings, InputBinding.FromOutput(settingsOutput))
             }
             val imported = addRoyalCourtFrameImport(frameSource, request, scene, intent, expectedColor)
             addRoyalCourtDelivery(registry, frameSource, imported, clock, intent.products.single().image.geometry)
