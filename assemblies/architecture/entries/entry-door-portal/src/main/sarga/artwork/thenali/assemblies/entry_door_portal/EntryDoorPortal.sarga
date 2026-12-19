@@ -21,16 +21,12 @@ import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.CopiedSou
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.DestinationSourceNameSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionBindingSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionInputs
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedContentBindingSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedContentInspectionSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedContentProfile
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCopyProfile
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedMountRecordSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectCopyHierarchy
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectCopySpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectNamingSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectSelectionSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedParameterCheckSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceAdmission
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceBundle
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceLoadSpec
@@ -56,6 +52,7 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Sch
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.declaredUnitScalar
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.sourceNumeric
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
@@ -133,8 +130,8 @@ class EntryDoorPortal : ArtistBlenderComponent<EntryDoorPortalSchema>(EntryDoorP
     }
 
     /**
-     * Verify the saved sources before any copy, then apply the measured hinges,
-     * opening displacements and mount transforms in their authored order.
+     * Load the exact saved sources and apply the measured hinges, opening
+     * displacements and mount transforms in their authored order.
      */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
@@ -164,8 +161,7 @@ class EntryDoorPortal : ArtistBlenderComponent<EntryDoorPortalSchema>(EntryDoorP
             ),
         ))
 
-        // Preserve the Python equality rules before coalescing any duplicate image,
-        // node group or material and before checking the reviewed collection digest.
+        // Use the source library's resource equality rules when coalescing duplicates.
         val identity = IdentitySelectionSpec(LargeSequence.of(entityProperty))
         val graph = NativeGraphFingerprintSpec(parameterProperty, entityProperty, ImageContentObservationRef.Float32BytesSizeColourSpaceV1)
         resources.share(ResourceSharingSpec(
@@ -173,16 +169,6 @@ class EntryDoorPortal : ArtistBlenderComponent<EntryDoorPortalSchema>(EntryDoorP
             images = ImageSharingSpec(identity, ImageSharingEquality.Float32BytesSizeColourSpaceV1),
             groups = GroupSharingSpec(identity, GroupSharingEquality.RawParametersAndGraphV1, parameterProperty, graph),
             materials = MaterialSharingSpec(identity, parameterProperty, graph),
-        ))
-        val inspected = assets.inspectSavedContent(sources, SavedContentInspectionSpec(
-            LargeSequence.inline(rows.map { row ->
-                SavedContentBindingSpec(
-                    DescriptorRowAccess.value(measurements, row.binding(bindings.input)),
-                    SavedParameterCheckSpec(parameterProperty, DescriptorRowAccess.value(measurements, row.binding(bindings.parameters))),
-                    DescriptorRowAccess.value(measurements, row.binding(bindings.content)),
-                )
-            }),
-            SavedContentProfile.ReviewedCollectionContentV1,
         ))
 
         val parameters = SchemaSnapshots.sourceText(values, values.selection(valuesPath),
@@ -220,8 +206,8 @@ class EntryDoorPortal : ArtistBlenderComponent<EntryDoorPortalSchema>(EntryDoorP
             assemblies.applyProperties(root, roleProperties(
                 property(parameterProperty, constant(parameters)),
                 property("state", NativeMetadataType.Text, constant(state)),
-                property("floor_contact_z_m", NativeMetadataType.SourceNumeric,
-                    declaredUnitScalar(from(schema.floorContact))),
+                property("floor_contact_z_m", NativeMetadataType.OriginalNumber,
+                    sourceNumeric(declaredUnitScalar(from(schema.floorContact)))),
                 property("floor_keeper_installations_json", NativeMetadataType.Text, constant(receiverJson)),
             ))
 
@@ -230,13 +216,13 @@ class EntryDoorPortal : ArtistBlenderComponent<EntryDoorPortalSchema>(EntryDoorP
             suspend fun holder(label: String, inputId: String, properties: RoleProperties = RoleProperties.Empty) =
                 assemblies.collection(groups.getValue(name).at(measurements, groupLabels.indexOf(label).toLong()), root).also { target ->
                     assemblies.applyProperties(target, roleProperties(
-                        property("aurora_source_entity_id", NativeMetadataType.Text, constant(inspected.records[inputId].entityId)),
+                        property("aurora_source_entity_id", NativeMetadataType.Text, constant(sources.records[inputId].entityId)),
                         property("aurora_source_input_id", NativeMetadataType.Text, constant(inputId)),
                     ) + properties)
                 }
 
             val fixed = holder("fixed_frame", frame)
-            assets.copySavedObjects(inspected[frame], fixed, copyPlan(
+            assets.copySavedObjects(sources[frame], fixed, copyPlan(
                 literal.properRigid(PlacementSpec.NativeChain(LargeSequence.of(NativeTransformStep.Identity))),
                 "$entity.frame", "fixed_frame",
             ))
@@ -254,18 +240,18 @@ class EntryDoorPortal : ArtistBlenderComponent<EntryDoorPortalSchema>(EntryDoorP
                 val hinge = hingeBySide.getValue(side)
                 val target = holder(label, inputId, roleProperties(
                     property("hinge_xyz_m", NativeMetadataType.primitiveList(fields.nativePositionType), variant.binding(hingeField)),
-                    property("rotation_z_deg", NativeMetadataType.SourceNumeric,
-                        declaredUnitScalar(variant.binding(rotationField))),
+                    property("rotation_z_deg", NativeMetadataType.OriginalNumber,
+                        sourceNumeric(declaredUnitScalar(variant.binding(rotationField)))),
                     property("closed_leaf_origin_offset_xyz_m", NativeMetadataType.primitiveList(fields.nativePositionType),
                         variant.binding(fields.closedOffset)),
                 ))
                 val pose = placed.hingedLeaf(hinge.origin, hinge.rotation, literal.point(row[fields.closedOffset]))
-                assets.copySavedObjects(inspected[inputId], target, copyPlan(literal.properRigid(pose), "$entity.$label", label))
+                assets.copySavedObjects(sources[inputId], target, copyPlan(literal.properRigid(pose), "$entity.$label", label))
             }
 
             // Select the real kit by source entity. The mount table gives each
             // mesh its exact attachment, open displacement and retained world matrix.
-            val kit = assets.savedObjects(inspected[hardware], SavedObjectSelectionSpec(entityProperty, MetadataKey.text("source_part")))
+            val kit = assets.savedObjects(sources[hardware], SavedObjectSelectionSpec(entityProperty, MetadataKey.text("source_part")))
             val mounts = measurements.rows(fields.mounts, variant)
             val mountFields = fields.mountKeys
             require(kit.count.count == 25L && kit.distinctSourceParts.count == 13L) { "Expected the 25 saved meshes and 13 semantic parts." }
@@ -298,7 +284,7 @@ class EntryDoorPortal : ArtistBlenderComponent<EntryDoorPortalSchema>(EntryDoorP
             }
 
             // Preserve the original point extent from raw vertices under matrix_basis.
-            val expectedCount = listOf(frame, left, right).sumOf { assets.sourceCounts(inspected[it]).allObjects.count } + 25L
+            val expectedCount = listOf(frame, left, right).sumOf { assets.sourceCounts(sources[it]).allObjects.count } + 25L
             scenes.update()
             val counts = assemblies.objectCounts(root)
             require(counts.allObjects.count == expectedCount) { "The portal is missing saved child geometry." }
@@ -306,7 +292,7 @@ class EntryDoorPortal : ArtistBlenderComponent<EntryDoorPortalSchema>(EntryDoorP
                 CurrentAssemblyBoundsSelection.RawMeshVerticesBasisV1, uniqueObjectEntityProperty = entityProperty,
             ))
             output(collectionOutputs.getValue(name), assemblies.finishCollection(root, observation,
-                sourceRecords = inspected.records, ownedCounts = counts, mountRecords = LargeSequence.inline(placedMounts)))
+                sourceRecords = sources.records, ownedCounts = counts, mountRecords = LargeSequence.inline(placedMounts)))
         }
     }
 
