@@ -70,7 +70,6 @@ import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthRange
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
 import java.math.BigInteger
@@ -80,7 +79,6 @@ internal const val enclosureVersion = "1.0.0"
 
 private const val formalPath = "assets/thenali/royal_court/assembly/1.0.0/assemblies"
 private val valuesPath = FieldPath.parse("/values")
-private val world = CoordinateSpaceId("world")
 private val sourceIds = listOf("side_walls", "entry_closed", "entry_front_open", "entry_both_open")
 private val occurrenceIds = listOf("side_wall_pair", "entry_wall_pair")
 private val parameterProperty = MetadataKey.text("aurora_parameters_json")
@@ -111,8 +109,8 @@ class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosu
                 constant("Ordered placement identity path followed by the unchanged saved source mesh entity identity.")),
             resultProperty("aurora_source_artifacts_json", AssemblyValues.sourceRecords,
                 NativeMetadataType.recipeJson(AssemblyValues.sourceRecords, ConfigurationFormat.JSONSortedKeys)),
-            resultProperty("actual_bounds_xyz_m", AssemblyValues.currentBoundsIntervals,
-                NativeMetadataType.recipeJson(AssemblyValues.currentBoundsIntervals, ConfigurationFormat.JSON)),
+            resultProperty("actual_bounds_xyz_m", AssemblyValues.sourceBounds,
+                NativeMetadataType.recipeJson(AssemblyValues.sourceBounds, ConfigurationFormat.JSON)),
             resultProperty("saved_child_count", AssemblyValues.savedChildCount, NativeMetadataType.Integer),
             resultProperty("saved_source_mesh_instance_count", AssemblyValues.sourceMeshCount, NativeMetadataType.Integer),
             resultProperty("expected_evaluated_mesh_instances", AssemblyValues.sourceMeshCount, NativeMetadataType.Integer),
@@ -157,6 +155,7 @@ class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosu
 
         val original = measurements.original()
         val tolerance = original[schema.tolerance]
+        val placementSpace = assemblies.placementSpace
         val context = DescriptorRowAccess.context(original)
         val registry = requireNotNull(context.registry)
         val fields = schema.sourceKeys
@@ -170,6 +169,8 @@ class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosu
         // Group the actual archived libraries by content and measure each
         // selected collection before creating any scene variant.
         val meshCounting = AssemblyCountSpec.MeshOnlyCollectionInstancesV1
+        // Entry Walls publishes its three door states in one library.
+        val entryArchive = rows.single { it.values[fields.input] == "entry_closed" }
         val sources = assets.savedCollections(SavedSourcesSpec(
             SavedCollectionInputs.of(*sourceIds.map { input(inputsById.getValue(it)) }.toTypedArray()),
             LargeSequence.inline(rows.map { row ->
@@ -180,7 +181,8 @@ class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosu
                     text(fields.output), text(fields.name), text(fields.entity),
                     measurementId = text(fields.measurement), logicalPath = ArtistValues.literal("Blender/$path"),
                     parameterDigest = text(fields.parameters), expectedMeshCount = count(row.values[fields.meshes]),
-                    storageLogicalPath = text(fields.path),
+                    storageLogicalPath = DescriptorRowAccess.value(original,
+                        (if (row.values[fields.input] == "side_walls") row else entryArchive).binding(fields.path)),
                 )
             }),
             SavedSourceLoadSpec(
@@ -217,7 +219,7 @@ class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosu
                 val scale = row.values[keys.scale]
                 require((0L..2L).all { scale[it].value == 1.0 }) { "Saved enclosure placement requires unit scale." }
 
-                val point = Point3(world, translation[0L], translation[1L], translation[2L])
+                val point = Point3(placementSpace, translation[0L], translation[1L], translation[2L])
                 val angles = AngleVector3(ScalarVector3(euler[0L].inDegrees(), euler[1L].inDegrees(), euler[2L].inDegrees()),
                     AngleUnit.DEGREE)
                 val placement = PlacementSpec.SavedRigid(SavedRigidPlacementSpec(
