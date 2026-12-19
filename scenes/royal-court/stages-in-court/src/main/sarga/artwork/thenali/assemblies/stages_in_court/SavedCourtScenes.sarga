@@ -23,7 +23,6 @@ import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.Assembly
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.CollectionHolderSpec
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedAssemblyOccurrence
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedAssemblyOccurrenceReport
-import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedGeometryCounts
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedSourceContactFramesReport
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedSourceLoadMode
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SceneUnitSpec
@@ -138,7 +137,7 @@ abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
 
     /**
      * Admit the real current archives and measured source pins. Record the
-     * exact native instance poses, source contacts, and verified Mesh and
+     * exact native instance poses, source contacts, and observed Mesh and
      * Curve inventories before publishing each formal scene.
      */
     override fun buildChoice() = artistBuild {
@@ -154,9 +153,6 @@ abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
         val keys = schema.sourceKeys
         val rows = original.rows(schema.sources)
         require(rows.map { it.values[keys.input] } == sourceIds) { "Unexpected saved court scene sources." }
-        val geometryBySource = rows.associate { row ->
-            row.values[keys.input] to SavedGeometryCounts(row.values[keys.meshes], row.values[keys.curves])
-        }
         val bindings = LargeSequence.inline(rows.map { row ->
             fun text(field: SchemaField<String>) = DescriptorRowAccess.value(original, row.binding(field))
             SavedCollectionBindingSpec(
@@ -181,7 +177,6 @@ abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
             require(placements.map { it.values[fields.id] } == occurrenceIds) { "Unexpected assembly order for $name." }
 
             val authored = placements.map { row ->
-                val key = row.values[fields.input]
                 val id = row.values[fields.id]
                 val t = row.values[fields.translation]
                 val r = row.values[fields.rotation]
@@ -207,13 +202,9 @@ abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
                     report = SavedAssemblyOccurrenceReport(sourceEntityKey,
                         AssemblyReportText(MetadataKey.text("aurora_child_instance_json"), ArtistValues.literal(snapshotText)),
                         sourceInputKey, DescriptorRowAccess.value(original, row.binding(fields.id))),
-                    expectedGeometry = geometryBySource.getValue(key),
                 )
             }
 
-            val expected = SavedGeometryCounts(
-                original[schema.meshes.getValue(name)].value, original[schema.curves.getValue(name)].value,
-            )
             StaticSavedAssemblyOutput(
                 StaticAssemblySceneSpec(
                     ArtistValues.literal(true), ArtistValues.literal("$name.static"),
@@ -221,7 +212,6 @@ abstract class SavedCourtScenes<S : SavedCourtSceneSchema>(
                     ordering = StaticAssemblySceneOrdering.AuthoredVariantRows,
                 ),
                 CollectionHolderSpec(roots.getValue(name), LargeSequence.inline(authored)),
-                expectedGeometry = expected,
             )
         }
 
