@@ -1,10 +1,11 @@
 package artwork.thenali.preview
 
-import aurora.dreamiverse.sarga.authoring.blender.core.scene.authoring.BlenderNativeSceneSchema
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.TypeRef
 import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderRequestSchema
 import aurora.dreamiverse.sarga.libraries.components.configuration.authoring.configure
 import aurora.dreamiverse.sarga.libraries.components.definition.model.Default
+import aurora.dreamiverse.sarga.libraries.components.port.model.OutputRef
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentSchemas
 import aurora.dreamiverse.sarga.libraries.core.references.model.InstanceRef
 import aurora.dreamiverse.sarga.libraries.core.registry.TypeKey
 import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModelBuilder
@@ -30,6 +31,7 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.Exte
 import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.ExternalRenderingProducer
 import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.ExternalRenderingProfile
 import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.ExternalRenderingSequence
+import aurora.dreamiverse.sarga.libraries.rendering.images.provenance.model.RenderingOutputReference
 import aurora.dreamiverse.sarga.libraries.rendering.images.sequence.model.RenderSequenceId
 
 /**
@@ -40,7 +42,7 @@ import aurora.dreamiverse.sarga.libraries.rendering.images.sequence.model.Render
 internal fun CreativeModelBuilder.addRoyalCourtFrameImport(
     schema: FrameSequenceArtifactSourceSchema,
     request: BlenderRenderRequestSchema,
-    scene: BlenderNativeSceneSchema,
+    sceneOutput: OutputRef<*>,
     intent: RenderIntent,
     color: ImageColorEncoding.Color,
 ): InstanceRef<FrameSequenceArtifactSourceDefinition> {
@@ -51,13 +53,12 @@ internal fun CreativeModelBuilder.addRoyalCourtFrameImport(
         native.qualityProfile.contentPin,
     )
 
-    // Keep the scene output and its colour settings provenance attached to the imported declaration.
-    val settings = native.settingsSource.source
-    val settingsOutput = ExternalRenderingOutput(
-        ExternalRenderingProducer(settings.producer.modelId.value, settings.producer.targetId,
-            typeRef(scene.definitionType), typeRef(scene.configurationType)),
-        settings.outputPortId, settings.category, settings.contract, settings.selection,
-    )
+    // Keep both original outputs with their own registered producer schemas and port contracts.
+    val settingsOutput = importedOutput(native.settingsSource.source)
+    val scene = importedOutput(RenderingOutputReference(
+        sceneOutput.producer, sceneOutput.port.id, sceneOutput.contract.category,
+        TypeRef(sceneOutput.contract.id, sceneOutput.contract.version), sceneOutput.selection,
+    ))
     val importedIdentity = ImportedNativeColorProcessingIdentity(
         native.integrationId, native.semanticVersion, native.nativeProfileId, native.nativeProfileRevision,
         native.nativeProfilePin, native.effectiveSettingsPin, profile,
@@ -84,7 +85,9 @@ internal fun CreativeModelBuilder.addRoyalCourtFrameImport(
             typeRef(request.definitionType), typeRef(request.configurationType)),
         request.sequences.id, sequenceId,
     )
-    val lineage = ImportedRenderingLineageExpectation(emptyList(), listOf(profile), listOf(settingsOutput), emptyList(), emptyList(), codecContext)
+    val lineage = ImportedRenderingLineageExpectation(
+        emptyList(), listOf(profile), listOf(scene, settingsOutput), emptyList(), emptyList(), codecContext,
+    )
     val expectation = ImportedSequenceExpectation(
         source, intent.mapping, intent.selection, products, intent.naming,
         ImportedSequenceOrigin.Rendered(ImportedRenderColorProfileSelection.None), lineage, codecContext,
@@ -93,6 +96,20 @@ internal fun CreativeModelBuilder.addRoyalCourtFrameImport(
         FrameSequenceArtifactSourceDefinition(Default.Value(sequenceId), Default.Value(expectation))
     }
     return instantiate("tour-frames", definition).also { configure("tour-frames-config", it, schema) {} }
+}
+
+/**
+ * Project an authored output reference into portable lineage using its real producer type.
+ * Rendering settings and the native scene keep separate definition and configuration identities.
+ */
+private fun CreativeModelBuilder.importedOutput(reference: RenderingOutputReference): ExternalRenderingOutput {
+    val producer = reference.producer
+    val schema = requireNotNull(ComponentSchemas.registered(context.registry, producer.expectedTypeId))
+    return ExternalRenderingOutput(
+        ExternalRenderingProducer(producer.modelId.value, producer.targetId,
+            typeRef(schema.definitionType), typeRef(schema.configurationType)),
+        reference.outputPortId, reference.category, reference.contract, reference.selection,
+    )
 }
 
 /** Project an actual registered type into the portable imported identity record. */
