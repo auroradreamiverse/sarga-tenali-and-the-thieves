@@ -143,6 +143,9 @@ class EntryWalls : ArtistBlenderComponent<EntryWallsSchema>(EntryWallsSchema::cl
         val rows = measurements.rows(schema.sources)
         val fields = schema.sourceKeys
         require(rows.map { it.values[fields.input] } == sourceIds)
+        val semanticDigests = rows.associate { row -> row.values[fields.input] to row.values[fields.semantic] }
+        // The producer publishes all four collections in its first formal blend.
+        val sourceArchive = ArtistValues.literal(rows.first().values[fields.path])
         val context = DescriptorRowAccess.context(measurements)
         val registry = requireNotNull(context.registry)
         val xyz = measurements[schema.offset].value
@@ -153,7 +156,8 @@ class EntryWalls : ArtistBlenderComponent<EntryWallsSchema>(EntryWallsSchema::cl
                 fun text(field: SchemaField<String>) = DescriptorRowAccess.value(measurements, row.binding(field))
                 val selected = text(fields.output)
                 SavedCollectionBindingSpec(text(fields.input), text(fields.component), text(fields.version),
-                    selected, selected, text(fields.entity), storageLogicalPath = text(fields.path))
+                    selected, selected, text(fields.entity), logicalPath = text(fields.path),
+                    storageLogicalPath = sourceArchive)
             }),
             SavedSourceLoadSpec(
                 SavedSourceLoadMode.Link, SavedSourceBundle.ContentDigest, SavedSourceAdmission.ExactOutputRequiredDigest,
@@ -215,7 +219,8 @@ class EntryWalls : ArtistBlenderComponent<EntryWallsSchema>(EntryWallsSchema::cl
                 val snapshot = SchemaSnapshots.sourceText(values,
                     values.selection(valuesPath.child("variants").child(name).child(key)),
                     ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true)
-                val digest = record.fields().getValue("semantic_sha256") as String
+                // Blender compares the observed fingerprint to this value before the scene is saved.
+                val digest = semanticDigests.getValue(inputId)
                 assets.instanceSavedCollection(source, root, instances.getValue(name).getValue(id), pose, roleProperties(
                     property("aurora_source_entity_id", NativeMetadataType.Text, constant(record.entityId)),
                     property("aurora_source_input_id", NativeMetadataType.Text, constant(inputId)),
