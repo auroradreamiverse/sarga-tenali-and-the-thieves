@@ -12,6 +12,8 @@ This standalone Sarga project carries the Royal Court components and production 
 - `src/main/storyboards/` contains the standalone Presentation catalogue and 510 board versions in 217 logical modules. Each version has a `storyboard.yaml` and its own `media/` folder. AVIF image samples were verified against the original PNGs. Authored covers, panel order, groups, cross-board references and exact local attachments stay with the selection. Twelve boards retain their authored timed holds.
 - `PHASE2-NOTES.md` and `PHASE2-STATUS.json` record the original design-example history.
 
+Run `sarga run -pipeline :tenali-court-interior-video` from the project root to build the court, render the frames, and publish `video/preview-tenali-component-util.mp4`. Sarga follows the declared producer pipelines and reuses their current cached outputs. For a cold timing, use `time sarga --refresh run -pipeline :tenali-court-interior-video`.
+
 ## Verification status
 
 One installed Presentation viewer session opened all 510 versions and verified 3,870 ordered panels, 3,578 groups, their covers and all 12 authored timelines. A seek across an authored hold selected the expected panel. A reviewed 24-frame animatic reopened from its receipt. All 4,022 AVIF files retain the exact decoded RGBA8 samples of the original media. Two references to the Hampi boulder-scree frame request an older SHA-256 than the retained source.
