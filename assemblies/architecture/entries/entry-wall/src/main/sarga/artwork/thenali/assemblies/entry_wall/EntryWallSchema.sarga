@@ -1,0 +1,144 @@
+package artwork.thenali.assemblies.entry_wall
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ObservedRecordDescriptor
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+internal val entryWallVariants = listOf("front_closed", "front_open", "rear_closed_wall", "rear_open_wall")
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+private val position = ListType(metres, minimum = 3L, maximum = 3L)
+private val pair = ListType(metres, minimum = 2L, maximum = 2L)
+private val scaleType = ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L)
+private val count = IntegerType(minimum = 0L)
+
+/** Both original wall measurements describe the same four outputs with separately authored rear selections. */
+class EntryWallSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val variants = values.scope("variants")
+    private val sourceType = RecordType(EntryWallSource::class)
+    private val variantType = RecordType(EntryWallVariant::class)
+
+    val sources = values.required("input_bindings", ListType(sourceType, minimum = 13L, maximum = 14L))
+    val sourceKeys get() = sourceType.schema
+    val definitions = entryWallVariants.associateWith { variants.required(it, variantType) }
+    val variantKeys get() = variantType.schema
+    val projection = ObservedRecordDescriptor(EntryWallVariant::class)
+    val tolerance = values.required("interface_tolerance_m", metres)
+    val roof = values.required("roof_contact_z_m", metres)
+    val minimumFloor = values.required("minimum_floor_reservation_z_m", metres)
+
+    val shell = ObservedRecordDescriptor(EntryWallShellSource::class)
+    val trim = ObservedRecordDescriptor(EntryWallTrimSource::class)
+    val mural = ObservedRecordDescriptor(EntryWallMuralSource::class)
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata("axes", "bounds_local_xyz_m", "floor_contact_z_m", "inside_normal_xyz", "shared_child_rule", "source_png_sha256")
+        constructionValues("values")
+    }
+}
+
+/** Preserve the source revision, collection identity and reviewed original measurement fingerprint. */
+class EntryWallSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+    val parameters = required("parameters_sha256", StringType(64L, 64L))
+
+    init {
+        metadata("measurement_id")
+    }
+}
+
+/** Define exact source selections, authored clipping bounds and child counts independently for each wall state. */
+class EntryWallVariant : ConfigurationSchema() {
+    private val instanceType = RecordType(EntryWallPlacement::class)
+
+    val shellInput = required("shell_input", StringType(1L))
+    val shellVariant = required("shell_variant", StringType(1L))
+    val trimInput = required("trim_input", StringType(1L))
+    val portalInput = required("door_portal_input", StringType(1L))
+    val portalTranslation = required("portal_translation_xyz_m", position)
+    val muralInput = optional("mural_input_id", StringType(1L))
+    val muralWidth = required("expected_mural_width_m", metres)
+    val windows = required("window_instances", ListType(instanceType, minimum = 0L))
+    val murals = required("mural_instances", ListType(instanceType, minimum = 0L))
+    val friezes = required("frieze_instances", ListType(instanceType, minimum = 0L))
+    val instanceKeys get() = instanceType.schema
+
+    val windowCount = required("window_count", count)
+    val muralCount = required("mural_count", count)
+    val friezeCount = required("frieze_count", count)
+    val childCount = required("expected_child_count", count)
+    val clipBounds = required("clip_region_bounds_u_z_m", ListType(metres, minimum = 4L, maximum = 4L))
+    val clipDepth = required("clipping_y_bounds_m", pair)
+    val scale = required("scale_xyz", scaleType)
+
+    init {
+        metadata("clipping_interface_clearance_m", "clipping_render_rule", "frame_bounds_exclusion_u_z_m", "saved_child_trim_rule")
+    }
+}
+
+/** One unchanged saved occurrence uses the original metre translation, XYZ Euler angles and scale. */
+class EntryWallPlacement : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val translation = required("translation_xyz_m", position)
+    val rotation = required("rotation_xyz_deg", ListType(AngleType(AngleUnit.DEGREE, precision), minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", scaleType)
+}
+
+/** The saved shell holds the exact front or rear opening list and the corresponding civil pilaster centres. */
+class EntryWallShellSource : ConfigurationSchema() {
+    private val openingType = RecordType(EntryWallOpening::class)
+    private val span = ListType(metres, minimum = 1L)
+
+    val pilasters = required("pilaster_centres_u_m", span)
+    // An explicit empty variant list removes all shared pilaster centres for that end.
+    val overrides = listOf("front", "rear").associateWith {
+        scope("variants.$it").optional("pilaster_centres_u_m", ListType(metres, minimum = 0L))
+    }
+    val openings = listOf("front", "rear").associateWith {
+        scope("variants.$it").required("window_openings", ListType(openingType, minimum = 0L))
+    }
+    val openingKeys get() = openingType.schema
+}
+
+/** Compare a window's original shell centre and saved source ID. */
+class EntryWallOpening : ConfigurationSchema() {
+    val centre = required("centre_xyz_m", position)
+    val input = required("input_id", StringType(1L))
+
+    init {
+        metadata("id", "clear_width_height_m", "rough_width_height_m")
+    }
+}
+
+/** Decorative pilasters can override the common registration for either end of the court. */
+class EntryWallTrimSource : ConfigurationSchema() {
+    private val span = ListType(metres, minimum = 1L)
+    val pilasters = required("pilaster_centres_u_m", span)
+    // An explicit empty variant list removes all shared pilaster centres for that end.
+    val overrides = listOf("front", "rear").associateWith {
+        scope("variants.$it").optional("pilaster_centres_u_m", ListType(metres, minimum = 0L))
+    }
+}
+
+/** The complete front and rear paintings retain their own authored widths. */
+class EntryWallMuralSource : ConfigurationSchema() {
+    val frontWidth = scope("entry_variant").required("width_m", metres)
+    val rearWidth = scope("rear_variant").required("width_m", metres)
+}

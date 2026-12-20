@@ -1,0 +1,191 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.element
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.joinText
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.rowBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.sequenceCountBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+import kotlin.math.abs
+
+/** Declares the original stone object names and IDs within the stage component's collection output. */
+class RoyalStageStoneRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    treadCount: ValueBinding<Long>,
+    stepCount: ValueBinding<Long>,
+    guardianCount: ValueBinding<Long>,
+    schema: RoyalStageStoneFields,
+    hasOrientedFaces: Boolean,
+    landingGridCount: ValueBinding<Long> = constant(0L),
+    register: (RoleFamily) -> RoleFamily,
+) {
+    val body: RoleFamily
+    val foundation: RoleFamily
+    val forwardTiers: RoleFamily
+    val stairVoids: RoleFamily
+    val guardianPedestals: RoleFamily
+    internal val foundationBorder: RoleFamily
+    internal val landingBorder: RoleFamily
+    internal val bottomBorder: RoleFamily
+    internal val nosings: RoleFamily
+    internal val landingGrid: RoleFamily
+    internal val landingFlowers: RoleFamily
+    internal val pedestalFlowers: RoleFamily
+    internal val riserFlowers: List<RoleFamily>
+    internal val partitionWingFlowers: List<RoleFamily>
+    internal val repeatedWingFlowers: List<RoleFamily>
+    internal val flatWingFlowers: RoleFamily?
+    internal val otherFaceFlowers: RoleFamily?
+
+    init {
+        fun named(key: String, prefix: String, count: ValueBinding<Long>, indexed: Boolean): RoleFamily =
+            register(roleFamily(key, count, indexBindings {
+                val name = if (indexed) indexedName(constant(prefix), indexValue(), minimumDigits = 2L)
+                    else constant(prefix)
+                royalStageGeometryRole(namespace, componentId, componentVersion, name, "stone")
+            }))
+
+        body = named("stage-stone-body", "platform.body", constant(1L), indexed = false)
+        foundation = named("stage-stone-foundation", "platform.foundation", constant(1L), indexed = false)
+        forwardTiers = named("stage-stone-forward-tiers", "construction.forward_step_", treadCount, indexed = true)
+        stairVoids = named("stage-stone-stair-voids", "construction.stair_void_", stepCount, indexed = true)
+        guardianPedestals = named("stage-stone-guardians", "construction.guardian_pedestal_", guardianCount, indexed = true)
+
+        fun border(part: String): RoleFamily =
+            register(roleFamily("platform-border-$part", constant(1L), indexBindings {
+                royalStageGeometryRole(namespace, componentId, componentVersion, constant("platform.inlay_border_$part"),
+                    "gilt", dataSuffix = "curve")
+            }))
+        foundationBorder = border("foundation")
+        landingBorder = border("landing")
+        bottomBorder = border("bottom")
+        nosings = register(roleFamily("stage-stair-nosings", treadCount, indexBindings {
+            val name = joinText(constant(""), indexedName(constant("stair_"), indexValue(), minimumDigits = 2L),
+                constant(".nosing"))
+            royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", dataSuffix = "curve")
+        }))
+        landingGrid = register(roleFamily("stage-landing-grid", landingGridCount, indexBindings {
+            val name = indexedName(constant("platform.landing_grid_"), indexValue(), minimumDigits = 2L)
+            royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", dataSuffix = "curve")
+        }))
+        landingFlowers = register(roleFamily("stage-landing-flowers", sequenceCountBinding(from(schema.landingInlayCentresXyM)), indexBindings {
+            val name = indexedName(constant("platform.landing_flower_"), indexValue(), minimumDigits = 2L)
+            royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt")
+        }))
+        pedestalFlowers = register(roleFamily("stage-pedestal-flowers", guardianCount, indexBindings {
+            val pedestal = indexedName(constant("platform.guardian_pedestal_"), indexValue(), minimumDigits = 2L)
+            val name = joinText(constant("."), pedestal, constant("flower"))
+            royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt")
+        }))
+        riserFlowers = (0L until schema.treadCount).map { tread ->
+            val stair = "stair_${tread.toString().padStart(2, '0')}.flower_"
+            val count = sequenceCountBinding(from(element(schema.platformProfilesRiserMotifStationsXM, tread)))
+            val indexed = indexBindings {
+                royalStageGeometryRole(namespace, componentId, componentVersion, indexedName(constant(stair), indexValue()), "gilt")
+            }
+            val source = DescriptorRowAccess.indexed(count, indexed)
+            register(RoleFamily("stage-riser-$tread-flowers", { values ->
+                val stations = source(values)
+                stations.mapIndexedValues { ordinal, _ ->
+                    val relative = ordinal - stations.count / 2L
+                    val side = if (relative < 0L) "left_" else "right_"
+                    val suffix = if (relative == 0L) "center" else side + abs(relative).toString().padStart(2, '0')
+                    royalStageGeometryRole(namespace, componentId, componentVersion, constant(stair + suffix), "gilt")
+                }
+            }, count, validateSchema = { DescriptorRowAccess.requireSchema(count, indexed, it) }))
+        }
+        partitionWingFlowers = listOf(-1, 1).map { sign ->
+            register(roleFamily("stage-wing-flower-$sign", constant(1L), indexBindings {
+                royalStageGeometryRole(namespace, componentId, componentVersion, constant("platform.wing_flower_$sign"), "gilt")
+            }))
+        }
+        repeatedWingFlowers = listOf(-1, 1).map { sign ->
+            val count = sequenceCountBinding(from(schema.wingInlayVerticalOffsetsM))
+            register(roleFamily("stage-wing-repeat-$sign", count, indexBindings {
+                val name = indexedName(constant("platform.wing_flower_${sign}_repeat_"), indexValue(), minimumDigits = 2L)
+                royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt")
+            }))
+        }
+
+        fun flatFlowers(key: String, source: SchemaField<LargeSequence<ConfigurationRecord>>) =
+            register(roleFamily(key, source, rowBindings(schema.faceFlowerType) {
+                val role = joinText(constant("."), constant("platform"), fromRow(this.schema.role))
+                royalStageGeometryRole(namespace, componentId, componentVersion, role, "gilt")
+            }))
+        flatWingFlowers = if (hasOrientedFaces) flatFlowers("stage-flat-wing-flowers", schema.frontWingFaceInlays) else null
+        otherFaceFlowers = if (hasOrientedFaces) flatFlowers("stage-other-face-flowers", schema.otherStoneFaceInlays) else null
+    }
+}
+
+/** Names both bracket orientations at each column and their separately owned temporary cutters. */
+class RoyalStageBracketRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    columnCount: ValueBinding<Long>,
+    openingCount: ValueBinding<Long>,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    internal val brackets = (0..1).map { orientation ->
+        val suffix = ".cusped_bracket_0$orientation"
+        register(roleFamily("stage-brackets-$orientation", columnCount, indexBindings {
+            val name = joinText(constant(""), indexedName(constant("column_"), indexValue(), minimumDigits = 2L),
+                constant(suffix))
+            royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt")
+        }))
+    }
+
+    internal val cutters = (0..3).map { column ->
+        (0..1).map { orientation ->
+            val prefix = "construction.column_0$column.openwork_0${orientation}_"
+            register(roleFamily("stage-opening-$column-$orientation", openingCount, indexBindings {
+                val name = indexedName(constant(prefix), indexValue(), minimumDigits = 2L)
+                royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt")
+            }))
+        }
+    }
+}
+
+internal fun royalStageGeometryRole(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    name: ValueBinding<String>,
+    material: String,
+    dataSuffix: String = "mesh",
+) = royalStageGeometryRole(namespace, componentId, componentVersion, name, constant(material), dataSuffix)
+
+internal fun royalStageGeometryRole(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    name: ValueBinding<String>,
+    material: ValueBinding<String>,
+    dataSuffix: String = "mesh",
+) = roleRow(
+    joinText(constant("."), namespace, name),
+    name,
+    dataName = joinText(constant("."), name, constant(dataSuffix)),
+    properties = roleProperties(
+        property("aurora_entity_id", NativeMetadataType.Text, joinText(constant("."), namespace, name)),
+        property("aurora_component_id", NativeMetadataType.Text, constant(componentId)),
+        property("aurora_component_version", NativeMetadataType.Text, constant(componentVersion)),
+        property("aurora_component_type", NativeMetadataType.Text, constant("model")),
+        property("aurora_material_region", NativeMetadataType.Text, material),
+    ),
+)

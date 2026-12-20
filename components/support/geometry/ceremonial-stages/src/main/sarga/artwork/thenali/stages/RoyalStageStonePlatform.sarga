@@ -1,0 +1,138 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeasuredEdgeFinishSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BooleanDifferenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.BoxSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.DifferenceOperandDisposal
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.UnionOperandDisposal
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.UnionSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.point3Binding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.size3Binding
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+
+private data class RoyalStageTread(val front: Double, val top: Double, val width: Double)
+
+internal data class RoyalStagePedestal(val x: Double, val y: Double, val width: Double, val depth: Double)
+
+internal data class RoyalStageStonePlatform(val body: ArtworkObject, val foundation: ArtworkObject)
+
+/**
+ * Builds the authored royal-stage stonework in its declared collection. Keep
+ * the original operand identities and apply the cuts before the editable edge
+ * finish. Each pedestal's relief is placed immediately after its union.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageStonePlatform(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageStoneRoles,
+    stone: ArtworkMaterial,
+    schema: RoyalStageStoneFields,
+    placePedestalRelief: suspend (Int, RoyalStagePedestal) -> Unit,
+): RoyalStageStonePlatform {
+    val footprint = measurements[schema.platformWidthDepthM].value
+    val width = footprint[0L].inMeters()
+    val depth = footprint[1L].inMeters()
+    val layout = RoyalStageStoneLayout(
+        width, depth, measurements[schema.topZM].value.inMeters(),
+        measurements[schema.platformProfilesFoundationHeightM].value.inMeters(),
+        width - 2.0 * measurements[schema.platformProfilesBodySideInsetM].value.inMeters(),
+        -depth / 2.0 + measurements[schema.platformProfilesBodyFrontRecessM].value.inMeters(),
+        depth / 2.0 - measurements[schema.platformProfilesBodyRearInsetM].value.inMeters(),
+        measurements[schema.treadM].value.inMeters(),
+        measurements[schema.detailGeometryBooleanOverlapM].value.inMeters(),
+    )
+    val fronts = measurements[schema.stairTreadFrontsYM].value
+    val tops = measurements[schema.stairTreadTopsZM].value
+    val widths = measurements[schema.platformProfilesStairWidthsM].value
+    val treads = (0L until minOf(fronts.count, tops.count, widths.count)).map { index ->
+        RoyalStageTread(fronts[index].inMeters(), tops[index].inMeters(), widths[index].inMeters())
+    }
+    val guardianCentres = measurements[schema.guardianLionLocalCentresXyzM].value
+    val pedestals = guardianCentres.map { centre ->
+        val size = measurements[checkNotNull(schema.guardianSupportsWidthDepthM)].value
+        RoyalStagePedestal(centre[0L].inMeters(), centre[1L].inMeters(), size[0L].inMeters(), size[1L].inMeters())
+    }
+    val stepCount = measurements[schema.steps].value
+    val bevelSegments = measurements[schema.resolutionBevelSegments].value
+    val local = CoordinateSpaceId("local")
+    fun metres(value: Double) = constant(Length.meters(value))
+
+    suspend fun stoneMember(box: RoyalStageStoneBox, family: RoleFamily, index: Long): ArtworkObject {
+        val (centre, size) = box
+        val spec = BoxSpec.CentreSize.bind(
+            point3Binding(metres(centre.x), metres(centre.y), metres(centre.z), local),
+            size3Binding(metres(size.x), metres(size.y), metres(size.z)),
+        )
+        return solids.box(measurements.settings(spec)).use { recipe ->
+            create(recipe.withMaterial(stone), family.at(measurements, index), collection)
+        }
+    }
+
+    suspend fun finishStoneMember(member: ArtworkObject, width: Double) {
+        val finish = MeasuredEdgeFinishSpec.bind(
+            metres(width), nativeIntegerBindingFromLong(constant(bevelSegments)),
+            constant("Owned measured edge profile"), constant("Preserve planar normal field"),
+        )
+        details.finishEdges(member, measurements.settings(finish))
+    }
+
+    var body = stoneMember(layout.body, roles.body, 0L)
+    val tierUnion = UnionSpec(
+        BooleanSolver.Exact,
+        ArtistValues.literal("Union recessed-wing stair tier"),
+        operandDisposal = UnionOperandDisposal.ObjectOnlyUnlink,
+    )
+    for ((index, tread) in treads.withIndex()) {
+        val tier = layout.forwardTier(tread.front, tread.top, tread.width) ?: continue
+        val operand = stoneMember(tier, roles.forwardTiers, index.toLong())
+        body = solids.union(body, LargeSequence.of(operand), tierUnion).singleObject()
+    }
+
+    for (index in 0 until Math.toIntExact(stepCount - 1L)) {
+        val tread = treads[index]
+        val void = layout.voidAboveTread(tread.front, tread.top, tread.width)
+        val cutter = stoneMember(void, roles.stairVoids, index.toLong())
+        body = solids.difference(
+            body, cutter,
+            BooleanDifferenceSpec(
+                ArtistValues.literal("Measured stair void " + index.toString().padStart(2, '0')),
+                solver = BooleanSolver.Exact,
+                disposition = ModifierDisposition.Apply,
+                operandDisposal = DifferenceOperandDisposal.ObjectOnlyUnlink,
+            ),
+        ).singleObject()
+    }
+
+    for ((index, pedestal) in pedestals.withIndex()) {
+        val box = layout.guardianPedestal(pedestal.x, pedestal.y, pedestal.width, pedestal.depth)
+        val operand = stoneMember(box, roles.guardianPedestals, index.toLong())
+        body = solids.union(
+            body, LargeSequence.of(operand),
+            UnionSpec(
+                BooleanSolver.Exact,
+                ArtistValues.literal("Union measured guardian pedestal " + index.toString().padStart(2, '0')),
+                operandDisposal = UnionOperandDisposal.ObjectOnlyUnlink,
+            ),
+        ).singleObject()
+        placePedestalRelief(index, pedestal)
+    }
+
+    finishStoneMember(body, measurements[schema.plinthBevelM].value.inMeters())
+    val foundation = stoneMember(layout.foundation, roles.foundation, 0L)
+    finishStoneMember(foundation, measurements[schema.platformProfilesBaseBevelM].value.inMeters())
+    return RoyalStageStonePlatform(body, foundation)
+}

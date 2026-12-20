@@ -1,0 +1,159 @@
+package artwork.thenali.models.pillar_reliefs
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkResource
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.PackedArraySources
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CellMaskBitOrder
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CellMaskOutsideBits
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.CellMaskSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridAxisScale
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridAxisSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridByteOrder
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridCompression
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridCoordinateMap
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridElement
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridEncoding
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridPayloadSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.GridPostScaleSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HeightFieldBodySpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HeightFieldShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HeightFieldShadingSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.HeightGridSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MaskedCellCastSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+
+private val reliefMetres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+private val reliefCount = IntegerType()
+private val reliefText = StringType(1L)
+
+/** One original stone or gold material occurrence. */
+class ElephantReliefMaterial : ConfigurationSchema() {
+    val inputId = required("input_id", reliefText)
+    val componentId = required("component_id", reliefText)
+    val version = required("version", reliefText)
+    val entity = required("entity_id", reliefText)
+    val region = required("region", reliefText)
+}
+
+/**
+ * The measurement document selects captured height and mask channels. The
+ * image calibration and file selections remain part of the saved snapshot.
+ */
+class ElephantReliefMeasured : ConfigurationSchema() {
+    private val values = scope("values")
+    val name = values.required("name", reliefText)
+    val entity = values.required("entity_id", reliefText)
+
+    private val geometry = values.scope("geometry")
+    val backing = geometry.required("backing_thickness_m", reliefMetres)
+
+    private val grid = values.scope("sculpt_grid")
+    val columns = grid.required("columns", reliefCount)
+    val rows = grid.required("rows", reliefCount)
+    val frontSign = grid.defaulted("front_image_coordinate_sign", IntegerType(-1L, 1L), 1L)
+    val xOrigin = grid.required("x_origin_m", reliefMetres)
+    val zOrigin = grid.required("z_origin_m", reliefMetres)
+    val xPitch = grid.required("x_pitch_m", reliefMetres)
+    val zPitch = grid.required("z_pitch_m", reliefMetres)
+    val quantum = grid.required("height_quantum_m", reliefMetres)
+    val heightEncoding = grid.required("height_encoding", reliefText)
+    val maskEncoding = grid.required("mask_encoding", reliefText)
+    val stoneHeight = grid.required("stone_height", reliefText)
+    val goldTop = grid.required("gold_top_height", reliefText)
+    val goldBottom = grid.required("gold_bottom_height", reliefText)
+    val mask = grid.required("gold_cell_mask", reliefText)
+
+    private val material = RecordType(ElephantReliefMaterial::class)
+    internal val materialFields get() = material.schema
+    val materials = values.required("material_bindings", ListType(material, minimum = 2L, maximum = 2L))
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("reference_calibration")
+        grid.metadata("width_m", "height_m")
+        geometry.metadata(
+            "width_m", "height_m", "stone_max_projection_m", "gold_max_projection_m", "border_width_m",
+            "elephants_per_panel", "forehead_plates_per_panel", "paired_pose", "assembly_base_z_m",
+            "assembly_face_offset_m", "frame_profile_edge_distance_m", "frame_profile_projection_m",
+            "elephant_cross_section_depth_to_half_width", "elephant_profile_radius_filter_cells",
+            "elephant_relief_edge_return_scale_m", "anatomy_groove_max_depth_m", "anatomy_groove_half_width_m",
+            "anatomy_groove_paths_left_xz_m", "gold_stalk_base_projection_m", "gold_petal_max_added_projection_m",
+            "gold_cross_section_depth_to_half_width", "gold_profile_radius_filter_cells", "gold_flowers",
+            "gold_edge_rounding_scale_m", "gold_engraving_depth_m", "elephant_shapes", "forehead_plate_and_eye_details",
+            "elephant_profile_radius_fairing_sigma_cells", "stone_surface_fairing_sigma_cells", "anatomical_volume_profiles",
+            "anatomy_groove_depth_m", "gold_vines", "elephant_outline_xz_m", "forehead_plate_outline_xz_m",
+            "forehead_plate_engraving_depth_m", "anatomical_lobes", "gold_leaves", "eye_outline_xz_m",
+            "forehead_plate_engraving_paths_xz_m", "anatomy_groove_paths_xz_m", "gold_stalk_projection_limit_m",
+        )
+        constructionValues("values")
+    }
+}
+
+/**
+ * The stone and gold use the same X/Z sampling lattice. The Y axis is the
+ * admitted relief height and the gold has physically separate top and bottom.
+ */
+internal class ElephantReliefControls(
+    private val values: Measurements,
+    private val schema: ElephantReliefMeasured,
+    private val arrays: Map<String, ArtworkResource>,
+) {
+    private val context = DescriptorRowAccess.context(values)
+    private val registry = requireNotNull(context.registry)
+    private val postScale = when (values[schema.frontSign].value) {
+        1L -> GridPostScaleSpec.PreserveAll
+        -1L -> GridPostScaleSpec(x = GridAxisScale.Multiply(ArtistValues.scalar(-1.0)))
+        else -> error("The relief front coordinate sign must be 1 or -1.")
+    }
+
+    init {
+        require(values[schema.heightEncoding].value == "zlib-base64-little-endian-int16-row-major")
+        require(values[schema.maskEncoding].value == "zlib-base64-packed-bits-little-bit-order-row-major")
+    }
+
+    /** Close the sampled stone face with the original perimeter and flat mounting surface. */
+    fun stone() = HeightFieldBodySpec(grid("stone-height", schema.stoneHeight),
+        length(-values[schema.backing].value.inMeters()), HeightFieldShadingSpec(
+            front = ArtistValues.literal(HeightFieldShade.Smooth), backing = ArtistValues.literal(HeightFieldShade.Flat),
+            walls = ArtistValues.literal(HeightFieldShade.Flat),
+        ))
+
+    /** The bit mask retains diagonal split contacts and the two independent packed height fields. */
+    fun gold() = MaskedCellCastSpec(grid("gold-top-height", schema.goldTop), grid("gold-bottom-height", schema.goldBottom), CellMaskSpec(
+        payload("gold-cell-mask", schema.mask, GridElement.UnsignedByte), ArtistValues.literal(values[schema.columns].value - 1L),
+        ArtistValues.literal(values[schema.rows].value - 1L), ArtistValues.literal(CellMaskBitOrder.LeastSignificantFirst),
+        ArtistValues.literal(CellMaskOutsideBits.IgnoreOutsideDeclaredExtent),
+    ))
+
+    private fun grid(port: String, field: SchemaField<String>) = HeightGridSpec(
+        payload(port, field, GridElement.SignedInt16), values[schema.columns], values[schema.rows],
+        quantum = values[schema.quantum], bias = length(0.0), coordinates = GridCoordinateMap.AxisSeparated(
+            GridAxisSpec.Column(values[schema.xOrigin], values[schema.xPitch]), GridAxisSpec.Height,
+            GridAxisSpec.Row(values[schema.zOrigin], values[schema.zPitch]), postScale,
+        ),
+    )
+    private fun payload(port: String, field: SchemaField<String>, element: GridElement): GridPayloadSpec.Resource {
+        val resource = arrays.getValue(port)
+        require(resource.resource.path.substringAfterLast('/') == values[field].value) {
+            "The selected relief file differs from its measurement for '$port'."
+        }
+        return GridPayloadSpec.Resource(
+            PackedArraySources.reference(resource), ArtistValues.literal(GridEncoding.Base64),
+            ArtistValues.literal(GridCompression.Zlib), ArtistValues.literal(element), ArtistValues.literal(GridByteOrder.Little),
+        )
+    }
+    private fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
+}

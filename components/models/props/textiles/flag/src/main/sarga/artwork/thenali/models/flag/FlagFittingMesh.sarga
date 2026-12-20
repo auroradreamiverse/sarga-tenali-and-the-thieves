@@ -1,0 +1,375 @@
+package artwork.thenali.models.flag
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Source face loops and UV coordinates for one banner fitting in native Float32 metres. */
+internal class FlagFittingMesh(
+    private val points: List<Vec3>,
+    private val faces: List<List<Int>>,
+    private val smooth: Boolean = true,
+    private val vertexUv: List<UV2>? = null,
+) {
+    /**
+     * Write the original per-vertex chart when the fitting supplies one. Otherwise, project each
+     * polygon onto the pair of axes left by its dominant normal, retaining an independent UV at
+     * each corner. The final gold-thread surface receives its own native triangle chart later.
+     */
+    fun capture(storage: OwnedBufferStore, pointScalars: Map<String, Double> = emptyMap()): MeshData {
+        val faceCount = faces.size.toLong()
+        val cornerCount = faces.sumOf { it.size.toLong() }
+        val workBytes = Math.addExact(Math.multiplyExact(faceCount + 1L, Long.SIZE_BYTES.toLong()), faceCount)
+        return storage.capacity.reserve("resident", workBytes).use {
+            val offsets = LongArray(faces.size + 1)
+            val dominant = ByteArray(faces.size)
+            for ((index, face) in faces.withIndex()) {
+                storage.checkActive()
+                offsets[index + 1] = Math.addExact(offsets[index], face.size.toLong())
+                if (vertexUv == null) {
+                    var normal = Vec3(0.0, 0.0, 0.0)
+                    for (corner in face.indices) {
+                        normal += points[face[corner]].cross(points[face[(corner + 1) % face.size]])
+                    }
+                    val x = abs(normal.x)
+                    val y = abs(normal.y)
+                    val z = abs(normal.z)
+                    dominant[index] = if (x >= y && x >= z) 0 else if (y >= z) 1 else 2
+                }
+            }
+
+            val uvs = LargeSequence.borrowed(cornerCount, storage::checkActive) { corner ->
+                val found = offsets.binarySearch(corner)
+                val polygon = if (found >= 0) found else -found - 2
+                val index = faces[polygon][Math.toIntExact(corner - offsets[polygon])]
+                val point = points[index]
+                vertexUv?.get(index) ?: when (dominant[polygon].toInt()) {
+                    0 -> UV2(point.y, point.z)
+                    1 -> UV2(point.x, point.z)
+                    else -> UV2(point.x, point.y)
+                }
+            }
+
+            val shade = if (smooth) FaceShade.Smooth else FaceShade.Flat
+            val pointAttributes = pointScalars.entries.map { (name, value) ->
+                val native = NativeName(name)
+                TypedAttribute(native, AttributeDomain.POINT,
+                    AttributeValues.Scalars(LargeSequence.borrowed(points.size.toLong(), storage::checkActive) { value }), native)
+            }
+            meshData(storage, flagModelSpace) {
+                vertices(points.size.toLong()) { index ->
+                    val point = points[Math.toIntExact(index)]
+                    Point3(flagModelSpace, Length.meters(point.x), Length.meters(point.y), Length.meters(point.z))
+                }
+                edges(0L) { error("The fitting's edges are defined by the authored face loops.") }
+                faces(faceCount) { index -> Face(this@FlagFittingMesh.faces[Math.toIntExact(index)], 0, shade) }
+                uvMaps(1L) { UVMap(NativeId("flag-fitting-metres"), uvs, NativeName("metric UV metres")) }
+                attributes(pointAttributes.size.toLong()) { index -> pointAttributes[Math.toIntExact(index)] }
+            }
+        }
+    }
+}
+
+/** Round the vector where the source constructs or stores a mathutils Vector. */
+internal fun nativeFlagPoint(x: Double, y: Double, z: Double) =
+    Vec3(x.toFloat().toDouble(), y.toFloat().toDouble(), z.toFloat().toDouble())
+
+private fun Vec3.native() = nativeFlagPoint(x, y, z)
+
+/** Build the four ring rows of the sewn sleeve, including both annular end walls. */
+internal fun flagSleeve(width: Double, length: Double, rodZ: Double, outer: Double, inner: Double, segments: Int): FlagFittingMesh {
+    require(width > 0.0 && length > 0.0 && outer > inner && inner > 0.0 && segments >= 3)
+    val points = ArrayList<Vec3>()
+    val uv = ArrayList<UV2>()
+    for (x in listOf(-width / 2.0, width / 2.0)) {
+        for (radius in listOf(outer, inner)) {
+            for (index in 0 until segments) {
+                val angle = 2.0 * PI * index / segments
+                points += nativeFlagPoint(x, radius * sin(angle), rodZ + radius * cos(angle))
+                uv += UV2(x + width / 2.0, length + (PI - angle) * outer)
+            }
+        }
+    }
+
+    val n = segments
+    val faces = buildList {
+        for (index in 0 until n) {
+            val next = (index + 1) % n
+            add(listOf(index, index + 2 * n, next + 2 * n, next))
+        }
+        for (index in 0 until n) {
+            val next = (index + 1) % n
+            add(listOf(n + index, n + next, 3 * n + next, 3 * n + index))
+        }
+        for (index in 0 until n) {
+            val next = (index + 1) % n
+            add(listOf(index, next, next + n, index + n))
+        }
+        for (index in 0 until n) {
+            val next = (index + 1) % n
+            add(listOf(2 * n + index, 3 * n + index, 3 * n + next, 2 * n + next))
+        }
+    }
+    return FlagFittingMesh(points, faces, vertexUv = uv)
+}
+
+/** The flap, ceiling plates and lower band use the same eight source corners and six flat faces. */
+internal fun flagBox(centre: Vec3, size: Vec3): FlagFittingMesh {
+    require(size.x > 0.0 && size.y > 0.0 && size.z > 0.0)
+    val half = size / 2.0
+    val points = buildList {
+        for (z in listOf(-half.z, half.z)) {
+            for (y in listOf(-half.y, half.y)) {
+                for (x in listOf(-half.x, half.x)) add(nativeFlagPoint(centre.x + x, centre.y + y, centre.z + z))
+            }
+        }
+    }
+    return FlagFittingMesh(points, listOf(
+        listOf(0, 2, 3, 1), listOf(4, 5, 7, 6), listOf(0, 1, 5, 4),
+        listOf(2, 6, 7, 3), listOf(0, 4, 6, 2), listOf(1, 3, 7, 5),
+    ), smooth = false)
+}
+
+/** Revolve the saved circular interface, keeping the major and minor metric distances on the loops. */
+internal fun flagTorus(
+    centre: Vec3, major: Double, minor: Double, u: Vec3, v: Vec3, majorSegments: Int, minorSegments: Int,
+): FlagFittingMesh {
+    require(major > minor && minor > 0.0 && majorSegments >= 3 && minorSegments >= 3)
+    val normal = u.cross(v).native()
+    val points = ArrayList<Vec3>()
+    val uv = ArrayList<UV2>()
+    for (row in 0 until majorSegments) {
+        val a = row * 2.0 * PI / majorSegments
+        val outward = ((u * cos(a)).native() + (v * sin(a)).native()).native()
+        for (column in 0 until minorSegments) {
+            val b = column * 2.0 * PI / minorSegments
+            val ring = (centre.native() + (outward * (major + minor * cos(b))).native()).native()
+            points += (ring + (normal * (minor * sin(b))).native()).native()
+            uv += UV2(a * major, b * minor)
+        }
+    }
+
+    val faces = buildList {
+        for (row in 0 until majorSegments) {
+            val next = (row + 1) % majorSegments
+            for (column in 0 until minorSegments) {
+                val ahead = (column + 1) % minorSegments
+                add(listOf(row * minorSegments + column, next * minorSegments + column,
+                    next * minorSegments + ahead, row * minorSegments + ahead))
+            }
+        }
+    }
+    return FlagFittingMesh(points, faces, vertexUv = uv)
+}
+
+/** Build the pole-and-ring ellipsoid used for the engraved rod beads, finials and fringe knots. */
+internal fun flagEllipsoid(centre: Vec3, radii: Vec3, segments: Int, rings: Int): FlagFittingMesh {
+    require(radii.x > 0.0 && radii.y > 0.0 && radii.z > 0.0 && segments >= 3 && rings >= 2)
+    val origin = centre.native()
+    val points = buildList {
+        add((origin + nativeFlagPoint(0.0, 0.0, radii.z)).native())
+        for (row in 1 until rings) {
+            val a = PI * row / rings
+            for (column in 0 until segments) {
+                val b = 2.0 * PI * column / segments
+                add((origin + nativeFlagPoint(radii.x * sin(a) * cos(b),
+                    radii.y * sin(a) * sin(b), radii.z * cos(a))).native())
+            }
+        }
+        add((origin + nativeFlagPoint(0.0, 0.0, -radii.z)).native())
+    }
+
+    val faces = buildList {
+        for (column in 0 until segments) add(listOf(0, 1 + column, 1 + (column + 1) % segments))
+        for (row in 0 until rings - 2) {
+            for (column in 0 until segments) {
+                val a = 1 + row * segments + column
+                val b = 1 + row * segments + (column + 1) % segments
+                add(listOf(a, a + segments, b + segments, b))
+            }
+        }
+        val lastRing = 1 + (rings - 2) * segments
+        for (column in 0 until segments) {
+            add(listOf(lastRing + column, points.lastIndex, lastRing + (column + 1) % segments))
+        }
+    }
+    return FlagFittingMesh(points, faces)
+}
+
+/**
+ * Revolve two rings along native Z with the same duplicated seam and profile UV as the source
+ * lathe. The source rotates rod and collar data around Y by π/2 and places that data at rod Z.
+ * The mounting stems keep their unrotated profile. The native cleanup welds each seam in place.
+ */
+internal fun flagLathe(
+    centre: Vec3, radius: Double, low: Double, high: Double, segments: Int, rodHeight: Double? = null,
+): FlagFittingMesh {
+    require(radius > 0.0 && low < high && segments >= 3)
+    val points = ArrayList<Vec3>()
+    val uv = ArrayList<UV2>()
+    val origin = centre.native()
+    // The rotation matrix and the evaluated Blender mesh both use native Float32.
+    val quarterTurn = (PI.toFloat() / 2.0f).toDouble()
+    val cosine = cos(quarterTurn).toFloat()
+    val sine = sin(quarterTurn).toFloat()
+    for (z in listOf(low, high)) {
+        for (index in 0..segments) {
+            val angle = (index.toDouble() / segments - .5) * 2.0 * PI
+            val point = (origin + nativeFlagPoint(radius * cos(angle), radius * sin(angle), z)).native()
+            points += if (rodHeight == null) point else {
+                val x = point.x.toFloat()
+                val vertical = point.z.toFloat()
+                nativeFlagPoint(
+                    (cosine * x + sine * vertical).toDouble(),
+                    point.y,
+                    (-sine * x + cosine * vertical + rodHeight.toFloat()).toDouble(),
+                )
+            }
+            uv += UV2(angle * radius, z)
+        }
+    }
+
+    val stride = segments + 1
+    val faces = buildList {
+        for (index in 0 until segments) add(listOf(index, index + 1, index + stride + 1, index + stride))
+        add((segments - 1 downTo 0).toList())
+        add((0 until segments).map { stride + it })
+    }
+    return FlagFittingMesh(points, faces, vertexUv = uv)
+}
+
+/**
+ * Sample the four sides of a single engraved lozenge before fitting its stroke to the front of
+ * the rod. The curve remains cyclic and the source never inserts an extra closing control point.
+ */
+internal fun flagDiamondPath(
+    x: Double, rodZ: Double, half: Double, height: Double, radius: Double, stroke: Double, embed: Double, samples: Int,
+): List<Vec3> {
+    require(half > 0.0 && height > 0.0 && radius > height / 2.0 && samples >= 1)
+    val corners = listOf(
+        nativeFlagPoint(x - half, 0.0, rodZ), nativeFlagPoint(x, 0.0, rodZ + height / 2.0),
+        nativeFlagPoint(x + half, 0.0, rodZ), nativeFlagPoint(x, 0.0, rodZ - height / 2.0),
+    )
+    return buildList {
+        for (index in corners.indices) {
+            val a = corners[index]
+            val b = corners[(index + 1) % corners.size]
+            for (step in 0 until samples) {
+                val fraction = (step.toDouble() / samples).toFloat()
+                fun blend(from: Double, to: Double) =
+                    ((1.0f - fraction) * from.toFloat() + fraction * to.toFloat()).toDouble()
+                val z = blend(a.z, b.z)
+                val dz = z - rodZ
+                val y = -sqrt(radius * radius - dz * dz) - stroke + embed
+                add(nativeFlagPoint(blend(a.x, b.x), y, z))
+            }
+        }
+    }
+}
+
+/**
+ * Sculpt one pointed rosette petal in the original radial basis, then seat its Float32 vertices
+ * into the visible face of the spherical finial. Both skins retain their authored loops until the
+ * native weld joins their endpoints.
+ */
+internal fun flagFinialPetal(
+    finialX: Double, rodZ: Double, radius: Double, front: Double, angle: Double,
+    root: Double, length: Double, width: Double, depth: Double, embed: Double, rows: Int, columns: Int,
+): FlagFittingMesh {
+    require(rows >= 2 && columns >= 2 && radius > 0.0 && length > 0.0 && width > 0.0 && depth > 0.0)
+    val direction = nativeFlagPoint(cos(angle), 0.0, sin(angle))
+    val along = (direction / sqrt(direction.dot(direction))).native()
+    val frontAxis = Vec3(0.0, -1.0, 0.0)
+    val sideAxis = along.cross(frontAxis).native().let { (it / sqrt(it.dot(it))).native() }
+    val normal = sideAxis.cross(along).native().let { (it / sqrt(it.dot(it))).native() }
+    val centre = (nativeFlagPoint(finialX, front, rodZ) + (direction * root).native()).native()
+    val points = buildList {
+        for (side in listOf(1, -1)) {
+            for (row in 0..rows) {
+                val t = row.toDouble() / rows
+                val ridge = sin(PI * t)
+                val breadth = width * ridge.pow(.85)
+                for (column in 0..columns) {
+                    val across = -1.0 + 2.0 * column / columns
+                    val raised = side * depth * ridge * (1.0 - .7 * abs(across))
+                    val sheet = (centre + (along * (length * t)).native()).native()
+                    val edge = (sheet + (sideAxis * (breadth * across / 2.0)).native()).native()
+                    val point = (edge + (normal * raised).native()).native()
+                    val dx = point.x - finialX
+                    val dz = point.z - rodZ
+                    val curve = sqrt(radius * radius - dx * dx - dz * dz)
+                    add(nativeFlagPoint(point.x, -curve + point.y - front + embed, point.z))
+                }
+            }
+        }
+    }
+
+    val stride = columns + 1
+    val sheetSize = (rows + 1) * stride
+    val faces = buildList {
+        for (side in 0..1) {
+            for (row in 0 until rows) {
+                for (column in 0 until columns) {
+                    val a = side * sheetSize + row * stride + column
+                    val face = listOf(a, a + 1, a + stride + 1, a + stride)
+                    add(if (side == 0) face else face.asReversed())
+                }
+            }
+        }
+        for (row in 0 until rows) {
+            val left = row * stride
+            val right = left + columns
+            add(listOf(left, left + sheetSize, left + stride + sheetSize, left + stride))
+            add(listOf(right, right + stride, right + stride + sheetSize, right + sheetSize))
+        }
+    }
+    return FlagFittingMesh(points, faces)
+}
+
+/** One native POLY strand and its original centreline measurement. */
+internal data class FlagStrand(val points: List<Vec3>, val centrelineLength: Double)
+
+/** Sample a helix by its physical axial spacing and authored pitch, starting both strands at opposite phases. */
+internal fun flagStrand(
+    x: Double, y: Double, start: Double, end: Double, orbit: Double, pitch: Double, spacing: Double, side: Int,
+): FlagStrand {
+    require(start != end && orbit > 0.0 && pitch > 0.0 && spacing > 0.0 && side in 0..1)
+    val intervals = ceil(abs(end - start) / spacing)
+    require(intervals >= 1.0 && intervals < Int.MAX_VALUE.toDouble())
+    val count = intervals.toInt()
+    val points = List(count + 1) { index ->
+        val z = start + (end - start) * (index.toDouble() / count)
+        val phase = PI * side + 2.0 * PI * abs(z - start) / pitch
+        nativeFlagPoint(x + orbit * cos(phase), y + orbit * sin(phase), z)
+    }
+
+    // The source sums Blender Vector lengths over the individual Float32 displacements.
+    var length = 0.0
+    for (index in 1 until points.size) {
+        val delta = (points[index] - points[index - 1]).native()
+        val squared = delta.x.toFloat() * delta.x.toFloat() +
+            delta.y.toFloat() * delta.y.toFloat() + delta.z.toFloat() * delta.z.toFloat()
+        length += sqrt(squared).toDouble()
+    }
+    return FlagStrand(points, length)
+}

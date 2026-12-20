@@ -1,0 +1,280 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal data class ChairLoftSection(val y: Double, val halfWidth: Double, val bottom: Double, val top: Double)
+
+/**
+ * Construct the sectional surfaces used in the original chair. The controls
+ * use measured units, with Float32 stores at the same boundaries as Blender
+ * Vector construction. Mesh and Blender operations remain separate so the
+ * author can apply the measured native finishes in source order.
+ */
+internal object MinisterChairStockSurfaces {
+    /** Use one vertex per pole and no duplicated longitudinal seam. */
+    fun ellipsoid(role: String, centre: Vec3, radii: Vec3, segments: Int, rings: Int): ChairFramePiece {
+        require(segments >= 3 && rings >= 2)
+        val origin = centre.stored()
+        val vertices = buildList {
+            add(origin.plusStored(nativeVector(0.0, 0.0, radii.z)))
+            for (row in 1 until rings) {
+                val phi = PI * row / rings
+                for (column in 0 until segments) {
+                    val theta = 2.0 * PI * column / segments
+                    add(origin.plusStored(nativeVector(
+                        radii.x * sin(phi) * cos(theta), radii.y * sin(phi) * sin(theta), radii.z * cos(phi),
+                    )))
+                }
+            }
+            add(origin.plusStored(nativeVector(0.0, 0.0, -radii.z)))
+        }
+        val south = vertices.lastIndex
+        val faces = buildList {
+            for (column in 0 until segments) add(listOf(0, 1 + column, 1 + (column + 1) % segments))
+            for (row in 0 until rings - 2) {
+                for (column in 0 until segments) {
+                    val a = 1 + row * segments + column
+                    val b = 1 + row * segments + (column + 1) % segments
+                    add(listOf(a, a + segments, b + segments, b))
+                }
+            }
+            val last = 1 + (rings - 2) * segments
+            for (column in 0 until segments) add(listOf(last + column, south, last + (column + 1) % segments))
+        }
+        return ChairFramePiece(role, vertices, faces, "gilt", 0.0, smooth = true)
+    }
+
+    /** Preserve each control section and its extrema through the source's monotone longitudinal loft. */
+    fun loft(
+        role: String,
+        centre: Vec3,
+        sections: List<ChairLoftSection>,
+        power: Double,
+        material: String,
+        segments: Int,
+        samples: Int,
+        checkActive: () -> Unit,
+        metricUv: Boolean = false,
+    ): ChairFramePiece {
+        require(sections.size >= 2 && power > 0.0 && segments >= 3 && samples > 0)
+        val times = sections.map { -it.y }
+        val spans = times.zipWithNext { a, b -> b - a }
+        require(spans.all { it > 0.0 }) { "The measured loft sections must descend in local Y." }
+        val radii = chairPathChannel(sections.map { it.halfWidth }, spans)
+        val bottom = chairPathChannel(sections.map { it.bottom }, spans)
+        val top = chairPathChannel(sections.map { it.top }, spans)
+
+        val sampled = buildList {
+            for ((index, span) in spans.withIndex()) {
+                checkActive()
+                for (sample in 0 until samples) {
+                    val t = sample.toDouble() / samples
+                    add(ChairLoftSection(-(times[index] + span * t), radii.at(index, span, t),
+                        bottom.at(index, span, t), top.at(index, span, t)))
+                }
+            }
+            add(sections.last())
+        }
+        val origin = centre.stored()
+        val vertices = sampled.flatMap { row ->
+            require(row.halfWidth > 0.0 && row.top > row.bottom)
+            val midpoint = (row.bottom + row.top) / 2.0
+            val half = (row.top - row.bottom) / 2.0
+            List(segments) { column ->
+                val angle = 2.0 * PI * column / segments
+                val x = cos(angle)
+                val z = sin(angle)
+                origin.plusStored(nativeVector(row.halfWidth * Math.copySign(abs(x).pow(power), x), row.y,
+                    midpoint + half * Math.copySign(abs(z).pow(power), z)))
+            }
+        }
+        val faces = cappedRings(sampled.size, segments)
+        val uv = if (metricUv) loftUv(vertices, faces, sampled.size, segments) else null
+        return ChairFramePiece(role, vertices, faces, material, 0.0, smooth = true, metricUv = uv)
+    }
+
+    /** Keep the true arc length along every ring and the centreline distance of each matching column. */
+    private fun loftUv(vertices: List<Vec3>, faces: List<List<Int>>, rows: Int, columns: Int): List<UV2> {
+        val across = Array(rows) { DoubleArray(columns + 1) }
+        val along = Array(rows) { DoubleArray(columns) }
+        for (row in 0 until rows) {
+            for (column in 0 until columns) {
+                val current = vertices[row * columns + column]
+                val next = vertices[row * columns + (column + 1) % columns]
+                across[row][column + 1] = across[row][column] + nativeChordLength(current, next)
+                if (row > 0) along[row][column] =
+                    along[row - 1][column] + nativeChordLength(current, vertices[(row - 1) * columns + column])
+            }
+        }
+        return faces.flatMap { face ->
+            val seam = face.maxOf { it % columns } - face.minOf { it % columns } > columns / 2
+            face.map { index ->
+                val row = index / columns
+                val column = index % columns
+                if (face.size == 4) UV2(across[row][if (seam && column == 0) columns else column], along[row][column])
+                else UV2(vertices[index].x, vertices[index].z)
+            }
+        }
+    }
+
+    /** Form the closed raised leaf from the source midrib, pointed tips and separate face depths. */
+    fun leaf(
+        role: String,
+        start: Vec3,
+        end: Vec3,
+        width: Double,
+        depth: Double,
+        curl: Double,
+        samples: Int,
+        across: Int,
+    ): ChairFramePiece {
+        require(samples > 1 && across > 0 && width > 0.0 && depth > 0.0)
+        val origin = start.stored()
+        val delta = end.stored().minusStored(origin)
+        val length = nativeChordLength(nativeVector(0.0, 0.0, 0.0), delta)
+        val axis = delta.unitStored().unitStored()
+        var normal = nativeVector(0.0, -1.0, 0.0)
+        if (abs(axis.y) > 0.9) normal = nativeVector(0.0, 0.0, 1.0)
+        val side = axis.crossStored(normal).unitStored()
+        val out = side.crossStored(axis).unitStored()
+        val vertices = buildList {
+            for (face in listOf(1, -1)) {
+                for (row in 0..samples) {
+                    val t = row.toDouble() / samples
+                    val sine = sin(PI * t)
+                    val spread = width * sine.pow(0.85)
+                    for (column in 0..across) {
+                        val u = -1.0 + 2.0 * column / across
+                        add(origin.plusStored(axis.timesStored(length * t)).plusStored(side.timesStored(spread * u / 2.0))
+                            .plusStored(out.timesStored(curl * t * t + face * depth * sine * (1.0 - 0.7 * abs(u)))))
+                    }
+                }
+            }
+        }
+        return ChairFramePiece(role, vertices, loftStripFaces(samples + 1, across, closeEnds = false), "gilt", 0.0,
+            smooth = true)
+    }
+
+    /** Follow each guide tangent and retain the independent face depths and four edge strips. */
+    fun sweep(
+        role: String,
+        path: List<Vec3>,
+        widths: List<Double>,
+        normal: Vec3,
+        depth: Double,
+        across: Int,
+        material: String,
+    ): ChairFramePiece {
+        require(path.size >= 2 && path.size == widths.size && across > 0)
+        val n = normal.stored().unitStored()
+        val vertices = buildList {
+            for (face in listOf(1, -1)) {
+                for ((index, point) in path.withIndex()) {
+                    val tangent = path[minOf(index + 1, path.lastIndex)].minusStored(path[maxOf(index - 1, 0)]).unitStored()
+                    val side = tangent.crossStored(n).unitStored()
+                    val out = side.crossStored(tangent).unitStored()
+                    for (column in 0..across) {
+                        val u = -1.0 + 2.0 * column / across
+                        val lateral = side.timesStored(widths[index]).timesStored(u).divStored(2.0)
+                        add(point.plusStored(lateral).plusStored(out.timesStored(face * depth * (1.0 - 0.85 * abs(u)))))
+                    }
+                }
+            }
+        }
+
+        val faces = loftStripFaces(path.size, across, closeEnds = true)
+        val uv = if (material == "crimson_damask") sweepUv(vertices, faces, path.size, across + 1) else null
+        return ChairFramePiece(role, vertices, faces, material, 0.0, smooth = true, metricUv = uv)
+    }
+
+    private fun sweepUv(vertices: List<Vec3>, faces: List<List<Int>>, rows: Int, columns: Int): List<UV2> {
+        val faceSize = rows * columns
+        val uv = Array(vertices.size) { UV2(0.0, 0.0) }
+        for (face in 0..1) {
+            val faceOffset = face * faceSize
+            val along = DoubleArray(columns)
+            for (row in 0 until rows) {
+                var across = 0.0
+                for (column in 0 until columns) {
+                    val index = faceOffset + row * columns + column
+                    val point = vertices[index]
+                    if (column > 0) across += nativeChordLength(point, vertices[index - 1])
+                    if (row > 0) along[column] += nativeChordLength(point, vertices[index - columns])
+                    uv[index] = UV2(across, along[column])
+                }
+            }
+        }
+        return faces.flatMap { it.map { index -> uv[index] } }
+    }
+
+    private fun loftStripFaces(rows: Int, across: Int, closeEnds: Boolean): List<List<Int>> = buildList {
+        val columns = across + 1
+        val half = rows * columns
+        for (face in 0..1) {
+            for (row in 0 until rows - 1) {
+                for (column in 0 until across) {
+                    val index = face * half + row * columns + column
+                    val quad = listOf(index, index + 1, index + columns + 1, index + columns)
+                    add(if (face == 0) quad else quad.reversed())
+                }
+            }
+        }
+        for (row in 0 until rows - 1) {
+            for (column in listOf(0, across)) {
+                val a = row * columns + column
+                val b = a + columns
+                add(listOf(a, b, b + half, a + half))
+            }
+        }
+        if (closeEnds) {
+            for (row in listOf(0, rows - 1)) {
+                for (column in 0 until across) {
+                    val a = row * columns + column
+                    add(listOf(a, a + half, a + half + 1, a + 1))
+                }
+            }
+        }
+    }
+}
+
+/** Connect the consecutive original cross-sections and close their end plates. */
+internal fun cappedRings(rows: Int, columns: Int): List<List<Int>> = buildList {
+    for (row in 0 until rows - 1) {
+        for (column in 0 until columns) {
+            val a = row * columns + column
+            val b = row * columns + (column + 1) % columns
+            add(listOf(a, b, b + columns, a + columns))
+        }
+    }
+    add((columns - 1 downTo 0).toList())
+    add(List(columns) { (rows - 1) * columns + it })
+}
+
+internal fun Vec3.stored() = nativeVector(x, y, z)
+internal fun Vec3.plusStored(other: Vec3) = nativeVector(x + other.x, y + other.y, z + other.z)
+internal fun Vec3.minusStored(other: Vec3) = nativeVector(x - other.x, y - other.y, z - other.z)
+internal fun Vec3.timesStored(scalar: Double) = scalar.toFloat().toDouble().let { nativeVector(x * it, y * it, z * it) }
+private fun Vec3.divStored(scalar: Double) = scalar.toFloat().toDouble().let { nativeVector(x / it, y / it, z / it) }
+
+/** Mathutils uses Float32 products and differences for a Vector cross product. */
+internal fun Vec3.crossStored(other: Vec3) = nativeVector(
+    (y.toFloat() * other.z.toFloat() - z.toFloat() * other.y.toFloat()).toDouble(),
+    (z.toFloat() * other.x.toFloat() - x.toFloat() * other.z.toFloat()).toDouble(),
+    (x.toFloat() * other.y.toFloat() - y.toFloat() * other.x.toFloat()).toDouble(),
+)
+
+internal fun Vec3.unitStored(): Vec3 {
+    val a = x.toFloat()
+    val b = y.toFloat()
+    val c = z.toFloat()
+    val square = a * a + b * b + c * c
+    require(square > 1e-35f) { "A minister chair surface has a collapsed guide frame." }
+    return timesStored((1.0f / sqrt(square)).toDouble())
+}

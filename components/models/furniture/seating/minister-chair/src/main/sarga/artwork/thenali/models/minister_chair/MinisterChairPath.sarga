@@ -1,0 +1,93 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+/**
+ * Sample the measured guide by chord length. Each axis uses the source's
+ * monotone Hermite tangents, so a change of slope cannot overshoot the
+ * measured extremum of a cabriole leg, arm neck or apron vine.
+ */
+internal fun ministerChairPath(
+    controls: List<Vec3>,
+    samplesPerSpan: Int,
+    checkActive: () -> Unit,
+): List<Vec3> {
+    require(controls.size >= 2 && samplesPerSpan > 0)
+    val points = controls.map { nativeVector(it.x, it.y, it.z) }
+    val knots = ArrayList<Double>(points.size)
+    knots.add(0.0)
+    for ((a, b) in points.zipWithNext()) {
+        val chord = nativeChordLength(a, b)
+        require(chord > 0.0) { "A minister chair guide repeats a source station." }
+        knots.add(knots.last() + chord)
+    }
+
+    val spans = knots.zipWithNext { a, b -> b - a }
+    val x = chairPathChannel(points.map { it.x }, spans)
+    val y = chairPathChannel(points.map { it.y }, spans)
+    val z = chairPathChannel(points.map { it.z }, spans)
+    val output = ArrayList<Vec3>(Math.addExact(Math.multiplyExact(spans.size, samplesPerSpan), 1))
+    for ((index, span) in spans.withIndex()) {
+        checkActive()
+        for (sample in 0 until samplesPerSpan) {
+            val t = sample.toDouble() / samplesPerSpan
+            output.add(nativeVector(x.at(index, span, t), y.at(index, span, t), z.at(index, span, t)))
+        }
+    }
+
+    // The last measured point is retained directly, without resampling the final knot.
+    output.add(points.last())
+    return output
+}
+
+/** Interpolate the independent source widths against the sampled path ordinal. */
+internal fun ministerChairPathWidths(pointCount: Int, widths: List<Double>): List<Double> {
+    require(pointCount >= 2 && widths.isNotEmpty())
+    return List(pointCount) { index ->
+        val fraction = index.toDouble() / (pointCount - 1) * (widths.size - 1)
+        val a = fraction.toInt()
+        val b = minOf(a + 1, widths.lastIndex)
+        widths[a] * (1.0 - (fraction - a)) + widths[b] * (fraction - a)
+    }
+}
+
+/** Measure the displacement using the same single-precision Vector boundary as bpy. */
+internal fun nativeChordLength(a: Vec3, b: Vec3): Double {
+    val dx = (b.x - a.x).toFloat()
+    val dy = (b.y - a.y).toFloat()
+    val dz = (b.z - a.z).toFloat()
+    return sqrt(dx * dx + dy * dy + dz * dz).toDouble()
+}
+
+internal fun chairPathChannel(values: List<Double>, spans: List<Double>): ChairPathChannel {
+    val slopes = values.zipWithNext().mapIndexed { index, (a, b) -> (b - a) / spans[index] }
+    val tangents = ArrayList<Double>(values.size)
+    tangents.add(slopes.first())
+    for (index in 1 until values.lastIndex) {
+        val a = slopes[index - 1]
+        val b = slopes[index]
+        val before = spans[index - 1]
+        val after = spans[index]
+        if (a * b <= 0.0) {
+            tangents.add(0.0)
+        } else {
+            // The interval weights preserve the exact source's asymmetric station spacing.
+            val left = 2.0 * after + before
+            val right = after + 2.0 * before
+            tangents.add((left + right) / (left / a + right / b))
+        }
+    }
+    tangents.add(slopes.last())
+    return ChairPathChannel(values, tangents)
+}
+
+/** A scalar guide with its derivative at each original control point. */
+internal class ChairPathChannel(private val values: List<Double>, private val tangents: List<Double>) {
+    fun at(index: Int, span: Double, t: Double): Double =
+        (2.0 * t.pow(3) - 3.0 * t * t + 1.0) * values[index] +
+            (t.pow(3) - 2.0 * t * t + t) * span * tangents[index] +
+            (-2.0 * t.pow(3) + 3.0 * t * t) * values[index + 1] +
+            (t.pow(3) - t * t) * span * tangents[index + 1]
+}

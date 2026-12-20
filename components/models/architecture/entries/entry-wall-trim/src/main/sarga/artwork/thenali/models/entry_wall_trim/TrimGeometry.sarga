@@ -1,0 +1,235 @@
+package artwork.thenali.models.entry_wall_trim
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** Physical X/Z geometry before the source's final rigid mounting offset. */
+internal data class TrimPoint(val x: Double, val z: Double)
+internal data class TrimSpan(val low: Double, val high: Double)
+internal data class TrimRectangle(val left: Double, val right: Double, val bottom: Double, val top: Double) {
+    fun contains(x: Double, z: Double) = x >= left && x <= right && z >= bottom && z <= top
+
+    fun overlaps(other: TrimRectangle, tolerance: Double) =
+        minOf(right, other.right) - maxOf(left, other.left) > tolerance &&
+            minOf(top, other.top) - maxOf(bottom, other.bottom) > tolerance
+
+    fun strictlyInside(other: TrimRectangle, margin: Double) =
+        left > other.left + margin && right < other.right - margin &&
+            bottom > other.bottom + margin && top < other.top - margin
+
+    fun expanded(radius: Double) = TrimRectangle(left - radius, right + radius, bottom - radius, top + radius)
+
+    fun nativeEnvelope() = TrimRectangle(left.toFloat().toDouble(), right.toFloat().toDouble(),
+        bottom.toFloat().toDouble(), top.toFloat().toDouble())
+}
+
+/** Local X/Z extents used only to preserve the original constructive exclusions. */
+internal fun trimBounds(points: List<Vec3>, coordinate: (Double) -> Double = { it }): TrimRectangle {
+    var left = Double.POSITIVE_INFINITY
+    var right = Double.NEGATIVE_INFINITY
+    var bottom = Double.POSITIVE_INFINITY
+    var top = Double.NEGATIVE_INFINITY
+    for (point in points) {
+        val x = coordinate(point.x)
+        val z = coordinate(point.z)
+        left = minOf(left, x)
+        right = maxOf(right, x)
+        bottom = minOf(bottom, z)
+        top = maxOf(top, z)
+    }
+    require(left.isFinite() && bottom.isFinite()) { "An exclusion requires a nonempty authored mesh." }
+    return TrimRectangle(left, right, bottom, top)
+}
+
+/** Ordered local coordinates and polygons for one eventual native mesh. */
+internal data class TrimMesh(val vertices: List<Vec3>, val faces: List<List<Int>>)
+
+private val boxFaces = listOf(
+    listOf(0, 1, 2, 3), listOf(4, 7, 6, 5),
+    listOf(0, 4, 5, 1), listOf(1, 5, 6, 2), listOf(2, 6, 7, 3), listOf(3, 7, 4, 0),
+)
+
+internal fun trimBox(rect: TrimRectangle, front: Double, back: Double) = TrimMesh(
+    listOf(front, back).flatMap { y ->
+        listOf(Vec3(rect.left, y, rect.bottom), Vec3(rect.right, y, rect.bottom),
+            Vec3(rect.right, y, rect.top), Vec3(rect.left, y, rect.top))
+    },
+    boxFaces,
+)
+
+/**
+ * Partition a rectangular band before creating its mesh. Each exclusion emits
+ * left, right, bottom and top fragments in that order. Contact at an edge
+ * leaves the fragment unchanged, as the source uses strict interior overlap.
+ */
+internal fun trimVisibleRectangles(rect: TrimRectangle, exclusions: List<TrimRectangle>): List<TrimRectangle> {
+    var visible = listOf(rect)
+    for (cut in exclusions) {
+        visible = buildList {
+            for ((x0, x1, z0, z1) in visible) {
+                val (a, b, c, d) = cut
+                if (b <= x0 || a >= x1 || d <= z0 || c >= z1) {
+                    add(TrimRectangle(x0, x1, z0, z1))
+                    continue
+                }
+
+                if (x0 < a) add(TrimRectangle(x0, minOf(a, x1), z0, z1))
+                if (b < x1) add(TrimRectangle(maxOf(b, x0), x1, z0, z1))
+                val middleLeft = maxOf(a, x0)
+                val middleRight = minOf(b, x1)
+                if (z0 < c) add(TrimRectangle(middleLeft, middleRight, z0, minOf(c, z1)))
+                if (d < z1) add(TrimRectangle(middleLeft, middleRight, maxOf(d, z0), z1))
+            }
+        }
+    }
+    return visible
+}
+
+/** Preserve the ordered fragments of a rail or pendant opening after subtracting one interval. */
+internal fun trimSubtract(spans: List<TrimSpan>, exclusion: TrimSpan): List<TrimSpan> = buildList {
+    for ((a, b) in spans) {
+        val (left, right) = exclusion
+        if (right <= a || left >= b) {
+            add(TrimSpan(a, b))
+        } else {
+            if (a < left) add(TrimSpan(a, minOf(left, b)))
+            if (right < b) add(TrimSpan(maxOf(right, a), b))
+        }
+    }
+}
+
+/**
+ * Sweep the source's circular rail section through its X/Z control points.
+ * Tangents use the adjacent measured points, with the original X-axis normal
+ * at zero-length tangents. The disc caps and side loops keep their source order.
+ */
+internal fun trimTube(points: List<Vec3>, radius: Double, sides: Int): TrimMesh {
+    val vertices = buildList {
+        for ((i, p) in points.withIndex()) {
+            val a = points[maxOf(0, i - 1)]
+            val b = points[minOf(points.lastIndex, i + 1)]
+            val dx = b.x - a.x
+            val dz = b.z - a.z
+            val length = hypot(dx, dz)
+            val nx = if (length == 0.0) 1.0 else -dz / length
+            val nz = if (length == 0.0) 0.0 else dx / length
+            for (j in 0 until sides) {
+                val angle = 2.0 * PI * j / sides
+                add(Vec3(p.x + radius * cos(angle) * nx, p.y + radius * sin(angle), p.z + radius * cos(angle) * nz))
+            }
+        }
+    }
+
+    val faces = buildList {
+        for (i in 0 until points.lastIndex) for (j in 0 until sides) {
+            val next = (j + 1) % sides
+            add(listOf(i * sides + j, i * sides + next, (i + 1) * sides + next, (i + 1) * sides + j))
+        }
+        add((0 until sides).reversed().toList())
+        val end = points.lastIndex * sides
+        add((end until end + sides).toList())
+    }
+    return TrimMesh(vertices, faces)
+}
+
+/**
+ * Author the whole rail's beads as one mesh. Every bead keeps independent
+ * poles, rings and original face order even when their extents overlap.
+ */
+internal fun trimBeads(centres: List<Vec3>, radius: Double, sides: Int, rings: Int, checkActive: () -> Unit): TrimMesh {
+    val vertices = ArrayList<Vec3>()
+    val faces = ArrayList<List<Int>>()
+    for (centre in centres) {
+        checkActive()
+        val x = centre.x
+        val y = centre.y
+        val z = centre.z
+        val start = vertices.size
+        vertices.add(Vec3(x, y, z + radius))
+        for (k in 1 until rings) for (j in 0 until sides) {
+            val theta = PI * k / rings
+            val phi = 2.0 * PI * j / sides
+            vertices.add(Vec3(x + radius * sin(theta) * cos(phi), y + radius * sin(theta) * sin(phi), z + radius * cos(theta)))
+        }
+
+        val end = vertices.size
+        vertices.add(Vec3(x, y, z - radius))
+        for (j in 0 until sides) {
+            val next = (j + 1) % sides
+            faces.add(listOf(start, start + 1 + j, start + 1 + next))
+            faces.add(listOf(end, start + 1 + (rings - 2) * sides + next, start + 1 + (rings - 2) * sides + j))
+        }
+        for (k in 0 until rings - 2) for (j in 0 until sides) {
+            val a = start + 1 + k * sides + j
+            val b = start + 1 + k * sides + (j + 1) % sides
+            faces.add(listOf(a, b, b + sides, a + sides))
+        }
+    }
+    return TrimMesh(vertices, faces)
+}
+
+/** The front and rear of a relief leaf share one rectangular sample grid with a closed perimeter. */
+internal fun trimClosedLeaf(front: List<Vec3>, back: List<Vec3>, rows: Int, columns: Int): TrimMesh {
+    val count = front.size
+    require(count == back.size && count == (rows + 1) * (columns + 1))
+    val stride = columns + 1
+    val boundary = buildList {
+        addAll(0..columns)
+        for (row in 1..rows) add(row * stride + columns)
+        for (column in columns - 1 downTo 0) add(rows * stride + column)
+        for (row in rows - 1 downTo 1) add(row * stride)
+    }
+    val faces = buildList {
+        for (row in 0 until rows) for (column in 0 until columns) {
+            val a = row * stride + column
+            val b = a + stride
+            add(listOf(a, b, b + 1, a + 1))
+            add(listOf(a + count, a + 1 + count, b + 1 + count, b + count))
+        }
+        for ((i, a) in boundary.withIndex()) {
+            val b = boundary[(i + 1) % boundary.size]
+            add(listOf(a, a + count, b + count, b))
+        }
+    }
+    return TrimMesh(front + back, faces)
+}
+
+/** Sample the original lens cross-section for each independent carved rosette petal. */
+internal fun trimLens(
+    base: TrimPoint,
+    tip: TrimPoint,
+    width: Double,
+    front: Double,
+    depth: Double,
+    rows: Int,
+    columns: Int,
+    widthPower: Double,
+    crownPower: Double,
+    backThickness: Double,
+): TrimMesh {
+    val dx = tip.x - base.x
+    val dz = tip.z - base.z
+    val length = hypot(dx, dz)
+    require(length > 0.0)
+    val nx = -dz / length
+    val nz = dx / length
+    val vertices = buildList {
+        for (k in 0..rows) {
+            val t = k.toDouble() / rows
+            val midX = base.x + dx * t
+            val midZ = base.z + dz * t
+            val sine = sin(PI * t)
+            val halfWidth = width * sine.pow(widthPower)
+            for (j in 0..columns) {
+                val u = 2.0 * j / columns - 1.0
+                add(Vec3(midX + nx * halfWidth * u, front - depth * sine.pow(crownPower) * (1.0 - u * u),
+                    midZ + nz * halfWidth * u))
+            }
+        }
+    }
+    return trimClosedLeaf(vertices, vertices.map { Vec3(it.x, front + backThickness, it.z) }, rows, columns)
+}

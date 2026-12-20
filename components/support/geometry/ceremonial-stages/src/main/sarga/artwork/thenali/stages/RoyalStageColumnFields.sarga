@@ -1,0 +1,158 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+/**
+ * One painted shaft band in the original order. Both height and texture
+ * coordinates are measured in metres and the adjoining bands keep separate seams.
+ */
+class RoyalStageShaftBand : ConfigurationSchema() {
+    private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(
+        precision = NumericPrecision.Binary64,
+        conversion = PrecisionConversion.AllowRounding,
+    ))
+    val lowZ = required("z0", metres)
+    val highZ = required("z1", metres)
+    val lowV = required("v0", metres)
+    val highV = required("v1", metres)
+}
+
+/**
+ * Binds the measured support profiles, shaft paint layout and gilt trim.
+ * The foot fields are read only for the stage that declares an octagonal foot.
+ */
+abstract class RoyalStageColumnFields(
+    treadCount: Long,
+    guardianCount: Long,
+    exactBracketProfilePairs: Boolean,
+    finialStations: Long,
+    exactFinialProfilePairs: Boolean,
+    hasSoffitClearance: Boolean,
+    shaftBandCount: Long,
+    glyphRunCount: Long = 98L,
+) : RoyalStageMaterialFields(
+    treadCount, guardianCount, exactBracketProfilePairs, finialStations, exactFinialProfilePairs, hasSoffitClearance,
+) {
+    private val phase = scope("values.paint_phase_layout")
+    private val foot = scope("values.support_octagonal_foot")
+    private val detail = scope("values.detail_geometry")
+    private val ornament = scope("values.ornament_geometry")
+    private val jewellery = scope("values.jewellery_geometry")
+    private val rosette = scope("values.column_rosette_jewellery")
+    private val carving = scope("values.support_carving")
+    private val glyph = scope("values.support_carving_glyph")
+    private val resolution = scope("values.resolution")
+    private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+    private val band = RecordType(RoyalStageShaftBand::class)
+    internal val shaftBand = band.schema
+
+    val columnRadiusHeightProfileM = optional("values.column_radius_height_profile_m", ListType(
+        pairOfMetres, minimum = 10L, maximum = 10L,
+    ))
+    val columnBaseRadiusHeightProfileM = optional("values.column_base_radius_height_profile_m", ListType(
+        pairOfMetres, minimum = 13L, maximum = 13L,
+    ))
+    val supportRingSamplesM = optional("values.support_ring_samples_m", ListType(pairOfMetres, minimum = 11L, maximum = 11L))
+
+    val paintPhaseLayoutUOriginM = phase.optional("u_origin_m", metres)
+    val paintPhaseLayoutShaftLocalBands = phase.optional("shaft_local_bands", ListType(
+        band, minimum = shaftBandCount, maximum = shaftBandCount,
+    ))
+    val paintPhaseLayoutAngularPatternRepeats = phase.optional("angular_pattern_repeats", IntegerType())
+    val paintPhaseLayoutSourceGoldUExtentM = phase.optional("source_gold_u_extent_m", pairOfMetres)
+
+    val supportOctagonalFootSegments = foot.optional("segments", IntegerType())
+    val supportOctagonalFootPhaseRad = foot.optional("phase_rad", AngleType(AngleUnit.RADIAN, PrecisionPolicy(
+        precision = NumericPrecision.Binary64,
+        conversion = PrecisionConversion.AllowRounding,
+    )))
+    val supportOctagonalFootRadiusIsApothem = foot.optional("radius_is_apothem", BooleanType())
+    val supportOctagonalFootProfileRzM = foot.optional("profile_rz_m", ListType(
+        pairOfMetres, minimum = 2L, maximum = 2L,
+    ))
+    val supportOctagonalFootUpperProfileStartIndex = foot.optional("upper_profile_start_index", IntegerType())
+
+    val detailGeometrySupportRingStandoffM = detail.optional("support_ring_standoff_m", metres)
+    val detailGeometrySupportRingTubeM = detail.optional("support_ring_tube_m", metres)
+    val detailGeometryCapitalFluteUpperOffsetM = detail.optional("capital_flute_upper_offset_m", metres)
+    val detailGeometryCapitalFluteLowerOffsetM = detail.optional("capital_flute_lower_offset_m", metres)
+    val ornamentGeometryCapitalFluteCount = ornament.optional("capital_flute_count", IntegerType())
+    val ornamentGeometryCapitalFluteRadiusM = ornament.optional("capital_flute_radius_m", metres)
+
+    val supportCarvingBaseRepeatCount = carving.optional("base_repeat_count", IntegerType())
+    val supportCarvingBaseProfileRadiusM = carving.optional("base_profile_radius_m", metres)
+    val supportCarvingBaseHeightAboveLandingM = carving.optional("base_height_above_landing_m", metres)
+    val supportCarvingBaseGlyphWidthM = carving.optional("base_glyph_width_m", metres)
+    val supportCarvingBaseGlyphDepthM = carving.optional("base_glyph_depth_m", metres)
+    val supportCarvingBaseProfileTangentDrDz = carving.optional("base_profile_tangent_dr_dz", scalar)
+    val supportCarvingBaseSurfaceOffsetM = carving.optional("base_surface_offset_m", metres)
+    val supportCarvingGlyphMaskWidthHeightPx = glyph.optional("mask_width_height_px", ListType(
+        IntegerType(), minimum = 2L, maximum = 2L,
+    ))
+    val supportCarvingGlyphMaskRowRuns = glyph.optional("mask_row_runs", ListType(
+        ListType(IntegerType(), minimum = 3L, maximum = 3L), minimum = glyphRunCount, maximum = glyphRunCount,
+    ))
+
+    val supportCarvingCapitalLeafCount = carving.optional("capital_leaf_count", IntegerType())
+    val supportCarvingCapitalLeafProfileIndex = carving.optional("capital_leaf_profile_index", IntegerType())
+    val supportCarvingCapitalLeafAxisLocal = carving.optional("capital_leaf_axis_local", ListType(scalar, minimum = 3L, maximum = 3L))
+    val supportCarvingCapitalLeafLengthM = carving.optional("capital_leaf_length_m", metres)
+    val supportCarvingCapitalLeafWidthM = carving.optional("capital_leaf_width_m", metres)
+    val supportCarvingCapitalLeafDepthM = carving.optional("capital_leaf_depth_m", metres)
+    val supportCarvingCapitalLeafCurlM = carving.optional("capital_leaf_curl_m", metres)
+    val resolutionLeafLengthSamples = resolution.optional("leaf_length_samples", IntegerType())
+    val resolutionLeafWidthSamples = resolution.optional("leaf_width_samples", IntegerType())
+
+    val supportCarvingCapitalGemCount = carving.optional("capital_gem_count", IntegerType())
+    val supportCarvingCapitalGemRadiusM = carving.optional("capital_gem_radius_m", metres)
+    val supportCarvingCapitalGemZM = carving.optional("capital_gem_z_m", metres)
+    val supportCarvingCapitalGemRadialM = carving.optional("capital_gem_radial_m", metres)
+    val resolutionSmallSegments = resolution.optional("small_segments", IntegerType())
+    val resolutionSmallRings = resolution.optional("small_rings", IntegerType())
+    val resolutionBeadSegments = resolution.optional("bead_segments", IntegerType())
+    val resolutionBeadRings = resolution.optional("bead_rings", IntegerType())
+    val detailGeometrySupportRosetteScale = detail.optional("support_rosette_scale", scalar)
+
+    // The column belt shares the default gem recipe. The priest's mounts carry a measured overlay.
+    private val radiiXyz = ListType(metres, minimum = 3L, maximum = 3L)
+    val jewelleryGeometryColumnBeltFaceCount = jewellery.optional("column_belt_face_count", IntegerType())
+    val jewelleryGeometryGreenRadiiM = jewellery.optional("green_radii_m", radiiXyz)
+    val jewelleryGeometryGiltBezelTubeM = jewellery.optional("gilt_bezel_tube_m", metres)
+    val jewelleryGeometryBezelBeadRadiusM = jewellery.optional("bezel_bead_radius_m", metres)
+    val jewelleryGeometryGemRimBeadCount = jewellery.optional("gem_rim_bead_count", IntegerType())
+    val jewelleryGeometryGreenBezelBeadMaterial = jewellery.optional("green_bezel_bead_material", StringType())
+    val jewelleryGeometryGreenBezelBeadRadiusM = jewellery.optional("green_bezel_bead_radius_m", metres)
+    val jewelleryGeometryGreenLeafPearlRadiusM = jewellery.optional("green_leaf_pearl_radius_m", metres)
+    val jewelleryGeometryGreenLeafPearlCount = jewellery.optional("green_leaf_pearl_count", IntegerType())
+    val jewelleryGeometryGreenOrnamentLeafCount = jewellery.optional("green_ornament_leaf_count", IntegerType())
+    val jewelleryGeometryGreenOrnamentLeafLengthM = jewellery.optional("green_ornament_leaf_length_m", metres)
+    val jewelleryGeometryGreenOrnamentLeafWidthM = jewellery.optional("green_ornament_leaf_width_m", metres)
+    val jewelleryGeometryGreenOrnamentLeafDepthM = jewellery.optional("green_ornament_leaf_depth_m", metres)
+    val columnRosetteJewelleryGreenOrnamentLeafLengthM = rosette.optional("green_ornament_leaf_length_m", metres)
+    val columnRosetteJewelleryGreenOrnamentLeafWidthM = rosette.optional("green_ornament_leaf_width_m", metres)
+    val columnRosetteJewelleryGreenOrnamentLeafDepthM = rosette.optional("green_ornament_leaf_depth_m", metres)
+    val columnRosetteJewelleryGreenSatelliteRubyCount = rosette.optional("green_satellite_ruby_count", IntegerType())
+    val columnRosetteJewelleryGreenSatelliteRadiusM = rosette.optional("green_satellite_radius_m", metres)
+    val columnRosetteJewelleryGreenSatelliteRubyRadiiM = rosette.optional("green_satellite_ruby_radii_m", radiiXyz)
+
+    val detailGeometryBracketScrollSamples = detail.optional("bracket_scroll_samples", IntegerType())
+    val detailGeometryBracketScrollTurns = detail.optional("bracket_scroll_turns", scalar)
+    val detailGeometryBracketScrollRadiusM = detail.optional("bracket_scroll_radius_m", metres)
+    val detailGeometryBracketScrollTerminalFraction = detail.optional("bracket_scroll_terminal_fraction", scalar)
+    val detailGeometryBracketScrollAxisOffsetM = detail.optional("bracket_scroll_axis_offset_m", metres)
+    val detailGeometryBracketScrollDownFromCapitalM = detail.optional("bracket_scroll_down_from_capital_m", metres)
+    val ornamentGeometryBracketScrollRadiusM = ornament.optional("bracket_scroll_radius_m", metres)
+}

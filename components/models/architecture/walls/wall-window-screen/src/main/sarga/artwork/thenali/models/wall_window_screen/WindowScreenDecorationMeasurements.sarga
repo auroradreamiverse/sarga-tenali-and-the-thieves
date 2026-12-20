@@ -1,0 +1,295 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.TupleType
+
+private val flag = BooleanType()
+internal val screenDentil = TupleType(screenText, screenCount, screenScalar, screenScalar, screenScalar, screenScalar, screenScalar)
+private val screenLotusRows = ListType(ListType(screenScalar, minimum = 5L, maximum = 5L))
+
+/** The measured dimensionless proportions and physical offsets for the window dressings. */
+class ScreenDetailGeometry : ConfigurationSchema() {
+    val beadDepth = required("rosette_bead_depth_fraction", screenScalar)
+    val beadRadii = required("rosette_bead_radius_factors", screenScalarTriple)
+    val ringRadius = required("rosette_ring_radius_fraction", screenScalar)
+    val ringCross = required("rosette_ring_cross_segments", screenCount)
+    val calyx = required("lotus_calyx_width_height_factors", screenScalarPair)
+    val lotus = required("band_lotus_base_width_height_factors", screenScalarTriple)
+    val arris = required("decorative_arris_fraction", screenScalar)
+    val smallRim = required("small_plaque_rim_fraction", screenScalar)
+    val cornerRim = required("corner_rim_half_span_fraction", screenScalar)
+    val ribHeight = required("acanthus_rib_height_fraction", screenScalar)
+    val stoneProjection = required("stone_moulding_projection_m", screenMetres)
+    val bottomDrop = required("bottom_support_drop_m", screenMetres)
+    val topProjection = required("top_support_finish_projection_m", screenMetres)
+    val topRise = required("top_support_rise_fractions", screenScalarPair)
+    val topGilt = required("top_gilt_section_offsets_y_z_m", screenPolyline)
+    val pierBase = required("pilaster_base_projection_m", screenMetres)
+    val insetMargins = required("inset_panel_bottom_top_margins_m", screenPair)
+    val insetProjection = required("inset_panel_projection_m", screenMetres)
+    val plaqueWidth = required("lower_plaque_width_fraction", screenScalar)
+    val plaqueBottom = required("lower_plaque_bottom_offset_m", screenMetres)
+    val plaqueBase = required("lower_plaque_flower_base_offset_m", screenMetres)
+    val plaqueFlower = required("lower_plaque_flower_width_height_factors", screenScalarPair)
+    val plaqueRimY = required("lower_plaque_rim_y_offsets_m", screenPair)
+    val reliefHeight = required("reference_relief_height_m", screenMetres)
+}
+
+/** Choose the original band style and the variant's visible head and jamb treatments. */
+class ScreenWindowDecoration : ConfigurationSchema() {
+    val bandStyle = required("band_style", screenText)
+    val topBand = required("top_band", flag)
+    val corbels = required("corbels", flag)
+    val outerJambs = required("outer_jamb_panels", flag)
+    val cornerMaterial = required("corner_background", screenText)
+
+    init { metadata("band_height_m") }
+}
+
+/** One measured corner plaque and its separate applied moulding. */
+class ScreenCornerPlaque : ConfigurationSchema() {
+    val label = required("label", screenText)
+    val position = required("position_x_z_m", screenPair)
+    val size = required("width_height_m", screenPair)
+    val flower = required("flower_diameter_m", screenMetres)
+    val rim = required("rim_width_m", screenMetres)
+
+    init { metadata("source_box_native_px", "source_box_region", "source_png_sha256") }
+}
+
+/** One of the two lower-window jamb plaques. */
+class ScreenJambPlaque : ConfigurationSchema() {
+    val position = required("position_x_z_m", screenPair)
+    val size = required("width_height_m", screenPair)
+
+    init { metadata("source_box_native_px", "source_png_sha256") }
+}
+
+/** Ordered values keyed by the original horizontal and vertical signs. */
+class ScreenCornerPairs : ConfigurationSchema() {
+    val lowLeft = required("-1_-1", screenScalarPair)
+    val highLeft = required("-1_1", screenScalarPair)
+    val lowRight = required("1_-1", screenScalarPair)
+    val highRight = required("1_1", screenScalarPair)
+}
+
+/** Physical stone support sizes keyed by the four authored corners. */
+class ScreenCornerSupportPairs : ConfigurationSchema() {
+    val lowLeft = required("-1_-1", screenPair)
+    val highLeft = required("-1_1", screenPair)
+    val lowRight = required("1_-1", screenPair)
+    val highRight = required("1_1", screenPair)
+}
+
+/** The physical envelope applied to a complete source sculpture. */
+class ScreenSculptureBounds : ConfigurationSchema() {
+    val centre = required("centre_x_z_m", screenPair)
+    val size = required("width_height_m", screenPair)
+
+    init { metadata("source_box_native_xyxy_px", "fitted_box_error_native_px") }
+}
+
+/** An individually named band motif and its original placement envelope. */
+class ScreenBandOrnament : ConfigurationSchema() {
+    private val boundsType = RecordType(ScreenSculptureBounds::class)
+    internal val boundsFields get() = boundsType.schema
+
+    private val profileType = RecordType(ScreenCarving::class)
+    internal val profileFields get() = profileType.schema
+
+    val kind = required("kind", screenText)
+    val name = required("name", screenText)
+    val bounds = required("bounds", boundsType)
+    val profile = optional("profile", profileType)
+
+    init { metadata("source_png_sha256", "source_pixel_count") }
+}
+
+/** A clerestory motif with its measured size, location and optional native contour override. */
+class ScreenBandLayout : ConfigurationSchema() {
+    private val overrideType = RecordType(ScreenCarvingOverride::class)
+    internal val overrideFields get() = overrideType.schema
+
+    val x = required("x_m", screenMetres)
+    val z = required("z_base_m", screenMetres)
+    val height = required("height_m", screenMetres)
+    val scale = required("width_scale", screenScalar)
+    val overrideProfile = optional("native_profile_override", overrideType)
+
+    init { metadata("source_box_native_xyxy_px", "source_centre_native_xy_px", "fitted_box_error_native_px") }
+}
+
+/** Default ordered count for each of the four band sites. */
+class ScreenBandCounts : ConfigurationSchema() {
+    val centre = required("centre", screenCount)
+    val top = required("pilaster_top", screenCount)
+    val bottom = required("pilaster_bottom", screenCount)
+    val side = required("side", screenCount)
+}
+
+/** The raised lower end plaque with its own frame and exact casting bounds. */
+class ScreenUpperLowerPanel : ConfigurationSchema() {
+    private val boundsType = RecordType(ScreenSculptureBounds::class)
+    internal val boundsFields get() = boundsType.schema
+
+    val blueX = required("blue_bounds_x_m", screenPair)
+    val outerX = required("outer_frame_bounds_x_m", screenPair)
+    val blueZ = required("blue_top_bottom_z_m", screenPair)
+    val bounds = required("palmette_bounds", boundsType)
+    val projection = required("stone_frame_projection_m", screenMetres)
+    val strip = required("gold_strip_height_m", screenMetres)
+    val stripProjection = required("gold_strip_front_projection_m", screenMetres)
+    val rail = required("inner_gold_frame_width_m", screenMetres)
+    val section = required("gold_moulding_yz_profile_fractions", screenSectionRows)
+
+    init { metadata("source_blue_bounds_native_px", "gold_strip_depth_m", "source_png_sha256") }
+}
+
+/** Traced closed lobe silhouettes and the ordered controls of their gold ribs. */
+class ScreenAcanthus : ConfigurationSchema() {
+    val leafDepth = required("leaf_relief_m", screenMetres)
+    val ribRadius = required("rib_radius_m", screenMetres)
+    val back = required("backing_thickness_m", screenMetres)
+    val samples = required("spline_samples_per_span", screenCount)
+    val leaves = required("leaf_outlines", ListType(ListType(screenScalarPair, minimum = 3L)))
+    val ribs = required("rib_paths", ListType(screenSectionRows))
+    val base = required("rib_relief_base_m", screenMetres)
+    val rings = required("leaf_dome_rings", screenSectionRows)
+
+    init { metadata("outline_convention") }
+}
+
+/** Physical insertion and height of a source-view calibrated corbel. */
+class ScreenCorbelPlacement : ConfigurationSchema() {
+    val at = required("position_x_y_z_m", screenLengthTriple)
+    val height = required("height_m", screenMetres)
+
+    init { metadata("source_box_native_px") }
+}
+
+/** The original shallow backing and ordered raised tiers and dentils. */
+class ScreenCorbelConstruction : ConfigurationSchema() {
+    val backing = required("backing_depth_m", screenMetres)
+    val steps = required("moulding_steps", ListType(screenScalarQuad))
+    val dentils = required("dentil_rows", ListType(screenDentil))
+
+    init {
+        metadata("carved_leaves", "volute_radius_width_fraction", "scroll_stem_radius_width_fraction", "flowing_stem_path",
+            "pendant_turnings")
+    }
+}
+
+/** The axial stations, surface flutes and physical depth of the separate turned pendant. */
+class ScreenMeasuredPendant : ConfigurationSchema() {
+    val stations = required("sections_drop_centre_radius", ListType(screenScalarTriple, minimum = 2L))
+    val depth = required("depth_radius_fraction", screenScalar)
+    val centre = required("centre_projection_fraction", screenScalar)
+    val segments = required("segments", screenCount)
+    val amplitude = required("flute_amplitude_fraction", screenScalar)
+    val flutes = required("flute_count", screenCount)
+    val samples = required("profile_samples_per_span", screenCount)
+    val range = required("flute_drop_range", screenScalarPair)
+    val transition = required("flute_transition_fraction", screenScalar)
+
+    init { metadata("source_start_row", "source_last_row") }
+}
+
+/** Typed variant and common inputs for the exact procedural window dressings. */
+internal class WindowScreenDecorationFields(values: SchemaScope) {
+    private val detailsType = RecordType(ScreenDetailGeometry::class)
+    private val styleType = RecordType(ScreenWindowDecoration::class)
+    private val cornerType = RecordType(ScreenCornerPlaque::class)
+    private val jambType = RecordType(ScreenJambPlaque::class)
+    private val cornerScaleType = RecordType(ScreenCornerPairs::class)
+    private val cornerSupportType = RecordType(ScreenCornerSupportPairs::class)
+    private val ornamentsType = RecordType(ScreenBandOrnament::class)
+    private val layoutType = RecordType(ScreenBandLayout::class)
+    private val countsType = RecordType(ScreenBandCounts::class)
+    private val upperPanelType = RecordType(ScreenUpperLowerPanel::class)
+    private val acanthusType = RecordType(ScreenAcanthus::class)
+    private val corbelPlacementType = RecordType(ScreenCorbelPlacement::class)
+    private val corbelConstructionType = RecordType(ScreenCorbelConstruction::class)
+    private val pendantType = RecordType(ScreenMeasuredPendant::class)
+
+    val detailsFields get() = detailsType.schema
+    val styleFields get() = styleType.schema
+    val cornerFields get() = cornerType.schema
+    val jambFields get() = jambType.schema
+    val cornerScaleFields get() = cornerScaleType.schema
+    val cornerSupportFields get() = cornerSupportType.schema
+    val ornamentsFields get() = ornamentsType.schema
+    val layoutFields get() = layoutType.schema
+    val countsFields get() = countsType.schema
+    val upperPanelFields get() = upperPanelType.schema
+    val acanthusFields get() = acanthusType.schema
+    val corbelPlacementFields get() = corbelPlacementType.schema
+    val corbelConstructionFields get() = corbelConstructionType.schema
+    val pendantFields get() = pendantType.schema
+
+    val details = values.required("detail_geometry", detailsType)
+    val style = ScreenVariantFields(values.scope("variant_decoration"), styleType)
+    val corners = ScreenVariantFields(values.scope("measured_corner_profiles"), ListType(cornerType, minimum = 4L, maximum = 4L))
+    val scales = ScreenVariantFields(values.scope("corner_flower_scale_x_z"), cornerScaleType)
+    val supports = ScreenVariantFields(values.scope("corner_stone_support_width_height_m"), cornerSupportType)
+    val leftJamb = values.scope("measured_mid_jamb_profiles").required("left", jambType)
+    val rightJamb = values.scope("measured_mid_jamb_profiles").required("right", jambType)
+    val lowerOrnaments = values.required("lower_native_band_ornaments", ListType(ornamentsType))
+    val upperTop = values.scope("upper_native_band_ornaments").required("top", ListType(ornamentsType))
+    val upperBottom = values.scope("upper_native_band_ornaments").required("bottom", ListType(ornamentsType))
+    val middleTop = values.scope("middle_main_band_layout").required("top", ListType(layoutType))
+    val middleBottom = values.scope("middle_main_band_layout").required("bottom", ListType(layoutType))
+    val counts = ScreenVariantFields(values.scope("band_motif_counts"), countsType)
+    val leftPanel = values.scope("upper_lower_end_panels").required("-1", upperPanelType)
+    val rightPanel = values.scope("upper_lower_end_panels").required("1", upperPanelType)
+    val mouldingUpper = values.scope("middle_band_edge_yz_sections_m").required("upper", screenPolyline)
+    val mouldingLower = values.scope("middle_band_edge_yz_sections_m").required("lower", screenPolyline)
+    val acanthus = values.required("traced_acanthus_profile", acanthusType)
+    val corbelLeft = values.scope("measured_corbel_placements").required("left", corbelPlacementType)
+    val corbelRight = values.scope("measured_corbel_placements").required("right", corbelPlacementType)
+    val corbel = values.required("constructive_corbel_profile", corbelConstructionType)
+    val pendantLeft = values.scope("corbel_pendant_sections").required("left", pendantType)
+    val pendantRight = values.scope("corbel_pendant_sections").required("right", pendantType)
+    val petalOutline = values.scope("leaf_profiles").required("petal", ListType(screenScalarPair, minimum = 3L))
+    val lotusOutline = values.scope("leaf_profiles").required("lotus", ListType(screenScalarPair, minimum = 3L))
+    val dome = values.required("petal_dome_profile", screenSectionRows)
+    val lotusLayout = values.required("lotus_leaf_layout", screenLotusRows)
+
+    val sculptureSegments = values.required("sculpture_radial_segments", screenCount)
+    val sculptureRings = values.required("sculpture_latitude_rings", screenCount)
+    val ringSegments = values.required("rosette_radial_detail_segments", screenCount)
+    val cornerPetals = values.required("corner_flower_petals", screenCount)
+    val jambPetals = values.required("small_jamb_flower_petals", screenCount)
+    val intermediatePetals = values.required("upper_interstitial_rosette_petals", screenCount)
+    val leafRidge = values.required("leaf_ridge_fraction", screenScalar)
+    val rosetteCentre = values.required("rosette_centre_radius_fraction", screenScalar)
+    val rosetteWidth = values.required("rosette_petal_width_fraction", screenScalar)
+    val rimRadius = values.required("rosette_centre_rim_radius_fraction", screenScalar)
+    val rimHeight = values.required("rosette_centre_rim_relief_fraction", screenScalar)
+    val beadPitch = values.required("bead_pitch_radius_factor", screenScalar)
+    val lowerVineHeight = values.required("lower_vine_height_band_fraction", screenScalar)
+    val middleDropletHeight = values.required("middle_interstitial_band_height_fraction", screenScalar)
+    val dentilBevel = values.required("corbel_dentil_bevel_width_fraction", screenScalar)
+    val dentilSegments = values.required("corbel_dentil_bevel_segments", screenCount)
+    val leafBacking = values.required("sculpture_backing_thickness_m", screenMetres)
+    val cornerRelief = values.required("corner_relief_height_m", screenMetres)
+    val layerGap = values.required("lotus_leaf_relief_layer_spacing_m", screenMetres)
+    val jambDiameter = values.required("small_jamb_flower_diameter_m", screenMetres)
+    val intermediateDiameter = values.required("upper_interstitial_rosette_diameter_m", screenMetres)
+    val bandFlower = values.required("band_flower_diameter_m", screenMetres)
+    val cornerSupportDepth = values.required("corner_stone_support_depth_m", screenMetres)
+    val blueThickness = values.required("blue_panel_thickness_m", screenMetres)
+    val plaqueRim = values.required("plaque_gilt_rim_m", screenMetres)
+    val railWidth = values.required("lower_side_panel_rail_width_m", screenMetres)
+    val railClear = values.required("lower_side_panel_rail_clearance_m", screenMetres)
+    val railProjection = values.required("lower_side_panel_rail_projection_m", screenMetres)
+    val endClear = values.required("lower_side_panel_end_clearance_m", screenMetres)
+    val beadRadius = values.required("gilt_bead_radius_m", screenMetres)
+    val bandBack = values.required("band_carrier_back_y_m", screenMetres)
+    val bandExtra = values.required("band_carrier_extra_z_m", screenMetres)
+
+    init { values.scope("leaf_profiles").metadata("palmette") }
+}

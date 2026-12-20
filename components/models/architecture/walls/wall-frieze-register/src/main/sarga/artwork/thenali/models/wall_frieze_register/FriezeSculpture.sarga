@@ -1,0 +1,188 @@
+package artwork.thenali.models.wall_frieze_register
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** The two measured endpoints and the exponent of one rigid scallop boundary. */
+internal data class FriezeScallopCurve(
+    val startX: Double,
+    val endX: Double,
+    val centreZ: Double,
+    val endZ: Double,
+    val power: Double,
+) {
+    /** Sample the authored symmetric profile at the position of a cross section. */
+    fun at(fraction: Double): FriezePoint = FriezePoint(
+        startX + (endX - startX) * fraction,
+        centreZ + (endZ - centreZ) * abs(2.0 * fraction - 1.0).pow(power),
+    )
+}
+
+/** The radial outline and gilded edging of the sculpted medallion petals. */
+internal data class FriezePetalProfile(
+    val rootRadius: Double,
+    val tipRadius: Double,
+    val angleOffset: Double,
+    val edgeRadius: Double,
+    val halfWidths: List<FriezeSection>,
+)
+
+/** The exact closed relief and its original ordered outline for a petal's gilt tube. */
+internal data class FriezePetalMesh(val relief: FriezeMesh, val seam: List<Vec3>)
+
+/**
+ * Curve the front between the two independent scallop boundaries. The shallow
+ * crown drops to the authored front plane at the transverse endpoints.
+ */
+internal fun friezeScallop(
+    upper: FriezeScallopCurve,
+    lower: FriezeScallopCurve,
+    rows: Int,
+    columns: Int,
+    frontY: Double,
+    backY: Double,
+    crown: Double,
+): FriezeMesh {
+    val vertices = buildList {
+        for (row in 0..rows) {
+            val t = row.toDouble() / rows
+            val up = upper.at(t)
+            val low = lower.at(t)
+            for (column in 0..columns) {
+                val u = column.toDouble() / columns
+                val depth = crown * sin(PI * u) * sin(PI * t).pow(0.3)
+                add(Vec3(up.x, frontY - depth, up.z * (1.0 - u) + low.z * u))
+            }
+        }
+    }
+    return friezeRelief(vertices, backY, rows, columns)
+}
+
+/** The shallow gold underlip uses the lower rim and the original five transverse samples. */
+internal fun friezeUnderlip(
+    lower: FriezeScallopCurve,
+    rows: Int,
+    tubeY: Double,
+    backY: Double,
+    width: Double,
+    depth: Double,
+): FriezeMesh {
+    val vertices = buildList {
+        for (row in 0..rows) {
+            val t = row.toDouble() / rows
+            val (x, z) = lower.at(t)
+            val sectionWidth = width * maxOf(0.01, sin(PI * t)).pow(0.4)
+            for (column in 0..4) {
+                val u = column / 4.0
+                add(Vec3(x, tubeY + 0.006 - depth * sin(PI * u), z - sectionWidth * u))
+            }
+        }
+    }
+    return friezeRelief(vertices, backY, rows, 4)
+}
+
+/**
+ * Preserve one petal's linear width stations, convex front samples and flat
+ * back. The separate gilt tube follows the front perimeter in source order.
+ */
+internal fun friezePetal(
+    centre: FriezePoint,
+    angle: Double,
+    profile: FriezePetalProfile,
+    rows: Int,
+    columns: Int,
+    baseY: Double,
+    crown: Double,
+): FriezePetalMesh {
+    val intervals = profile.halfWidths.zipWithNext()
+    val vertices = buildList {
+        for (row in 0..rows) {
+            val t = row.toDouble() / rows
+            val radius = profile.rootRadius + (profile.tipRadius - profile.rootRadius) * t
+            val interval = intervals.firstOrNull { (a, b) -> t >= a.fraction && t <= b.fraction }
+            val width = if (interval == null) profile.halfWidths.last().scale else {
+                val (a, b) = interval
+                a.scale + (b.scale - a.scale) * (t - a.fraction) / (b.fraction - a.fraction)
+            }
+            for (column in 0..columns) {
+                val u = 2.0 * column / columns - 1.0
+                val sampleAngle = angle + u * width
+                val relief = crown * maxOf(0.0, sin(PI * t)).pow(0.6) * maxOf(0.0, 1.0 - u * u).pow(0.7)
+                add(Vec3(centre.x + radius * sin(sampleAngle), baseY - relief, centre.z + radius * cos(sampleAngle)))
+            }
+        }
+    }
+    val seam = friezePerimeter(rows, columns).map { index ->
+        val point = vertices[index]
+        Vec3(point.x, point.y - 0.004, point.z)
+    }
+    return FriezePetalMesh(friezeRelief(vertices, baseY + 0.01, rows, columns), seam)
+}
+
+/** Interpolate each edge of a closed measured outline using the source's five Catmull–Rom samples. */
+internal fun friezeLeafOutline(
+    raw: List<FriezePoint>,
+    mapPoint: (FriezePoint) -> FriezePoint = { it },
+): List<FriezePoint> = buildList {
+    require(raw.size >= 3)
+    for (index in raw.indices) {
+        val a = raw[(index + raw.lastIndex) % raw.size]
+        val b = raw[index]
+        val c = raw[(index + 1) % raw.size]
+        val d = raw[(index + 2) % raw.size]
+        for (sample in 0 until 5) {
+            val t = sample / 5.0
+            fun interpolate(aa: Double, bb: Double, cc: Double, dd: Double) = 0.5 * (
+                2.0 * bb + (-aa + cc) * t + (2.0 * aa - 5.0 * bb + 4.0 * cc - dd) * t * t +
+                    (-aa + 3.0 * bb - 3.0 * cc + dd) * t * t * t
+                )
+            add(mapPoint(FriezePoint(interpolate(a.x, b.x, c.x, d.x), interpolate(a.z, b.z, c.z, d.z))))
+        }
+    }
+}
+
+/**
+ * Sample the eight source rings between the leaf centre and perimeter, then
+ * close the rim against its flat back. Finial and palmette curvature come from
+ * their distinct source formulas passed as the ring depth.
+ */
+internal fun friezeCarvedLeaf(
+    outline: List<FriezePoint>,
+    frontY: Double,
+    apexDepth: Double,
+    ringDepth: (Double) -> Double,
+): FriezeMesh {
+    val count = outline.size
+    val rings = 8
+    val centreX = outline.sumOf { it.x } / count
+    val centreZ = outline.sumOf { it.z } / count
+    val vertices = buildList {
+        add(Vec3(centreX, frontY - apexDepth, centreZ))
+        for (ring in 1..rings) {
+            val t = ring.toDouble() / rings
+            val y = frontY - ringDepth(t)
+            for ((x, z) in outline) add(Vec3(centreX + (x - centreX) * t, y, centreZ + (z - centreZ) * t))
+        }
+        for ((x, z) in outline) add(Vec3(x, frontY + 0.004, z))
+    }
+    val back = 1 + rings * count
+    val faces = buildList {
+        for (j in 0 until count) add(listOf(0, 1 + j, 1 + (j + 1) % count))
+        for (ring in 0 until rings - 1) for (j in 0 until count) {
+            val a = 1 + ring * count + j
+            val b = 1 + ring * count + (j + 1) % count
+            add(listOf(a, a + count, b + count, b))
+        }
+        for (j in 0 until count) {
+            val a = 1 + (rings - 1) * count + j
+            val b = 1 + (rings - 1) * count + (j + 1) % count
+            add(listOf(a, b, back + (j + 1) % count, back + j))
+        }
+        add((0 until count).reversed().map { back + it })
+    }
+    return FriezeMesh(vertices, faces)
+}

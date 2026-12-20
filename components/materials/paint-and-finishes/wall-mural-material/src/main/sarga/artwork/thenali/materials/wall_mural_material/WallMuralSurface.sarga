@@ -1,0 +1,119 @@
+package artwork.thenali.materials.wall_mural_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.CoatSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.DiffuseSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDescriptor
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalTarget
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.luminance
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.maximum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.minimum
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.contracts.blender.LinearRgba
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SurfaceRecipe
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+
+private val zero = ArtistValues.scalar(0.0)
+private val one = ArtistValues.scalar(1.0)
+private val paintSocket = TypedSocketKey(SocketId("base_color"), SocketName("base_color"),
+    ShaderFieldOutput.Colour, SocketDirection.OUTPUT)
+private val goldSocket = TypedSocketKey(SocketId("gold_mask"), SocketName("gold_mask"),
+    ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+private val heightSocket = TypedSocketKey(SocketId("height"), SocketName("height"),
+    ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+
+/** The four published fields of the ordered mural surface group. */
+internal data class WallMuralSurface(
+    val finish: SurfaceRecipe<MaterialDescriptor, MaterialDescriptor>,
+    val paint: ShaderFieldSpec<LinearRgba>,
+    val gold: ShaderFieldSpec<FiniteScalar>,
+    val height: ShaderFieldSpec<FiniteScalar>,
+)
+
+/**
+ * Combine the saved painting and stone fields with the original bounded
+ * relief, flat pigment, partial gilt and ink. All branches remain on the
+ * same shading surface and use the same height-derived normal.
+ */
+internal fun muralSurface(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: WallMuralMeasurements,
+    painting: TextureInput,
+    stone: TextureInput,
+    rest: CoordinateSpec,
+    artwork: CoordinateSpec,
+    gilt: SurfaceRecipe<MaterialDescriptor, MaterialDescriptor>,
+    oneMetre: LengthInput,
+): WallMuralSurface {
+    // All projected painting channels belong to one saved group occurrence.
+    val pattern = fields.savedGroup(TextureGroupCallSpec(painting.input, SourceGroupSelection(painting.group), artwork,
+        outputs = LargeSequence.of(paintSocket, goldSocket, heightSocket),
+        name = ArtistValues.literal("Exact saved procession painting")))
+    val grain = fields.savedGroup(TextureGroupCallSpec(stone.input, SourceGroupSelection(stone.group), rest,
+        outputs = LargeSequence.of(heightSocket), name = ArtistValues.literal("Exact saved stone microstructure")))
+    val paint = pattern.output(paintSocket)
+    val mask = pattern.output(goldSocket)
+
+    // Bound the combined paint-film and stone signal to the measured positive and negative film limit.
+    val stoneRelief = fields.multiply(grain.output(heightSocket), values[schema.stoneWeight])
+    val combined = fields.add(pattern.output(heightSocket), stoneRelief)
+    val negativeLimit = ArtistValues.scalar(-values[schema.filmHeight].value.value)
+    val height = fields.minimum(fields.maximum(combined, negativeLimit), values[schema.filmHeight])
+    val normal = appearance.bumpNormal(BumpSpec(height, one, oneMetre))
+
+    // The mask selects source-colour gold pigment with the authored fraction of saved leaf.
+    val blue = fields.named(appearance.principled(PrincipledSpec.patch(
+        baseColour = ShaderValue.Link(paint),
+        metallic = ShaderValue.Literal(values[schema.metallic]),
+        roughness = ShaderValue.Literal(values[schema.roughness]),
+        ior = ShaderValue.Literal(values[schema.ior]),
+        specularIorLevel = ShaderValue.Literal(values[schema.specular]),
+        coat = CoatSpec.patch(weight = ShaderValue.Literal(values[schema.coat]),
+            roughness = ShaderValue.Literal(values[schema.coatRoughness])),
+    ), PrincipledNormalBinding(PrincipledNormalTarget.Normal, ShaderValue.Link(normal))),
+        ArtistValues.literal("Flush blue pigment"))
+    val pigment = fields.named(appearance.diffuse(DiffuseSpec(fields.input(paint), values[schema.goldRoughness], normal)),
+        ArtistValues.literal("Wall-owned source-colour golden pigment"))
+    val goldFinish = fields.named(appearance.mix(values[schema.leafFraction], pigment, gilt),
+        ArtistValues.literal("Wall-owned painted gold and saved leaf finish"))
+    val primary = fields.named(appearance.mix(mask, blue, goldFinish),
+        ArtistValues.literal("Saved gold region over flat blue painting"))
+
+    // Ink coverage follows the dark source pigment under the original gold mask.
+    val reference = values[schema.goldReference].value
+    val referenceLuma = ArtistValues.scalar(0.2126 * reference.r + 0.7152 * reference.g + 0.0722 * reference.b)
+    val relative = fields.divide(fields.luminance(paint), referenceLuma)
+    val darkness = fields.minimum(fields.maximum(fields.subtract(one, relative), zero), one)
+    val inkGain = ArtistValues.scalar(values[schema.inkWeight].value.value * values[schema.inkContrast].value.value)
+    val detail = fields.minimum(fields.multiply(fields.multiply(darkness, mask), inkGain), one)
+    val ink = fields.named(appearance.diffuse(DiffuseSpec(values[schema.ink], values[schema.roughness], normal)),
+        ArtistValues.literal("Source painting ink, flush over gold leaf"))
+    val finish = fields.named(appearance.mix(detail, primary, ink), ArtistValues.literal("Retained painting ink detail"))
+    return WallMuralSurface(finish, paint, mask, height)
+}

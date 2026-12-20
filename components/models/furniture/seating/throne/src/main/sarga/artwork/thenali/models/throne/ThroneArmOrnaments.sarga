@@ -1,0 +1,161 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.ceil
+import kotlin.math.hypot
+
+/** The external arm trim follows three different measured runs on each upholstered shell. */
+class ThroneArmTrimGeometry : ConfigurationSchema() {
+    val lift = required("outer_surface_lift_m", throneMetres)
+    val friezeDepth = required("frieze_thickness_m", throneMetres)
+    val friezeHalfHeight = required("frieze_half_height_m", throneMetres)
+    val bevel = required("frieze_bevel_m", throneMetres)
+    val pearlPitch = required("pearl_pitch_m", throneMetres)
+    val pearlRadius = required("pearl_radius_m", throneMetres)
+    val flowerCount = required("flower_count", IntegerType(1L))
+    val flowerRadius = required("flower_radius_m", throneMetres)
+    private val interval = ListType(throneMetres, minimum = 2L, maximum = 2L)
+    val yRun = required("upper_y_range_m", interval)
+    val zRun = required("upper_z_endpoints_m", interval)
+    val gemStations = required("gems_yz_m", ListType(interval, minimum = 1L))
+    val gemRadii = required("gem_radii_m", throneMetreTriple)
+    val verticalY = required("vertical_frieze_y_m", throneMetres)
+    val verticalWidth = required("vertical_frieze_width_m", throneMetres)
+    val verticalZ = required("vertical_frieze_z_range_m", interval)
+    val clearance = required("carving_surface_clearance_m", throneMetres)
+    val inset = required("frieze_pearl_edge_inset_m", throneMetres)
+
+    init { metadata("policy") }
+}
+
+internal class ThroneArmTrimFields(values: SchemaScope) {
+    private val type = RecordType(ThroneArmTrimGeometry::class)
+    val geometry = values.required("arm_trim_geometry", type)
+    val keys get() = type.schema
+}
+
+/**
+ * The face of each outer arm has the source pearl perimeter, a sloping upper
+ * frieze with its two pearl rails, a vertical frieze and alternating gems.
+ * Each native flower and jewel keeps the signed outward object frame.
+ */
+internal class ThroneArmOrnaments(
+    private val construction: ThroneConstructionAccess,
+    private val ornament: ThroneOrnamentStock,
+    fields: ThroneArmTrimFields,
+    arm: ThroneArmFields,
+    private val rear: ThroneRearFields,
+    private val namespace: String,
+) {
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val source = values[fields.geometry].value
+    private val keys = fields.keys
+    private val shell = values[arm.geometry].value
+    private val shellKeys = arm.keys
+    private val centre = shell.get(shellKeys.centreX).inMeters()
+    private val width = shell.get(shellKeys.bolsterWidth).inMeters()
+    private val jewel = values[rear.jewel].value
+    private val flower = values[rear.armFlower].value
+    private val pitch = source.get(keys.pearlPitch).inMeters()
+    private val pearlRadius = source.get(keys.pearlRadius).inMeters()
+
+    fun members(): List<ThroneOrnamentMember> = buildList {
+        for (sign in listOf(-1, 1)) {
+            val name = "arm.$sign"
+            add(ThroneOrnamentMember("$name.outer_pearl_edge", "pearl"))
+            add(ThroneOrnamentMember("$name.outer_frieze", "gilt"))
+            for (index in 0L until source.get(keys.flowerCount)) {
+                addAll(ornament.flowerMembers("$name.outer_flower.${index.twoDigits()}", flower, rear.flowerKeys))
+            }
+            for (edge in listOf(-1, 1)) add(ThroneOrnamentMember("$name.frieze_pearl_rail.$edge", "pearl"))
+            add(ThroneOrnamentMember("$name.vertical_frieze", "gilt"))
+            for (index in source.get(keys.gemStations).indices) {
+                addAll(ornament.jewelMembers("$name.outer_jewel.$index", gem(index), jewel, rear.jewelKeys, true))
+            }
+        }
+    }
+
+    suspend fun build() {
+        val widthX = centre + width / 2.0
+        val y = source.get(keys.yRun)
+        val z = source.get(keys.zRun)
+        val y0 = y[0L].inMeters()
+        val y1 = y[1L].inMeters()
+        val z0 = z[0L].inMeters()
+        val z1 = z[1L].inMeters()
+        val halfHeight = source.get(keys.friezeHalfHeight).inMeters()
+        val thickness = source.get(keys.friezeDepth).inMeters()
+        val bevel = source.get(keys.bevel).inMeters()
+        val flowerCount = source.get(keys.flowerCount)
+        val flowerRadius = source.get(keys.flowerRadius).inMeters()
+        val inlay = halfHeight - source.get(keys.inset).inMeters()
+
+        for (sign in listOf(-1, 1)) {
+            val name = "arm.$sign"
+            val x = sign * (widthX + source.get(keys.lift).inMeters())
+            val along = Vec3(0.0, sign.toDouble(), 0.0)
+            val outward = Vec3(sign.toDouble(), 0.0, 0.0)
+            perimeter(name, x)
+
+            val outline = listOf(ThroneArchPoint(y0, z0 + halfHeight), ThroneArchPoint(y1, z1 + halfHeight),
+                ThroneArchPoint(y1, z1 - halfHeight), ThroneArchPoint(y0, z0 - halfHeight))
+            stock.prism("$name.outer_frieze", outline, thickness, Vec3(sign * widthX, 0.0, 0.0), "gilt", bevel,
+                alongU = Vec3(0.0, 1.0, 0.0))
+            for (index in 0L until flowerCount) {
+                val t = (index + 0.5) / flowerCount
+                val point = Vec3(x, mix(y0, y1, t), mix(z0, z1, t))
+                val parts = ornament.flower("$name.outer_flower.${index.twoDigits()}", throneOrigin, flowerRadius,
+                    flower, rear.flowerKeys)
+                stock.placeFrame(parts, point, along, outward)
+            }
+
+            val stations = ceil(hypot(y1 - y0, z1 - z0) / pitch).toInt()
+            require(stations > 0)
+            for (edge in listOf(-1, 1)) {
+                val points = (0..stations).map { station ->
+                    val t = station.toDouble() / stations
+                    Vec3(x, mix(y0, y1, t), mix(z0, z1, t) + edge * inlay)
+                }
+                stock.beads("$name.frieze_pearl_rail.$edge", points, pearlRadius, namespace)
+            }
+
+            val interval = source.get(keys.verticalZ)
+            val bottom = interval[0L].inMeters()
+            val top = interval[1L].inMeters()
+            val vertical = Vec3(sign * widthX, source.get(keys.verticalY).inMeters(), (bottom + top) / 2.0)
+            val size = Vec3(thickness, source.get(keys.verticalWidth).inMeters(), top - bottom)
+            stock.box(ThroneStockBox("$name.vertical_frieze", vertical, size, bevel))
+
+            val radii = source.get(keys.gemRadii).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+            for ((index, row) in source.get(keys.gemStations).withIndex()) {
+                val point = Vec3(x, row[0L].inMeters(), row[1L].inMeters())
+                val parts = ornament.jewel("$name.outer_jewel.$index", throneOrigin, radii, gem(index.toLong()), jewel,
+                    rear.jewelKeys, dressed = true)
+                stock.placeFrame(parts, point, along, outward)
+            }
+        }
+    }
+
+    /** Keep a bead at each original corner and complete the perimeter across the closing segment. */
+    private suspend fun perimeter(name: String, x: Double) {
+        val path = shell.get(shellKeys.sideProfile).map { Vec3(x, it[0L].inMeters(), it[1L].inMeters()).storedNative() }
+        val points = buildList {
+            for ((index, start) in path.withIndex()) {
+                val end = path[(index + 1) % path.size]
+                val count = maxOf(1, ceil(end.minusNative(start).lengthNative() / pitch).toInt())
+                for (ordinal in 0 until count) add(start.lerpNative(end, ordinal.toDouble() / count))
+            }
+        }
+        stock.beads("$name.outer_pearl_edge", points, pearlRadius, namespace)
+    }
+
+    private fun mix(a: Double, b: Double, t: Double) = a * (1.0 - t) + b * t
+    private fun gem(index: Long) = if (index % 2L == 0L) "emerald" else "ruby"
+}

@@ -1,0 +1,333 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.round
+import kotlin.math.sqrt
+
+/** Emit the original jointed shaft, head, bands and base before applying the common civil fit. */
+internal fun WindowScreenDressing.endPier(side: Int, pier: ConfigurationRecord, fields: ScreenEndPier,
+    context: ScreenDressingContext) = with(decoration) {
+    val x = bodyX + side * (frameWidth / 2.0 - width / 2.0)
+    val py = front - length(structure.pierProjection)
+    val left = x - width / 2.0
+    val right = x + width / 2.0
+    val shaft = if (variant == ScreenVariant.Clerestory) {
+        values[if (side < 0) structure.leftShaft else structure.rightShaft].value.screenPoint()
+    } else ScreenPoint(left, right)
+
+    val bottom = context.lowerBand.x
+    val shaftTop = pier.metres(fields.supportBottom)
+    val levels = listOf(bottom) + values[structure.joints[variant]].value.map { it.inMeters() }
+        .filter { bottom < it && it < shaftTop }.sorted() + shaftTop
+    val gap = length(structure.jointGap) / 2.0
+    val courses = levels.zipWithNext().mapIndexed { i, (start, end) ->
+        screenBox(shaft.x, shaft.z, py, 0.0, start + if (i == 0) 0.0 else gap, end - if (i == levels.size - 2) 0.0 else gap)
+    }
+    val vertices = courses.flatMap { it.vertices }
+    val faces = courses.flatMapIndexed { i, mesh -> mesh.faces.map { face -> face.map { it + i * 8 } } }
+    mesh("outer_jamb_$side", ScreenMesh(vertices, faces), screenWallStone, stoneArris)
+
+    val (blueTop, blueBottom) = pier.get(fields.blue).screenPoint()
+    val capBase = blueTop + beadRadius * 2.0
+    val capTop = pier.optionalField(fields.capTop)?.inMeters() ?: context.fallbackCap
+    val capHeight = capTop - capBase
+    require(capHeight > 0.0)
+    val headFront = pier.optionalField(fields.structuralFront)?.inMeters() ?: py
+    if (variant != ScreenVariant.Upper) {
+        emitPierCap(side, left, right, headFront, capBase, capTop, context.crown)
+    }
+    val topSpan = pier.optionalField(fields.topX)?.screenPoint() ?: ScreenPoint(left, right)
+    val bottomSpan = pier.optionalField(fields.bottomX)?.screenPoint() ?: ScreenPoint(left, right)
+    val bottomZ = pier.optionalField(fields.bottomZ)?.screenPoint() ?: ScreenPoint(context.lowerBand.z, bottom)
+    val baseTop = if (variant == ScreenVariant.Upper) {
+        val panel = values[if (side < 0) corner.leftPanel else corner.rightPanel].value
+        panel.get(corner.upperPanelFields.blueZ)[1].inMeters()
+    } else bottomZ.z
+    val overhang = length(structure.baseOverhang)
+    box("pilaster_base_$side", left - overhang, right + overhang, py - detail.metres(geom.pierBase), 0.0,
+        context.foot, baseTop + context.lowerGoldClearance, screenWallStone, stoneArris)
+
+    if (variant != ScreenVariant.Upper) {
+        emitPierHead(side, topSpan, blueBottom, blueTop, headFront, capBase)
+        val fieldFront = pier.metres(fields.fieldFront)
+        box("pilaster_top_bead_backing_$side", topSpan.x, topSpan.z, fieldFront - base.epsilon, headFront,
+            blueTop, capBase, screenGilt, stoneArris)
+        val bandFront = pier.optionalField(fields.fieldFront)?.inMeters() ?: (py - blueThickness)
+        val end = if (variant == ScreenVariant.Clerestory) endBand(pier, fields, top = true) else null
+        band(ScreenBand("pilaster_top_band_$side", topSpan.x, topSpan.z, bandFront, blueBottom, blueTop), end)
+    }
+    val end = if (variant == ScreenVariant.Clerestory) endBand(pier, fields, top = false) else null
+    band(ScreenBand("pilaster_bottom_band_$side", bottomSpan.x, bottomSpan.z, py - blueThickness,
+        bottomZ.z, bottomZ.x), end)
+
+    val returns = values.valueOr(structure.returns[variant], null)
+    if (returns != null) {
+        val pair = structure.returnFields
+        bottomReturns(side, returns.get(if (side < 0) pair.left else pair.right), pair.returnFields, context)
+    }
+
+    endSideBand(side, topSpan, blueBottom, blueTop, headFront, context)
+
+    val supports = fields.supportFields
+    val top = pier.optionalField(fields.supportTop)?.inMeters() ?: blueBottom
+    for (row in pier.get(fields.support)) {
+        val sections = row.get(supports.stations).map {
+            ScreenPierStation(it.get(screenPierSection.element(0, screenScalar)).value,
+                it.get(screenPierSection.element(1, screenMetres)).inMeters(), it.get(screenPierSection.element(2, screenMetres)).inMeters())
+        }
+        val name = "pilaster_top_support_${side}_" + row.get(supports.name)
+        for ((label, shape) in screenPierTiers(name, left, right, py, top, shaftTop, sections)) {
+            mesh(label, shape, row.get(supports.material), stoneArris)
+        }
+    }
+
+    if (values[structure.inset[variant]].value) insetPanel(side, x, left, right, py, context.body.z)
+    if (values[structure.plaques[variant]].value) lotusPlaque(side, x, py, context.body.z)
+}
+
+private fun WindowScreenDressing.emitPierCap(side: Int, left: Double, right: Double, front: Double,
+    base: Double, top: Double, crown: Int) = with(decoration) {
+    val height = top - base
+    val referenceHeight = capSection.maxOf { it.z }
+    val section = listOf(ScreenPoint(0.0, base)) + capSection.map {
+        ScreenPoint(front + it.x, base + it.z * height / referenceHeight)
+    } + ScreenPoint(0.0, top)
+    val index = profile("pilaster_cap_$side", if (side < 0) cornice.x else left - capOverhang,
+        if (side < 0) right + capOverhang else cornice.z, section, crownMaterial)
+    if (variant != ScreenVariant.Clerestory) return@with
+
+    val minimum = parts[index].mesh.vertices.minOf { it.x.toFloat().toDouble() }
+    if (side < 0) {
+        val back = outer.metres(outerFields.backY)
+        val raise = outer.metres(outerFields.backCapZ) - top
+        val backX = outer.metres(outerFields.backCapX)
+        alter(index) { point ->
+            val y = minOf(point.y, back).toFloat().toDouble()
+            val t = ((y - front) / (back - front)).coerceIn(0.0, 1.0)
+            val fraction = ((point.z - base) / (top - base)).coerceIn(0.0, 1.0)
+            val x = if (abs(point.x - minimum) < 1e-5) minimum + (backX - minimum) * t else point.x
+            Vec3(x, y, point.z + raise * t * fraction)
+        }
+    } else {
+        val back = inner.metres(innerFields.backY)
+        val dx = inner.metres(innerFields.backX) - inner.metres(innerFields.frontX)
+        alter(index) { point ->
+            val t = ((point.y - front) / (back - front)).coerceIn(0.0, 1.0)
+            Vec3(if (abs(point.x - minimum) < 1e-5) point.x + dx * t else point.x, point.y, point.z)
+        }
+        matchCrownToCap(crown, index)
+    }
+}
+
+private fun WindowScreenDressing.emitPierHead(side: Int, span: ScreenPoint, low: Double, high: Double, front: Double,
+    capBase: Double) = with(decoration) {
+    val name = "pilaster_top_stone_head_$side"
+    if (variant == ScreenVariant.Clerestory && side < 0) {
+        val back = outer.metres(outerFields.backY)
+        val outline = listOf(ScreenSectionPoint(outer.metres(outerFields.frontX), front), ScreenSectionPoint(span.z, front),
+            ScreenSectionPoint(span.z, back), ScreenSectionPoint(outer.metres(outerFields.backX), back))
+        mesh(name, headPrism(outline, low, capBase), screenWallStone, stoneArris)
+    } else if (variant == ScreenVariant.Clerestory && side.toLong() == inner.get(innerFields.side)) {
+        innerHead(side, name, span.z, low, high, capBase)
+    } else {
+        box(name, span.x, span.z, front, 0.0, low, capBase, screenWallStone, stoneArris)
+    }
+}
+
+private fun headPrism(outline: List<ScreenSectionPoint>, bottom: Double, top: Double): ScreenMesh {
+    val vertices = listOf(bottom, top).flatMap { z -> outline.map { Vec3(it.u, it.y, z) } }
+    val faces = listOf(listOf(3, 2, 1, 0), listOf(4, 5, 6, 7)) +
+        List(4) { i -> listOf(i, (i + 1) % 4, (i + 1) % 4 + 4, i + 4) }
+    return ScreenMesh(vertices, faces)
+}
+
+private fun WindowScreenDressing.innerHead(side: Int, name: String, outerX: Double,
+    low: Double, high: Double, capBase: Double) = with(decoration) {
+    val xf = inner.metres(innerFields.frontX)
+    val xb = inner.metres(innerFields.backX)
+    val yf = inner.metres(innerFields.frontY)
+    val yb = inner.metres(innerFields.backY)
+    mesh(name, headPrism(listOf(ScreenSectionPoint(xf, yf), ScreenSectionPoint(outerX, yf),
+        ScreenSectionPoint(outerX, yb), ScreenSectionPoint(xb, yb)), low, capBase), screenWallStone, stoneArris)
+
+    val skin = inner.metres(innerFields.skin)
+    val depth = inner.metres(innerFields.skinDepth)
+    val endpoints = listOf(ScreenSectionPoint(xf, yf), ScreenSectionPoint(xb, yb))
+    val points = listOf(0.0, depth).flatMap { d ->
+        listOf(low, high).flatMap { z -> endpoints.map { Vec3(it.u - skin + d, it.y, z) } }
+    }
+    val faces = listOf(listOf(0, 1, 3, 2), listOf(4, 6, 7, 5), listOf(0, 4, 5, 1),
+        listOf(2, 3, 7, 6), listOf(0, 2, 6, 4), listOf(1, 5, 7, 3))
+    mesh("pilaster_inner_return_blue_$side", ScreenMesh(points, faces), screenBlue, stoneArris)
+    projectedCarving("pilaster_inner_return_fan_$side", inner.get(innerFields.fan), innerFields.fanFields)
+
+    val slope = (xb - xf) / (yb - yf)
+    val norm = sqrt(1.0 + slope * slope)
+    val nx = -1.0 / norm
+    val ny = slope / norm
+    val count = maxOf(2, round(hypot(xb - xf, yb - yf) / (2 * beadRadius * values[corner.beadPitch].value.value)).toInt())
+    for (index in 0 until count) {
+        val t = index.toDouble() / (count - 1)
+        sphere("pilaster_inner_return_upper_bead_${side}_$index",
+            Vec3(xf + (xb - xf) * t - skin + nx * beadRadius, yf + (yb - yf) * t + ny * beadRadius, high + beadRadius),
+            Vec3(beadRadius, beadRadius, beadRadius))
+    }
+    for ((edge, z, section) in listOf(Triple("lower", low, lowerMoulding), Triple("upper", high, upperMoulding))) {
+        val geometry = screenExtrusion(section.size) { end, index ->
+            val (x, y) = endpoints[end]
+            val (dy, dz) = section[index]
+            Vec3(x - skin + nx * (-dy), y + ny * (-dy), z + dz)
+        }
+        mesh("pilaster_inner_return_${edge}_gold_$side", geometry, screenGilt, stoneArris)
+    }
+}
+
+private fun WindowScreenDressing.projectedCarving(name: String, row: ConfigurationRecord,
+    fields: ScreenPlaneCarving) = with(decoration) {
+    val cameraRow = row.get(fields.camera)
+    val c = fields.cameraFields
+    val camera = ScreenReliefCamera(cameraRow.get(c.origin).lengthVector(), cameraRow.get(c.forward).scalarVector(),
+        cameraRow.get(c.right).scalarVector(), cameraRow.get(c.up).scalarVector(), cameraRow.get(c.principal).scalarPoint(),
+        cameraRow.get(c.focal).value)
+    val crop = row.get(fields.crop)
+    val bounds = ScreenReliefCrop(crop[0].value, crop[1].value, crop[2].value, crop[3].value)
+    val samples = readScreenRaster(row.get(fields.size), row.get(fields.cells), row.get(fields.heights), ::checkActive)
+    val carved = screenPlaneRelief(samples, camera, bounds, row.get(fields.normal).scalarVector(),
+        row.metres(fields.plane), row.get(fields.modelOffset).lengthVector(), row.metres(fields.backing), ::checkActive)
+    parts.add(ScreenDecorativePart(name, carved, screenGilt, sculpture = name,
+        text = mapOf("approved_sculpture_source_sha256" to values[structure.digests[variant]].value)))
+}
+
+private fun WindowScreenDressing.endSideBand(side: Int, span: ScreenPoint, low: Double, high: Double,
+    headFront: Double, context: ScreenDressingContext) = with(decoration) {
+    val label = "pilaster_side_band_${side}_top"
+    val insetY = -length(structure.sidePanelOffset)
+    if (variant != ScreenVariant.Upper) {
+        val leftReturn = variant == ScreenVariant.Clerestory && side < 0
+        val depth = if (leftReturn) outer.metres(outerFields.backY) - headFront else -headFront
+        val slope = if (leftReturn) (outer.metres(outerFields.backX) - outer.metres(outerFields.frontX)) / depth else 0.0
+        val start = parts.size
+        band(ScreenBand(label, 0.0, depth, insetY, low, high))
+        val x0 = if (side < 0) span.x else span.z
+        mapNew(start) { part -> mapSide(part, reverse = side < 0) { x, y, z -> Vec3(x0 - side * y + slope * x, headFront + x, z) } }
+        if (leftReturn) {
+            parts.removeAll { it.name.startsWith(label + "_lotus_") }
+            for (motif in outer.get(outerFields.motifs)) {
+                val fields = outerFields.motifFields
+                projectedCarving(motif.get(fields.name), motif, fields)
+            }
+        }
+    } else if (side < 0) {
+        val (bottom, top) = requireNotNull(context.upperBand)
+        val start = parts.size
+        band(ScreenBand(label, 0.0, -front, insetY, bottom, top))
+        mapNew(start) { part -> mapSide(part, reverse = true) { x, y, z -> Vec3(context.panels.x + y, front + x, z) } }
+    }
+}
+
+private fun mapSide(part: ScreenDecorativePart, reverse: Boolean, transform: (Double, Double, Double) -> Vec3): ScreenDecorativePart {
+    val points = part.mesh.vertices.map {
+        val point = transform(it.x.toFloat().toDouble(), it.y.toFloat().toDouble(), it.z.toFloat().toDouble())
+        Vec3(point.x.toFloat().toDouble(), point.y.toFloat().toDouble(), point.z.toFloat().toDouble())
+    }
+    val faces = if (reverse) part.mesh.faces.map { listOf(it.first()) + it.drop(1).asReversed() } else part.mesh.faces
+    return part.copy(mesh = part.mesh.copy(vertices = points, faces = faces))
+}
+
+/** Continue the lower stone, painted skin, gold sections and foot between both measured planes. */
+private fun WindowScreenDressing.bottomReturns(side: Int, row: ConfigurationRecord, fields: ScreenBandReturn,
+    context: ScreenDressingContext) = with(decoration) {
+    val a = row.metres(fields.endX)
+    val b = row.metres(fields.centreX)
+    val yf = row.metres(fields.front)
+    val yb = row.metres(fields.rear)
+    val (za0, za1) = row.get(fields.endZ).screenPoint()
+    val (zb0, zb1) = row.get(fields.centreZ).screenPoint()
+    val skin = row.metres(fields.skin)
+    val back = length(corner.bandBack)
+    val arris = row.metres(fields.arris)
+    val faces = listOf(listOf(0, 3, 2, 1), listOf(4, 5, 6, 7), listOf(0, 1, 5, 4), listOf(1, 2, 6, 5),
+        listOf(2, 3, 7, 6), listOf(3, 0, 4, 7))
+    val stone = listOf(Vec3(a, yf, za0), Vec3(b, yb, zb0), Vec3(b, back, zb0), Vec3(a, back, za0),
+        Vec3(a, yf, za1), Vec3(b, yb, zb1), Vec3(b, back, zb1), Vec3(a, back, za1))
+    mesh("bottom_band_inner_return_stone_$side", ScreenMesh(stone, faces), screenWallStone, arris)
+    val blue = listOf(Vec3(a, yf - skin, za0), Vec3(b, yb - skin, zb0), Vec3(b, yb, zb0), Vec3(a, yf, za0),
+        Vec3(a, yf - skin, za1), Vec3(b, yb - skin, zb1), Vec3(b, yb, zb1), Vec3(a, yf, za1))
+    mesh("bottom_band_inner_return_blue_$side", ScreenMesh(blue, faces), screenBlue, arris)
+
+    if (variant == ScreenVariant.Clerestory) {
+        for ((label, end, profile) in listOf(Triple("lower", false, lowerMoulding), Triple("upper", true, upperMoulding))) {
+            val left = Vec3(a, yf - skin, if (end) za1 else za0)
+            val right = Vec3(b, yb - skin, if (end) zb1 else zb0)
+            val shape = screenExtrusion(profile.size) { station, index ->
+                val origin = if (station == 0) left else right
+                Vec3(origin.x, origin.y + profile[index].x, origin.z + profile[index].z)
+            }
+            val name = if (end) "bottom_band_inner_return_gilt_${side}_$label" else "bottom_band_inner_return_gilt_lower_$side"
+            mesh(name, shape, screenGilt, arris)
+        }
+    } else {
+        val width = row.metres(fields.frameWidth)
+        for ((edge, end) in listOf("bottom" to false, "top" to true)) {
+            val za = if (end) za1 else za0
+            val zb = if (end) zb1 else zb0
+            val gilt = listOf(Vec3(a, yf - skin - width, za - width / 2.0), Vec3(b, yb - skin - width, zb - width / 2.0),
+                Vec3(b, yb - skin, zb - width / 2.0), Vec3(a, yf - skin, za - width / 2.0),
+                Vec3(a, yf - skin - width, za + width / 2.0), Vec3(b, yb - skin - width, zb + width / 2.0),
+                Vec3(b, yb - skin, zb + width / 2.0), Vec3(a, yf - skin, za + width / 2.0))
+            mesh("bottom_band_inner_return_gilt_${side}_$edge", ScreenMesh(gilt, faces), screenGilt, arris)
+        }
+    }
+
+    val fa = yf - detail.metres(geom.pierBase)
+    val fb = yb - detail.metres(geom.stoneProjection)
+    val clearance = context.lowerGoldClearance
+    val foot = listOf(Vec3(a, fa, context.foot), Vec3(b, fb, context.foot), Vec3(b, back, context.foot), Vec3(a, back, context.foot),
+        Vec3(a, fa, za0 + clearance), Vec3(b, fb, zb0 + clearance), Vec3(b, back, zb0 + clearance), Vec3(a, back, za0 + clearance))
+    mesh("bottom_band_inner_return_stone_foot_$side", ScreenMesh(foot, faces), screenWallStone, arris)
+}
+
+private fun WindowScreenDressing.insetPanel(side: Int, x: Double, left: Double, right: Double, front: Double,
+    bottom: Double) = with(decoration) {
+    val inset = length(structure.insetOffset)
+    val rail = length(structure.panelRail)
+    val (bottomMargin, topMargin) = detail.get(geom.insetMargins).screenPoint()
+    val outer = values[base.fields.outerSizes[variant]].value.screenPoint()
+    val lower = bottom + bottomMargin
+    val upper = base.clear.z / 2.0 + (outer.z - base.clear.z) / 2.0 - topMargin
+    val y = front - detail.metres(geom.insetProjection)
+    for (edge in listOf(-1, 1)) {
+        val position = x + edge * (width / 2.0 - inset)
+        box("pilaster_panel_side_${side}_$edge", position - rail / 2.0, position + rail / 2.0,
+            y, front, lower, upper, screenWallStone, stoneArris)
+        val z = if (edge < 0) lower else upper
+        box("pilaster_panel_end_${side}_$edge", left + inset, right - inset, y, front,
+            z - rail / 2.0, z + rail / 2.0, screenWallStone, stoneArris)
+    }
+}
+
+private fun WindowScreenDressing.lotusPlaque(side: Int, x: Double, front: Double, bottom: Double) = with(decoration) {
+    val w = width * detail.get(geom.plaqueWidth).value
+    val h = length(structure.plaqueHeight)
+    val z = bottom + detail.metres(geom.plaqueBottom)
+    box("outer_jamb_lotus_panel_$side", x - w / 2.0, x + w / 2.0, front - blueThickness, front,
+        z, z + h, screenBlue, stoneArris)
+    val (flowerX, flowerZ) = detail.get(geom.plaqueFlower).scalarPoint()
+    lotus("outer_jamb_lotus_$side", Vec3(x, front - blueThickness - base.epsilon, z + detail.metres(geom.plaqueBase)),
+        w * flowerX, h * flowerZ)
+
+    val rail = length(corner.railWidth)
+    val arris = rail * detail.get(geom.arris).value
+    val (y0, y1) = detail.get(geom.plaqueRimY).screenPoint()
+    for (edge in listOf(-1, 1)) {
+        val xx = x + edge * w / 2.0
+        box("pilaster_plaque_rim_v_${side}_$edge", xx - rail / 2.0, xx + rail / 2.0,
+            front + y0, front + y1, z, z + h, screenGilt, arris)
+        val zz = if (edge < 0) z else z + h
+        box("pilaster_plaque_rim_h_${side}_$edge", x - w / 2.0, x + w / 2.0,
+            front + y0, front + y1, zz - rail / 2.0, zz + rail / 2.0, screenGilt, arris)
+    }
+}

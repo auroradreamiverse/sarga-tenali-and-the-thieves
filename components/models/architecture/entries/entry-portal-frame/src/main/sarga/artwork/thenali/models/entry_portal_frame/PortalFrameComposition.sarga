@@ -1,0 +1,264 @@
+package artwork.thenali.models.entry_portal_frame
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+private fun LargeSequence<Length>.portalXZ() = PortalXZ(this[0L].inMeters(), this[1L].inMeters())
+private fun LargeSequence<Length>.portalRect() =
+    PortalRect(this[0L].inMeters(), this[1L].inMeters(), this[2L].inMeters(), this[3L].inMeters())
+
+/** Lay out the two independent source variants while deferring detailed mesh construction. */
+internal class PortalFrameComposition(
+    private val values: Measurements,
+    private val schema: PortalFrameMeasurements,
+    private val variant: String,
+    private val profile: ConfigurationRecord,
+) {
+    private val fields = schema.variantFields
+    private val layout = PortalFrameParts(values, schema)
+    private val main = variant == "main"
+    private val clear = profile.get(fields.clear).portalXZ()
+    private val front = measure(fields.front)
+    private val back = measure(fields.back)
+    private val relief = measure(fields.relief)
+    private val headerWidth = measure(fields.headerWidth)
+    private val headerHeight = measure(fields.headerHeight)
+    private val blocks = profile.get(fields.corners)
+    private val measured = profile.get(fields.measuredReliefs)
+    private val core = if (main) giltPart else stonePart
+    private val metalArris = shared(schema.metalArris)
+    private val stoneArris = shared(schema.stoneArris)
+    private val returns = shared(schema.overlap)
+    private val stoneCutWeld = shared(schema.cutWeld)
+    private val paintInset = shared(schema.blueInset)
+    private val footFront = measure(fields.footFront)
+    private val carving = profile.get(fields.carvingField).portalRect()
+    private val carvingFront = measure(fields.carvingFront)
+    private val creeper = shared(schema.creeperRadius)
+    private val petals = Math.toIntExact(values[schema.petals].value)
+
+    fun compose(): PortalFrameParts {
+        jamb(-1, "left")
+        jamb(1, "right")
+        header()
+        measuredSculptures()
+        return layout
+    }
+
+    /** Preserve each side's depth, mirrored block cutouts, full-depth foot and original border sequence. */
+    private fun jamb(sign: Int, name: String) {
+        val width = measure(fields.sideWidth)
+        val wall = listOf(sign * clear.x / 2.0, sign * (clear.x / 2.0 + width)).sorted()
+        val jambBase = measure(fields.jambBase)
+        val headerTop = clear.z + headerHeight
+        val cuts = blocks.map { oriented(it.get(fields.blockFields.outline).portalRect(), sign) } +
+            PortalRect(-headerWidth / 2.0, clear.z, headerWidth / 2.0, headerTop)
+        partition("$name.core", PortalRect(wall[0], jambBase, wall[1], headerTop), cuts, front)
+        partition("$name.foot_return", PortalRect(wall[0], 0.0, wall[1], jambBase), cuts, footFront + relief + paintInset)
+
+        if (measured.isEmpty() || !main) {
+            for ((index, band) in profile.get(fields.jambBands).withIndex()) {
+                val endpoints = listOf(sign * (clear.x / 2.0 + band[0L].inMeters()),
+                    sign * (clear.x / 2.0 + band[1L].inMeters())).sorted()
+                layout.block("$name.moulding_$index", PortalRect(endpoints[0], jambBase, endpoints[1], clear.z),
+                    band[2L].inMeters(), front + returns, giltPart, metalArris)
+            }
+        }
+
+        val field = oriented(carving, sign)
+        layout.block("$name.carving_ground", field, carvingFront, front + returns,
+            profile.get(fields.carvingMaterial), metalArris)
+        jambOrnaments(sign, name, field)
+        for ((index, x) in listOf(field.left, field.right).withIndex()) {
+            layout.beads("$name.jamb_beads_$index", PortalXZ(x, field.low), PortalXZ(x, field.high), front - relief * 0.1)
+        }
+        for ((index, block) in blocks.withIndex()) cornerBlock(sign, name, index, block)
+    }
+
+    private fun partition(name: String, outline: PortalRect, cuts: List<PortalRect>, y: Double) {
+        // An entirely cut-away source partition emits no object and has no role to reserve.
+        val mesh = portalCore(outline, cuts, y, back, stoneCutWeld) { DescriptorRowAccess.check(values) }
+        if (mesh.faces.isNotEmpty()) layout.mesh(name, core, arris = stoneArris) { mesh }
+    }
+
+    /** The main frame carries lotus and acanthus. The rear frame carries a separate diamond chain. */
+    private fun jambOrnaments(sign: Int, name: String, field: PortalRect) {
+        val centre = field.midX
+        if (main) {
+            val flower = profile.get(fields.lotusSize).portalXZ()
+            for ((index, zValue) in profile.get(fields.lotusBase).withIndex()) {
+                val z = zValue.inMeters()
+                layout.lotus("$name.lotus_$index", PortalXZ(centre, z), flower.x, flower.z, carvingFront, relief)
+                for (side in listOf(-1, 1)) {
+                    val y = front - relief * 0.5
+                    val path = listOf(Vec3(centre, y, z - relief),
+                        Vec3(centre + side * field.width * 0.35, y, z + flower.z * 0.1),
+                        Vec3(centre + side * field.width * 0.4, y, z + flower.z * 0.48),
+                        Vec3(centre + side * field.width * 0.15, y, z + flower.z * 0.58))
+                    layout.tube("$name.creeper_$index.$side", path, creeper)
+                }
+            }
+
+            val leafFields = fields.leafFields
+            for ((index, leaf) in profile.get(fields.basalLeaves).withIndex()) {
+                val spine = leaf.get(leafFields.spine).map { point ->
+                    val p = point.portalXZ()
+                    PortalXZ(centre + sign * p.x, p.z)
+                }
+                layout.leaf("$name.basal_acanthus_$index", spine, leaf.get(leafFields.width).inMeters(), carvingFront + returns, relief)
+            }
+            layout.rosette("$name.basal_flower", PortalXZ(centre, measure(fields.basalFlowerZ)), measure(fields.basalFlowerRadius),
+                carvingFront + returns, relief, petals)
+        } else {
+            val size = profile.get(fields.chainSize).portalXZ()
+            for ((index, zValue) in profile.get(fields.chainCentres).withIndex()) {
+                val z = zValue.inMeters()
+                val y = front - relief
+                val path = listOf(Vec3(centre, y, z - size.z / 2.0), Vec3(centre + size.x / 2.0, y, z),
+                    Vec3(centre, y, z + size.z / 2.0), Vec3(centre - size.x / 2.0, y, z), Vec3(centre, y, z - size.z / 2.0))
+                layout.tube("$name.diamond_$index", path, creeper * 0.6)
+                layout.oval("$name.chain_boss_$index", PortalXZ(centre, z), size.x * 0.2, size.x * 0.2,
+                    front - relief * 1.4, relief * 0.6, giltPart)
+            }
+        }
+    }
+
+    /** Retain the inset and both sets of rim strips before fitting the measured flower cutout. */
+    private fun cornerBlock(sign: Int, side: String, index: Int, block: ConfigurationRecord) {
+        val names = fields.blockFields
+        val rect = oriented(block.get(names.outline).portalRect(), sign)
+        val inset = block.get(names.inset)
+        val foot = rect.low < measure(fields.footZone)
+        val flutedRelief = relief * (1.0 + values[schema.leafFluteDepth].value.value)
+        val footOffset = if (inset) paintInset + flutedRelief else 0.0
+        val y = if (foot) footFront + footOffset else front
+        layout.block("$side.block_$index", rect, y, back, if (block.get(names.floor)) stonePart else core, stoneArris)
+        if (!inset) return
+
+        val paintSides = block.get(names.paint)
+        val sides = names.sideFields
+        val paint = paintSides.get(if (sign < 0) sides.left else sides.right)
+        val paintFields = sides.paintFields
+        val blue = paint.get(paintFields.opening).portalRect()
+        layout.block("$side.blue_$index", blue, y - paintInset, y + returns, bluePart, metalArris)
+        val rimFront = y - paintInset - shared(schema.blockRimDepth)
+        layout.border("$side.block_rim_$index", rect, rimFront, y, block.get(names.border).inMeters() * 0.42)
+        val rim = shared(schema.paintRim)
+        val paintRim = PortalRect(blue.left - rim, blue.low - rim, blue.right + rim, blue.high + rim)
+        layout.border("$side.paint_rim_$index", paintRim, rimFront, y, rim)
+
+        val centre = paint.get(paintFields.centre).portalXZ()
+        val radii = paint.get(paintFields.radii).portalXZ()
+        val before = layout.parts.size
+        val flowerFront = if (foot) maxOf(y - paintInset, footFront + flutedRelief) else y - paintInset
+        layout.rosette("$side.block_flower_$index", centre, maxOf(radii.x, radii.z), flowerFront, relief, petals)
+        val target = paint.get(paintFields.silhouette).map(Length::inMeters)
+        layout.contours.add(PortalFlowerContour(layout.parts.drop(before).map { it.name }, centre, radii, target,
+            Math.toIntExact(values[schema.contourSplits].value), values[schema.contourInner].value.value))
+    }
+
+    /** Place the continuous lintel, banding, bead runs and the variant-specific header carvings. */
+    private fun header() {
+        val lower = clear.z
+        val left = -headerWidth / 2.0
+        val right = headerWidth / 2.0
+        layout.block("header.core", PortalRect(left, lower, right, lower + headerHeight), front, back, core, stoneArris)
+        for ((index, band) in profile.get(fields.headerBands).withIndex()) {
+            layout.block("header.moulding_$index", PortalRect(left, band[0L].inMeters(), right, band[1L].inMeters()),
+                band[2L].inMeters(), front + returns, giltPart, metalArris)
+        }
+        for ((index, zValue) in profile.get(fields.headerBeads).withIndex()) {
+            val z = zValue.inMeters()
+            layout.beads("header.beads_$index", PortalXZ(left, z), PortalXZ(right, z), front - relief * 0.2)
+        }
+
+        if (measured.isNotEmpty() && main) return
+        val centreZ = measure(fields.headerFlowerZ)
+        val pitch = measure(fields.headerVinePitch)
+        val count = Math.toIntExact(profile.get(fields.headerFlowerCount))
+        val flowerRadius = measure(fields.headerFlowerRadius)
+        for (index in 0 until count) {
+            val x = (index - (count - 1) / 2.0) * pitch
+            if (main) {
+                val centre = PortalXZ(x, centreZ)
+                layout.rosette("header.flower_$index", centre, flowerRadius, front - relief * 0.4, relief * 0.7, petals)
+                for (h in listOf(-1, 1)) for (v in listOf(-1, 1)) {
+                    val path = listOf(centre, PortalXZ(x + h * pitch * 0.2, centreZ + v * headerHeight * 0.18),
+                        PortalXZ(x + h * pitch * 0.4, centreZ + v * headerHeight * 0.1))
+                    layout.leaf("header.vine_leaf_$index.$h.$v", path, headerHeight * 0.16, front - relief * 0.5, relief * 0.7)
+                }
+            } else {
+                layout.lotus("header.lotus_$index", PortalXZ(x, centreZ - flowerRadius), flowerRadius * 2.0,
+                    flowerRadius * 2.0, front - relief * 0.2, relief)
+            }
+        }
+        if (main) unmeasuredCrown(centreZ)
+    }
+
+    private fun unmeasuredCrown(centreZ: Double) {
+        layout.rosette("header.centre_rosette", PortalXZ(0.0, centreZ), measure(fields.centreFlowerRadius),
+            front - relief, relief * 1.2, petals)
+        val scrollFields = fields.scrollFields
+        for (sign in listOf(-1, 1)) {
+            for ((index, scroll) in profile.get(fields.crownScrolls).withIndex()) {
+                val spine = scroll.get(scrollFields.spine).map { point ->
+                    val p = point.portalXZ()
+                    PortalXZ(p.x * sign, p.z)
+                }
+                val depth = scroll.get(scrollFields.relief).inMeters()
+                layout.leaf("crown.$sign.leaf_$index", spine, scroll.get(scrollFields.width).inMeters(), front, depth)
+                val rib = scroll.get(scrollFields.rib).inMeters()
+                if (rib != 0.0) layout.tube("crown.$sign.rib_$index", spine.map { p ->
+                    Vec3(p.x, front - depth * 0.9, p.z)
+                }, rib)
+            }
+        }
+        val centre = profile.get(fields.crownCentre).portalXZ()
+        medallion(centre, relief * 1.8)
+        val finial = profile.get(fields.finialSize).portalXZ()
+        layout.lotus("crown.finial", PortalXZ(centre.x, measure(fields.finialBase)), finial.x, finial.z, front - relief, relief)
+    }
+
+    /** Keep each measured relief's signed occupancy, sampled offsets and original mesh order. */
+    private fun measuredSculptures() {
+        if (measured.isEmpty()) return
+        val names = fields.reliefFields
+        for (patch in measured) {
+            val feature = patch.get(names.name)
+            if (!main && feature in setOf("jamb_left", "jamb_right", "header")) continue
+            val pitch = patch.get(names.pitch).inMeters()
+            layout.mesh("sculpture.$feature", patch.get(names.material), smooth = true, measuredSpacing = pitch) {
+                val origin = patch.get(names.origin).portalXZ()
+                val columns = Math.toIntExact(patch.get(names.columns))
+                val rows = Math.toIntExact(patch.get(names.rows))
+                val stored = patch.get(names.frontOffsets)
+                require(stored.count == rows.toLong())
+                val storage = DescriptorRowAccess.storage(values)
+                storage.capacity.reserve("resident", Math.multiplyExact(columns.toLong() * rows, Double.SIZE_BYTES.toLong())).use {
+                    val grid = Array(rows) { row ->
+                        storage.checkActive()
+                        val source = stored[row]
+                        require(source.count == columns.toLong())
+                        DoubleArray(columns) { column -> source[column].inMeters() }
+                    }
+                    portalMeasuredRelief(grid, origin.x, origin.z, pitch, patch.get(names.front).inMeters(),
+                        patch.get(names.back).inMeters(), storage::checkActive)
+                }
+            }
+        }
+        if (main) medallion(profile.get(fields.crownCentre).portalXZ(), measure(fields.crownRelief))
+    }
+
+    private fun medallion(centre: PortalXZ, depth: Double) =
+        layout.rosette("crown.medallion", centre, measure(fields.medallionDiameter) / 2.0,
+            front - relief, depth, Math.toIntExact(profile.get(fields.crownPetalCount)), inset = true)
+
+    private fun oriented(rect: PortalRect, sign: Int) = if (sign < 0) rect else rect.mirrored()
+    private fun measure(field: SchemaField<Length>) = profile.get(field).inMeters()
+    private fun shared(field: SchemaField<Length>) = values[field].value.inMeters()
+}

@@ -1,0 +1,130 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.LiteralMaskReliefSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MaskCellRunSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import kotlin.math.abs
+
+/** Place the mask on the pedestal front immediately after that pedestal is unioned into the stage. */
+internal suspend fun BlenderArtwork.buildRoyalStagePedestalFlower(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageStoneRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageStoneFields,
+    index: Int,
+    pedestal: RoyalStagePedestal,
+) {
+    val setback = measurements[schema.detailGeometryReliefFaceOffsetM].value.inMeters()
+    val top = measurements[schema.topZM].value.inMeters()
+    val rise = measurements[schema.riseM].value.inMeters()
+    val centre = Point3.meters(CoordinateSpaceId("local"), pedestal.x, pedestal.y - pedestal.depth / 2.0 - setback, top - rise)
+    val mask = royalStageLiteralFlower(
+        measurements[schema.platformInlayGlyphMaskWidthHeightPx].value, measurements[schema.platformInlayGlyphMaskRowRuns].value,
+        measurements[schema.platformInlayGlyphPedestalWidthHeightM].value, measurements[schema.platformInlayGlyphThicknessM].value,
+        centre,
+    )
+    forms.literalMaskRelief(mask).use { create(it.withMaterial(gilt), roles.pedestalFlowers.at(measurements, index.toLong()), collection) }
+}
+
+/**
+ * Draw each tread's flowers after its nosing. The top tread can have an
+ * empty station list, so it has no corresponding raster in the King plan.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageRiserFlowers(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageStoneRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageStoneFields,
+    tread: Long,
+) {
+    val stations = measurements[schema.platformProfilesRiserMotifStationsXM].value[tread]
+    if (stations.count == 0L) return
+
+    val glyph = measurements[schema.platformProfilesRiserGlyphVariants].value[tread]
+    val shape = schema.riserGlyphType.schema
+    val dimensions = glyph.get(shape.dimensionsMetres)
+    val raster = glyph.get(shape.pixelSize)
+    val runs = glyph.get(shape.runs)
+    val depth = glyph.get(shape.depth)
+    val width = measurements[schema.platformProfilesStairWidthsM].value[tread].inMeters()
+    val front = measurements[schema.stairTreadFrontsYM].value[tread].inMeters()
+    val pose = front - measurements[schema.detailGeometryReliefFaceOffsetM].value.inMeters()
+    val z = measurements[schema.platformProfilesRiserMotifCentresZM].value[tread].inMeters()
+    val local = CoordinateSpaceId("local")
+    val family = roles.riserFlowers[tread.toInt()]
+    for (station in stations.indices) {
+        val x = stations[station].inMeters()
+        require(abs(x) + dimensions[0L].inMeters() / 2.0 < width / 2.0) {
+            "The measured flower at tread $tread station $station exceeds the riser width"
+        }
+        val mask = royalStageLiteralFlower(raster, runs, dimensions, depth, Point3.meters(local, x, pose, z))
+        forms.literalMaskRelief(mask).use { create(it.withMaterial(gilt), family.at(measurements, station), collection) }
+    }
+}
+
+/** Place the same flower mesh horizontally at every measured landing centre. */
+internal suspend fun BlenderArtwork.buildRoyalStageLandingFlowers(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageStoneRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageStoneFields,
+) {
+    val centres = measurements[schema.landingInlayCentresXyM].value
+    val z = measurements[schema.topZM].value.inMeters() + measurements[schema.detailGeometryInlayRaiseM].value.inMeters()
+    val mask = royalStageLiteralFlower(
+        measurements[schema.platformInlayGlyphMaskWidthHeightPx].value, measurements[schema.platformInlayGlyphMaskRowRuns].value,
+        measurements[schema.landingInlayWidthHeightM].value, measurements[schema.platformInlayGlyphThicknessM].value,
+        Point3.meters(CoordinateSpaceId("local"), 0.0, 0.0, 0.0),
+    )
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    for (index in centres.indices) {
+        val flower = forms.literalMaskRelief(mask).use {
+            create(it.withMaterial(gilt), roles.landingFlowers.at(measurements, index), collection)
+        }
+        val centre = centres[index]
+        val space = flower.descriptor.transform.to
+
+        // The source frame maps the relief's local X and Z across the landing and its negative Y out of the stone.
+        val placement = Affine3.rowMajor(space, space, listOf(
+            1.0, 0.0, 0.0, centre[0L].inMeters(),
+            0.0, 0.0, 1.0, centre[1L].inMeters(),
+            0.0, -1.0, 0.0, z,
+            0.0, 0.0, 0.0, 1.0,
+        ))
+        placements.apply(flower, PlacementSpec.DeclaredMatrix(ArtistValues.literal(placement, Types.affine3, registry, context)))
+    }
+}
+
+/** Binds the original raster, depth, and physical extent to the native closed-mask operation. */
+internal fun BlenderArtwork.royalStageLiteralFlower(
+    pixels: LargeSequence<Long>,
+    runs: LargeSequence<LargeSequence<Long>>,
+    dimensions: LargeSequence<Length>,
+    depth: Length,
+    centre: Point3,
+): LiteralMaskReliefSpec {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    return LiteralMaskReliefSpec(
+        ArtistValues.literal(pixels[0L]), ArtistValues.literal(pixels[1L]),
+        runs.mapValues { row ->
+            MaskCellRunSpec(ArtistValues.literal(row[0L]), ArtistValues.literal(row[1L]), ArtistValues.literal(row[2L]))
+        },
+        length(dimensions[0L]), length(dimensions[1L]), length(depth),
+        ArtistValues.literal(centre, Types.point3, registry, context), ArtistValues.literal("stage-gilt-inlays"),
+    )
+}

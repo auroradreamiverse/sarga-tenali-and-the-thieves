@@ -1,0 +1,117 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.math.BigDecimal
+import java.math.RoundingMode
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+
+/** Ordered Boolean operand with its original temporary object and data name. */
+internal data class ScreenGrilleBar(val name: String, val mesh: ScreenMesh)
+
+/**
+ * The clear aperture and the slightly offset screen can have different centres.
+ * The two side supports extend the outer bars only when the clear opening
+ * reaches beyond the measured screen panel.
+ */
+internal data class ScreenGrille(
+    val width: Double,
+    val height: Double,
+    val centre: ScreenPoint,
+    val clearWidth: Double,
+    val clearHeight: Double,
+    val clearCentre: ScreenPoint,
+    val columns: Int,
+    val rows: Int,
+    val front: Double,
+    val back: Double,
+    val barWidth: Double,
+    val barHeight: Double,
+    val horizontalOffset: Double,
+    val radius: Double,
+    val cornerSegments: Int,
+) {
+    /** Order the vertical bars, horizontal bars and optional supports like the source collection Boolean. */
+    fun operands(): List<ScreenGrilleBar> = buildList {
+        require(columns > 0 && rows > 0 && back > front && barWidth > 0.0 && barHeight > 0.0 && cornerSegments > 0)
+        val halfWidth = width / 2.0
+        val halfHeight = height / 2.0
+        val middleY = (front + back) / 2.0
+        for (index in 0..columns) {
+            val x = -halfWidth + index * width / columns
+            val rim = clipSection(roundedSection(x, middleY, barWidth), -halfWidth, halfWidth)
+            add(ScreenGrilleBar("jali_vertical_$index", screenExtrusion(rim.size) { end, i ->
+                val (u, y) = rim[i]
+                Vec3(u + centre.x, y, (if (end == 0) -halfHeight else halfHeight) + centre.z)
+            }))
+        }
+        for (index in 0..rows) {
+            val z = -halfHeight + index * height / rows
+            val rim = clipSection(roundedSection(z, middleY - horizontalOffset, barHeight), -halfHeight, halfHeight)
+            add(ScreenGrilleBar("jali_horizontal_$index", screenExtrusion(rim.size) { end, i ->
+                val (u, y) = rim[i]
+                Vec3((if (end == 0) -halfWidth else halfWidth) + centre.x, y, u + centre.z)
+            }))
+        }
+
+        val left = minOf(-halfWidth, clearCentre.x - clearWidth / 2.0 - centre.x)
+        val right = maxOf(halfWidth, clearCentre.x + clearWidth / 2.0 - centre.x)
+        val bottom = minOf(-halfHeight, clearCentre.z - clearHeight / 2.0 - centre.z) + centre.z
+        val top = maxOf(halfHeight, clearCentre.z + clearHeight / 2.0 - centre.z) + centre.z
+        if (left < -halfWidth - 1e-8) add(ScreenGrilleBar("jali_measured_left_support",
+            screenBox(left + centre.x, -halfWidth + barWidth / 2.0 + centre.x, front, back, bottom, top)))
+        if (right > halfWidth + 1e-8) add(ScreenGrilleBar("jali_measured_right_support",
+            screenBox(halfWidth - barWidth / 2.0 + centre.x, right + centre.x, front, back, bottom, top)))
+    }
+
+    /** Sample each corner of the genuine rounded bar section, including both endpoints. */
+    private fun roundedSection(centreU: Double, centreY: Double, span: Double): List<ScreenSectionPoint> = buildList {
+        val depth = back - front
+        val rounded = minOf(radius, span * 0.49, depth * 0.49)
+        val corners = listOf(Triple(1, 1, 0.0), Triple(-1, 1, PI / 2.0),
+            Triple(-1, -1, PI), Triple(1, -1, PI * 1.5))
+        for ((u, y, start) in corners) {
+            val cu = centreU + u * (span / 2.0 - rounded)
+            val cy = centreY + y * (depth / 2.0 - rounded)
+            for (index in 0..cornerSegments) {
+                val angle = start + index * PI / (2 * cornerSegments)
+                add(ScreenSectionPoint(cu + rounded * cos(angle), cy + rounded * sin(angle)))
+            }
+        }
+    }
+
+    /** Clip to the actual panel boundaries before merging adjacent numerically repeated corners. */
+    private fun clipSection(points: List<ScreenSectionPoint>, low: Double, high: Double): List<ScreenSectionPoint> {
+        var clipped = points
+        for ((bound, sign) in listOf(low to 1.0, high to -1.0)) {
+            val preceding = clipped
+            clipped = buildList {
+                for ((index, a) in preceding.withIndex()) {
+                    val b = preceding[(index + 1) % preceding.size]
+                    val insideA = (a.u - bound) * sign >= -1e-10
+                    val insideB = (b.u - bound) * sign >= -1e-10
+                    if (insideA) add(a)
+                    if (insideA != insideB) {
+                        val t = (bound - a.u) / (b.u - a.u)
+                        add(ScreenSectionPoint(bound, a.y + t * (b.y - a.y)))
+                    }
+                }
+            }
+        }
+
+        val distinct = ArrayList<ScreenSectionPoint>()
+        for ((u, y) in clipped) {
+            val point = ScreenSectionPoint(round10(u), round10(y))
+            val previous = distinct.lastOrNull()
+            if (previous == null || distance(point, previous) > 1e-9) distinct.add(point)
+        }
+        if (distinct.size > 1 && distance(distinct.first(), distinct.last()) < 1e-9) distinct.removeAt(distinct.lastIndex)
+        return distinct
+    }
+
+    private fun round10(value: Double) = BigDecimal(value).setScale(10, RoundingMode.HALF_EVEN).toDouble()
+
+    private fun distance(a: ScreenSectionPoint, b: ScreenSectionPoint) = hypot(a.u - b.u, a.y - b.y)
+}

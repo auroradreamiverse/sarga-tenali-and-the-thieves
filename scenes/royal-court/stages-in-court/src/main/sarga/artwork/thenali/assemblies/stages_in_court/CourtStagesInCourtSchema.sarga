@@ -1,0 +1,104 @@
+package artwork.thenali.assemblies.stages_in_court
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+
+/**
+ * Bind the independent ceremonial stages and each matching empty hall.
+ * Other provenance remains in the original construction document.
+ */
+class CourtStagesInCourtSchema : SavedCourtSceneSchema(stagedCourtVariants) {
+    init {
+        scope("values").metadata(
+            "floor_contact_z_m", "child_scale", "source_mode", "variant_input_map",
+            "public_gallery_strip_reservation", "stage_group_clearance_evidence", "design_reference",
+            "future_prop_policy", "static_asset_policy",
+        )
+    }
+}
+
+/**
+ * Measure the exact saved contributors and the two ordered placements in each
+ * formal scene. Used by the stages-in-court and furnished-court composers.
+ */
+abstract class SavedCourtSceneSchema(variants: List<String>) : ConfigurationSchema() {
+    private val values = scope("values")
+    private val options = values.scope("variants")
+    private val sourceType = RecordType(SavedCourtSource::class)
+    private val occurrenceType = RecordType(SavedCourtOccurrence::class)
+
+    val sources = values.required("input_bindings", ListType(sourceType, minimum = 4L, maximum = 4L))
+    val sourceKeys get() = sourceType.schema
+    val occurrenceKeys get() = occurrenceType.schema
+    val tolerance = values.required("interface_tolerance_m", metres)
+    val occurrences = variants.associateWith {
+        options.scope(it).required("instances", ListType(occurrenceType, minimum = 2L, maximum = 2L))
+    }
+    val meshes = variants.associateWith {
+        options.scope(it).scope("expected_geometry_counts").required("MESH", IntegerType(minimum = 0L))
+    }
+    val curves = variants.associateWith {
+        options.scope(it).scope("expected_geometry_counts").required("CURVE", IntegerType(minimum = 0L))
+    }
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata("frame")
+        constructionValues("values")
+    }
+}
+
+/**
+ * Select an exact saved native collection and the independent measurement and
+ * geometry expected from it. The original source SHA remains design provenance.
+ */
+class SavedCourtSource : ConfigurationSchema() {
+    private val geometry = scope("geometry_counts")
+
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val measurement = required("measurement_id", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+    val collection = required("collection_name", StringType(1L))
+    val relativeBlend = required("blend_path", StringType(1L))
+    val parameters = required("parameters_sha256", StringType(64L, 64L))
+    val meshes = geometry.required("MESH", IntegerType(minimum = 0L))
+    val curves = geometry.required("CURVE", IntegerType(minimum = 0L))
+
+    init {
+        metadata("source_sha256", "actual_local_bounds_xyz_m")
+    }
+}
+
+/**
+ * Preserve the saved collection placement as native XYZ translation and Euler
+ * angles with a unit scale, in the authored array order.
+ */
+class SavedCourtOccurrence : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val translation = required("translation_xyz_m", ListType(metres, minimum = 3L, maximum = 3L))
+    val rotation = required(
+        "rotation_xyz_deg",
+        ListType(AngleType(AngleUnit.DEGREE, precision), minimum = 3L, maximum = 3L),
+    )
+    val scale = required(
+        "scale_xyz",
+        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L),
+    )
+}

@@ -1,0 +1,191 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * One chain link retains its actual axis and centre for native metadata. A
+ * decorative bead and short brass bridge are separate parts on selected links.
+ */
+internal data class LampChainLink(
+    val ordinal: Int,
+    val centre: Vec3,
+    val axis: Vec3,
+    val points: List<Vec3>,
+    val bridge: List<Vec3>?,
+)
+
+/**
+ * The two mounting eyes remain separate closed curves at the original carrier
+ * positions, including their offsets outside the first and last link centres.
+ */
+internal data class LampChain(
+    val ordinal: Int,
+    val links: List<LampChainLink>,
+    val upperEye: List<Vec3>,
+    val lowerEye: List<Vec3>,
+)
+
+/**
+ * Computes the measured hanging hook and the three individually oriented
+ * chains. Native curve conversion supplies the cylindrical wire cross section.
+ */
+internal class LampSuspension(
+    measurements: Measurements,
+    schema: CourtLampMeasurements,
+    private val variant: ConfigurationRecord,
+) {
+    private val fields = schema.variantFields
+    private val resolution = measurements[schema.resolution].value
+    private val sampling = schema.resolutionFields
+    private val capSamples = Math.toIntExact(resolution.get(sampling.chainCapSamples))
+    private val straightSamples = Math.toIntExact(resolution.get(sampling.chainStraightSamples))
+
+    private val linkSize = variant.get(fields.chainLinkOuterLengthWidthM)
+    val linkLength = linkSize[0].inMeters()
+    val linkWidth = linkSize[1].inMeters()
+    val linkWire = variant.get(fields.chainWireRadiusM).inMeters()
+    val linkPitch = variant.get(fields.chainLinkPitchM).inMeters()
+    val beadRadius = variant.get(fields.chainBeadRadiusM).inMeters()
+    val eyeWire = variant.get(fields.mountEyeWireRadiusM).inMeters()
+    val hookWire = variant.get(fields.hookWireRadiusM).inMeters()
+    val hookEyeWire = variant.get(fields.hookEyeMajorMinorM)[1].inMeters()
+
+    /**
+     * The hanging hook uses the original ordered controls in the negative-Z
+     * direction. Its native spline uses automatic Bezier handles.
+     */
+    fun hook(): List<Vec3> = variant.get(fields.hookGuideXDropM).map { point ->
+        Vec3(point[0].inMeters(), 0.0, -point[1].inMeters()).lampNative()
+    }
+
+    /**
+     * The plate at the bottom of the hook connects through an upright oval eye
+     * with the same cap and straight-bridge sampling used by the chains.
+     */
+    fun hookEye(): List<Vec3> {
+        val size = variant.get(fields.hookEyeOuterLengthWidthM)
+        return oval(
+            Vec3(0.0, 0.0, -variant.get(fields.hookEyeCentreDropM).inMeters()).lampNative(),
+            Vec3(0.0, 0.0, 1.0), Vec3(1.0, 0.0, 0.0), size[0].inMeters(), size[1].inMeters(), hookEyeWire,
+        )
+    }
+
+    /**
+     * Resolve the suspension axis per pair of measured endpoints. Alternate
+     * the plane of adjacent links so they interleave and retain physical pitch.
+     */
+    fun chains(): List<LampChain> {
+        val drops = variant.get(fields.chainEndpointsDropM)
+        val upperDrop = Vec3(0.0, 0.0, -drops[0].inMeters()).lampNative()
+        val lowerDrop = Vec3(0.0, 0.0, -drops[1].inMeters()).lampNative()
+        val upperRadius = variant.get(fields.chainTopRadiusM).inMeters()
+        val lowerRadius = variant.get(fields.chainBottomRadiusM).inMeters()
+        val linkCount = Math.toIntExact(variant.get(fields.chainLinkCountEach))
+        val beadSpacing = Math.toIntExact(variant.get(fields.chainBeadEveryLinks))
+        val mountSize = variant.get(fields.mountEyeOuterLengthWidthM)
+        val eyeLength = mountSize[0].inMeters()
+        val eyeWidth = mountSize[1].inMeters()
+        val mountOffset = eyeLength / 2.0 - 4.0 * eyeWire
+
+        return variant.get(fields.chainAttachmentAnglesDeg).mapIndexed { chainIndex, authoredAngle ->
+            val angle = authoredAngle.inRadians()
+            val radial = Vec3(cos(angle), sin(angle), 0.0).lampNative()
+            val top = (radial.lampNativeScale(upperRadius) + upperDrop).lampNative()
+            val bottom = (radial.lampNativeScale(lowerRadius) + lowerDrop).lampNative()
+            val axis = (bottom - top).lampNative().lampNativeUnit()
+            val side = axis.lampNativeCross(radial).lampNativeUnit()
+            val other = axis.lampNativeCross(side).lampNativeUnit()
+
+            val links = List(linkCount) { index ->
+                val centre = (top + axis.lampNativeScale(linkLength / 2.0 + index * linkPitch)).lampNative()
+                val across = if (index % 2 == 0) side else other
+                val points = oval(centre, axis, across, linkLength, linkWidth, linkWire)
+
+                // Bead centres match their link centres. The bridge spans the clear inner width.
+                val bridge = if (index % beadSpacing == 1) {
+                    val halfBridge = across.lampNativeScale(linkWidth / 2.0 - linkWire)
+                    listOf((centre - halfBridge).lampNative(), (centre + halfBridge).lampNative())
+                } else {
+                    null
+                }
+                LampChainLink(index, centre, axis, points, bridge)
+            }
+
+            val upperEye = (top - axis.lampNativeScale(mountOffset)).lampNative()
+            val lowerEye = (bottom + axis.lampNativeScale(mountOffset)).lampNative()
+            LampChain(chainIndex, links,
+                oval(upperEye, axis, other, eyeLength, eyeWidth, eyeWire),
+                oval(lowerEye, axis, other, eyeLength, eyeWidth, eyeWire))
+        }
+    }
+
+    /**
+     * Generate two semicircles and the interior stations of their straight
+     * joins. The cyclic native spline completes the final wire segment.
+     */
+    private fun oval(centre: Vec3, along: Vec3, lateral: Vec3, length: Double, width: Double, wire: Double): List<Vec3> {
+        val axis = along.lampNativeUnit()
+        val across = lateral.lampNativeUnit()
+        val radius = width / 2.0 - wire
+        val straight = length / 2.0 - wire - radius
+        require(radius > wire && straight >= 0.0) { "A suspension eye requires room for one crossing link." }
+
+        return buildList {
+            for (sign in listOf(1, -1)) {
+                val startAngle = if (sign == 1) -PI / 2.0 else PI / 2.0
+                for (index in 0..capSamples) {
+                    val angle = startAngle + PI * index / capSamples
+                    val offset = axis.lampNativeScale(sign * straight + radius * cos(angle))
+                    val shift = across.lampNativeScale(radius * sin(angle))
+                    add(((centre + offset).lampNative() + shift).lampNative())
+                }
+
+                val end = last()
+                val destination = ((centre + axis.lampNativeScale(-sign * straight)).lampNative() +
+                    across.lampNativeScale(sign * radius)).lampNative()
+                for (index in 1 until straightSamples) {
+                    val t = (index.toDouble() / straightSamples).toFloat()
+                    val s = 1.0f - t
+                    add(Vec3.preservingSignedZero(
+                        (s * end.x.toFloat() + t * destination.x.toFloat()).toDouble(),
+                        (s * end.y.toFloat() + t * destination.y.toFloat()).toDouble(),
+                        (s * end.z.toFloat() + t * destination.z.toFloat()).toDouble(),
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Preserve native Float32 cross products and normalization at exactly the
+ * vector boundaries used for the contact directions.
+ */
+private fun Vec3.lampNativeCross(other: Vec3): Vec3 {
+    val ax = x.toFloat()
+    val ay = y.toFloat()
+    val az = z.toFloat()
+    val bx = other.x.toFloat()
+    val by = other.y.toFloat()
+    val bz = other.z.toFloat()
+    return Vec3.preservingSignedZero(
+        (ay * bz - az * by).toDouble(),
+        (az * bx - ax * bz).toDouble(),
+        (ax * by - ay * bx).toDouble(),
+    )
+}
+
+private fun Vec3.lampNativeUnit(): Vec3 {
+    val a = x.toFloat()
+    val b = y.toFloat()
+    val c = z.toFloat()
+    val length = sqrt(a * a + b * b + c * c)
+    require(length > 0.0f) { "A suspension direction requires two distinct stations." }
+    return lampNativeScale((1.0f / length).toDouble())
+}

@@ -1,0 +1,138 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+
+/**
+ * A complete source variant keeps every original value. Typed fields drive
+ * its construction and the remaining descriptive values stay available for
+ * provenance and capture through the original record.
+ */
+class RoyalSideChairVariantValues : ConfigurationSchema() {
+    private val values = scope("")
+    private val text = StringType(1L)
+    val kind = required("measurement_kind", text)
+    val variant = required("variant", text)
+    val originalFamilyId = required("family_measurement_id", text)
+    val originalFamilyPath = required("family_measurement_path", text)
+    val familyDigest = required("family_contract_sha256", text)
+    val namespace = required("entity_namespace", text)
+    internal val frame = RoyalSideChairFrameFields(values)
+    internal val feet = RoyalSideChairFootFields(values)
+    internal val upholstery = RoyalSideChairUpholsteryFields(values)
+    internal val reliefs = RoyalSideChairReliefFields(values)
+    internal val jewels = RoyalSideChairJewelFields(values)
+    internal val moulding = RoyalSideChairMouldingFields(values)
+
+    init {
+        metadata(
+            "units", "origin_axes", "overall_width_depth_height_m", "cushion_thickness_m",
+            "back_border_width_m", "back_relief_depth_m", "back_carving", "rear_finish",
+            "arms_count", "arm_top_z_m", "arm_pad_width_length_m", "arm_scroll_profile_yz_m",
+            "arm_terminal", "feet_count", "foot_width_depth_height_m", "apron_pattern",
+            "stage_interface", "material_regions", "physical_weave_rule", "crest_lions_count",
+            "animal_arm_heads_count", "shape_authority", "source_back_outline_px",
+            "source_back_padding_px", "surface_finish_owner_rule",
+        )
+    }
+}
+
+internal data class SideChairMember(val role: String, val material: String, val curve: Boolean = false) {
+    val dataName get() = "$role." + if (curve) "curve" else "mesh"
+}
+
+/**
+ * Declare all exact output members before touching Blender. A member is
+ * keyed by the original role, scoped by the queen or priest output.
+ * Aperture data and evaluated surface copies stay out of this inventory.
+ */
+internal fun royalSideChairMembers(variant: SideChairVariant, source: ConfigurationRecord,
+    fields: RoyalSideChairVariantValues): List<SideChairMember> = buildList {
+    fun mesh(name: String, material: String = "gilt") { add(SideChairMember(name, material)) }
+    fun curve(name: String) { add(SideChairMember(name, "gilt", curve = true)) }
+    fun gem(name: String, material: String) {
+        mesh("$name.stone", material)
+        mesh("$name.support_cup")
+        curve("$name.bezel")
+    }
+
+    val queen = variant == SideChairVariant.Queen
+    for (side in listOf(-1, 1)) {
+        mesh("frame.apron.frontback.$side")
+        mesh("frame.apron.side.$side")
+    }
+    mesh("frame.actual_seat_deck")
+    val carving = source.get(fields.feet.carving)
+    val feet = fields.feet.carvingKeys
+    for (foot in source.get(fields.feet.centres).indices) {
+        mesh("foot.$foot.profile")
+        for (index in 0L until carving.get(feet.lotusCount)) mesh("foot.$foot.actual_lotus_leaf.$index")
+        for (index in carving.get(feet.baseMoulding).indices) curve("foot.$foot.base_moulding.$index")
+    }
+    for (left in 0..1) for (front in 0..1) mesh("frame.corner.$left.$front")
+    mesh("back.closed_gilt_frame")
+    mesh("upholstery.back.front", "silk")
+    mesh("upholstery.back.rear", "silk")
+    mesh("upholstery.seat", "silk")
+    mesh("upholstery.seat.actual_piping", "silk")
+
+    val crown = source.get(fields.moulding.crown)
+    val crownKeys = fields.moulding.crownKeys
+    for (prefix in listOf("", "rear.")) {
+        curve("${prefix}back.moulding.outer")
+        curve("${prefix}back.moulding.inner")
+        if (queen) mesh("${prefix}back.pearl_inner_border", "pearl")
+        mesh("${prefix}back.source_casting")
+        for (index in crown.get(crownKeys.petals).indices) mesh("${prefix}back.crown.petal.$index")
+        gem("${prefix}back.crest_ruby", "ruby")
+        if (queen) gem("${prefix}back.crest_emerald", "emerald")
+    }
+
+    val arms = source.get(fields.upholstery.arms)
+    val armKeys = fields.upholstery.armKeys
+    for (side in listOf(-1, 1)) {
+        for (location in listOf("front", "rear")) {
+            mesh("arm.$side.$location.closed_scroll")
+            for (edge in listOf(-1, 1)) curve("arm.$side.$location.edge.$edge")
+        }
+        mesh("upholstery.arm.$side", "silk")
+        mesh("arm.$side.front_cap")
+        if (queen) {
+            for (index in 0L until arms.get(armKeys.terminalPetals)) mesh("arm.$side.terminal_rosette.petal.$index")
+            mesh("arm.$side.terminal_rosette.heart")
+            gem("arm.$side.terminal_ruby", "ruby")
+        } else {
+            for (index in 0L until arms.get(armKeys.capLeafCount)) mesh("arm.$side.cap_cast_leaf.$index")
+            curve("arm.$side.actual_cap_volute")
+        }
+        for (edge in listOf(-1, 1)) curve("arm.$side.lower_spiral.$edge")
+    }
+    if (!queen) for (side in listOf(-1, 1)) {
+        for (index in arms.get(armKeys.fittedLeafZ).indices) mesh("arm.$side.actual_fitted_leaf.$index")
+    }
+
+    for (side in listOf(-1, 1)) {
+        curve("apron.$side.moulding.top")
+        curve("apron.$side.moulding.bottom")
+        if (queen) mesh("apron.$side.pearl_top", "pearl")
+        mesh("apron.$side.source_casting")
+        if (side > 0) gem("apron.front_ruby", "ruby")
+        if (queen) for (end in listOf(-1, 1)) gem("apron.$side.corner_emerald.$end", "emerald")
+    }
+    mesh("apron.side.-1.source_casting")
+    mesh("apron.side.1.source_casting")
+    val sideCamera = source.get(fields.reliefs.sideCamera)
+    val cameraKeys = fields.reliefs.cameraKeys
+    for (side in listOf(-1, 1)) {
+        curve("apron.side.$side.moulding.top")
+        curve("apron.side.$side.moulding.bottom")
+        if (queen) {
+            mesh("apron.side.$side.pearl_top", "pearl")
+            for (index in sideCamera.get(cameraKeys.emeraldPixels).indices)
+                gem("apron.side.$side.corner_emerald.$index", "emerald")
+        }
+    }
+}.also { members ->
+    require(members.map { it.role }.toSet().size == members.size) { "A side chair repeats an owned member role." }
+}

@@ -1,0 +1,209 @@
+package artwork.thenali.entries
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+
+private const val fullTurn = 2.0 * PI
+
+/** Source sphere sampling with a single pole, latitude quads and one flat rear cap. */
+internal fun leafDome(segments: Int, rings: Int, pole: Vec3, position: (Double, Double) -> Vec3): LeafMesh {
+    val points = buildList {
+        add(pole)
+        for (ring in 1..rings) {
+            val theta = PI * ring / (2 * rings)
+            for (index in 0 until segments) add(position(theta, fullTurn * index / segments))
+        }
+    }
+    val faces = buildList {
+        for (i in 0 until segments) add(listOf(0, 1 + i, 1 + (i + 1) % segments))
+        for (ring in 0 until rings - 1) {
+            val base = 1 + ring * segments
+            for (i in 0 until segments) {
+                val across = (i + 1) % segments
+                add(listOf(base + i, base + segments + i, base + segments + across, base + across))
+            }
+        }
+        add((1 + (rings - 1) * segments until 1 + rings * segments).reversed().toList())
+    }
+    return LeafMesh(points, faces, smooth = true).exterior()
+}
+
+/** One rolled petal with the original tapered section and measured depth. */
+internal fun leafRolledPetal(
+    centre: Vec3, angle: Double, first: Double, last: Double, width: Double, relief: Double,
+    steps: Int, segments: Int, tip: Double, exponent: Double,
+): LeafMesh {
+    val cosine = cos(angle)
+    val sine = sin(angle)
+    val points = buildList {
+        for (step in 0..steps) {
+            val t = step.toDouble() / steps
+            val radius = first + (last - first) * t
+            val shape = max(tip, sin(PI * t).pow(exponent))
+            for (index in 0 until segments) {
+                val phi = fullTurn * index / segments
+                val cross = width * shape * cos(phi) / 2.0
+                add(Vec3(centre.x + radius * cosine - cross * sine,
+                    centre.y + relief * .06 - relief * shape * (1.0 + sin(phi)) / 2.0,
+                    centre.z + radius * sine + cross * cosine))
+            }
+        }
+    }
+    return leafTubeMesh(points, steps + 1, segments)
+}
+
+/** The lobe is a dome elongated along its own radial axis. */
+internal fun leafBossPetal(
+    centre: Vec3, angle: Double, radius: Double, relief: Double, embed: Double,
+    centreFraction: Double, tangentFraction: Double, segments: Int, rings: Int,
+): LeafMesh {
+    val offset = radius * centreFraction
+    val radial = radius - offset
+    val tangent = radius * tangentFraction
+    val cosine = cos(angle)
+    val sine = sin(angle)
+    val pole = Vec3(centre.x + offset * cosine, centre.y - relief, centre.z + offset * sine)
+    return leafDome(segments, rings, pole) { theta, phi ->
+        val dr = radial * sin(theta) * cos(phi)
+        val dt = tangent * sin(theta) * sin(phi)
+        Vec3(centre.x + (offset + dr) * cosine - dt * sine,
+            centre.y - relief * cos(theta) + embed,
+            centre.z + (offset + dr) * sine + dt * cosine)
+    }
+}
+
+/** Sample a round bead or rim along the exact authored path with clamped endpoint tangents. */
+internal fun leafTube(path: List<Vec3>, radius: Double, segments: Int): LeafMesh {
+    val points = path.flatMapIndexed { index, point ->
+        val before = path[maxOf(0, index - 1)]
+        val after = path[minOf(path.lastIndex, index + 1)]
+        val dx = after.x - before.x
+        val dz = after.z - before.z
+        val distance = hypot(dx, dz)
+        require(distance > 0.0) { "A leaf rim has coincident tangent controls." }
+        (0 until segments).map { station ->
+            val t = fullTurn * station / segments
+            Vec3(point.x - radius * cos(t) * dz / distance, point.y + radius * sin(t),
+                point.z + radius * cos(t) * dx / distance)
+        }
+    }
+    return leafTubeMesh(points, path.size, segments)
+}
+
+/** All tube sections share their native polygon order and their two separate cap loops. */
+private fun leafTubeMesh(points: List<Vec3>, rows: Int, segments: Int): LeafMesh {
+    val faces = buildList {
+        add((0 until segments).reversed().toList())
+        add((points.size - segments until points.size).toList())
+        for (row in 0 until rows - 1) {
+            val base = row * segments
+            for (i in 0 until segments) {
+                val j = (i + 1) % segments
+                add(listOf(base + i, base + j, base + segments + j, base + segments + i))
+            }
+        }
+    }
+    return LeafMesh(points, faces, smooth = true).exterior()
+}
+
+/** One projected edge used by the source's measured radial intersection. */
+private data class FlowerEdge(val x: Double, val z: Double, val dx: Double, val dz: Double)
+
+/**
+ * Reshape the generated sculpture to the independent measured outline. Its input contains
+ * the actual subdivided connection geometry for corner flowers. All radii are computed
+ * from the same Float32 coordinate values Blender uses before it writes the contour.
+ */
+internal fun leafFlowerContour(
+    parts: List<LeafMesh>, cx: Double, cz: Double, target: DoubleArray, innerFraction: Double, scale: Double,
+): List<LeafMesh> {
+    val points = parts.map { part -> part.points.map { point ->
+        Vec3(point.x.toFloat().toDouble(), point.y.toFloat().toDouble(), point.z.toFloat().toDouble())
+    } }
+    val segments = parts.zip(points).flatMap { (part, positions) ->
+        val edges = part.faces.flatMap { face ->
+            face.indices.map { index ->
+                val a = face[index]
+                val b = face[(index + 1) % face.size]
+                minOf(a, b) to maxOf(a, b)
+            }
+        }.distinct()
+        edges.map { (first, last) ->
+            val a = positions[first]
+            val b = positions[last]
+            FlowerEdge(a.x - cx, a.z - cz, b.x - a.x, b.z - a.z)
+        }
+    }
+    val count = target.size
+    val oldOutline = DoubleArray(count) { index ->
+        val theta = fullTurn * index / count
+        val dx = cos(theta)
+        val dz = sin(theta)
+        var outer = 0.0
+        for (edge in segments) {
+            val cross = dx * edge.dz - dz * edge.dx
+            if (abs(cross) < 1e-12) continue
+            val t = (edge.x * dz - edge.z * dx) / cross
+            if (t in 0.0..1.0) outer = max(outer, (edge.x + t * edge.dx) * dx + (edge.z + t * edge.dz) * dz)
+        }
+        require(outer > 0.0) { "A flower silhouette is missing at station $index." }
+        outer
+    }
+    fun interpolate(values: DoubleArray, theta: Double): Double {
+        val normalized = if (theta < 0.0) theta + fullTurn else theta
+        val index = normalized * count / fullTurn
+        val lower = index.toInt()
+        val t = index - lower
+        return values[lower % count] * (1.0 - t) + values[(lower + 1) % count] * t
+    }
+    fun reshape(point: Vec3): Vec3 {
+        val dx = point.x - cx
+        val dz = point.z - cz
+        val radius = hypot(dx, dz)
+        var x = point.x
+        var z = point.z
+        if (radius > 1e-10) {
+            val theta = atan2(dz, dx)
+            val old = interpolate(oldOutline, theta)
+            val wanted = interpolate(target, theta)
+            val inner = min(old * innerFraction, wanted * .4)
+            val corrected = if (radius <= inner) radius else inner + (radius - inner) * (wanted - inner) / (old - inner)
+            x = (cx + dx * corrected / radius).toFloat().toDouble()
+            z = (cz + dz * corrected / radius).toFloat().toDouble()
+        }
+        return Vec3((cx + (x - cx) * scale).toFloat().toDouble(), point.y, z)
+    }
+    return parts.zip(points).map { (part, positions) -> part.copy(points = positions.map(::reshape)) }
+}
+
+/** Reconstruct the genuine relief depth along the original perspective rays and retain its XZ UVs on capture. */
+internal fun LeafMesh.reconstructLeafDepth(
+    origin: Vec3, plane: Double, iterations: Int, surfaceY: (Double, Double) -> Double,
+): LeafMesh {
+    val denominator = plane - origin.y
+    require(denominator != 0.0)
+    val mapped = points.map { point ->
+        val px = point.x.toFloat().toDouble()
+        val pz = point.z.toFloat().toDouble()
+        var y = point.y.toFloat().toDouble()
+        val offset = y - surfaceY(px, pz)
+        var x = px
+        var z = pz
+        repeat(iterations) {
+            val t = (y - origin.y) / denominator
+            x = origin.x + t * (px - origin.x)
+            z = origin.z + t * (pz - origin.z)
+            y = surfaceY(x, z) + offset
+        }
+        Vec3(x, y, z)
+    }
+    return copy(points = mapped)
+}

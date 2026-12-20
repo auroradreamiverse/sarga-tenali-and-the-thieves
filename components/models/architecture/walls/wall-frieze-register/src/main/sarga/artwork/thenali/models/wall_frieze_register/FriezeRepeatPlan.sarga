@@ -1,0 +1,108 @@
+package artwork.thenali.models.wall_frieze_register
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+
+/** A source member has an exact emitted object name and native data name. */
+internal data class FriezeOccurrence(
+    val variant: String,
+    val unit: Int,
+    val prototype: FriezePrototype,
+    val dataName: String,
+    val sharesRegisterData: Boolean,
+) {
+    val name get() = "$variant.${friezeOrdinal(unit)}.${prototype.name}"
+    val entity get() = "tenali.walls.model.$variant.unit_${friezeOrdinal(unit)}.${prototype.name}"
+}
+
+/**
+ * Fit only the carrier meshes to the civil join. The sculpture retains its
+ * measured size and receives the source's recentering and repeat offsets.
+ * Native X coordinates were written to Float32 after each source edit.
+ */
+internal class FriezeRepeatPlan(
+    private val prototypes: List<FriezePrototype>,
+    values: Measurements,
+    schema: FriezeMeasurements,
+) {
+    private val measuredFit = values[schema.fit].value
+    private val reference = measuredFit.get(schema.fitFields.reference).inMeters()
+    private val pitch = values[schema.pitch].value.inMeters()
+    private val shift = measuredFit.get(schema.fitFields.ornamentOffset).inMeters()
+    private val phase = values[schema.phase].value.inMeters()
+    private val phased = values[schema.phaseParts].value.toSet()
+    private val spanning = measuredFit.get(schema.fitFields.spans).toSet()
+    private val variants = values[schema.variants].value
+    private val variant = schema.variantsFields
+    private val variantFields = variant.variantFields
+    private val repeatCount = Math.toIntExact(variants.get(variant.register).get(variantFields.count))
+    private val standalone = variants.get(variant.unit)
+    private val standalonePitch = values.valueOr(schema.unitPitch, null)?.inMeters() ?: pitch
+    private val fitStandalone = abs(standalonePitch - pitch) > 1e-10
+
+    init {
+        val length = values[schema.length].value.inMeters()
+        val declared = Math.toIntExact(values[schema.medallionCount].value)
+        val centres = values[schema.centres].value
+        val sourceLabels = prototypes.map { it.name }.toSet()
+        require(reference > 0.0 && pitch > 0.0 && standalonePitch > 0.0)
+        require(abs(shift - (pitch - reference) / 2.0) < 1e-10 && abs(length - pitch * declared) < 1e-8)
+        require(centres.size == declared && centres.withIndex().all { (index, centre) ->
+            abs(centre.inMeters() - ((index + 0.5) * pitch + phase)) < 1e-8
+        })
+        require(repeatCount == declared && standalone.get(variantFields.count) == 1L)
+        require(variants.get(variant.register).get(variantFields.length).inMeters() == length)
+        require(standalone.get(variantFields.length).inMeters() == standalonePitch)
+        val jointPlanes = standalone.find(variantFields.joints)
+        require(jointPlanes is Presence.Present && jointPlanes.value[0].inMeters() == 0.0 &&
+            jointPlanes.value[1].inMeters() == standalonePitch)
+        require(sourceLabels.containsAll(phased) && sourceLabels.containsAll(spanning))
+    }
+
+    /**
+     * Predict the source's Blender mesh suffix allocation in variant and repeat
+     * order. A base name occurs twice only where the reference output truly
+     * shares its unit-zero mesh with the standalone unit.
+     */
+    fun members(variantName: String): Sequence<FriezeOccurrence> = sequence {
+        require(variantName == "frieze_register" || variantName == "frieze_unit")
+        val register = variantName == "frieze_register"
+        val units = if (register) repeatCount else 1
+        for (unit in 0 until units) for (prototype in prototypes) {
+            val shifted = isPhased(prototype.name)
+            val copy = when {
+                register && shifted -> unit + 1
+                register -> unit
+                fitStandalone -> repeatCount + if (shifted) 1 else 0
+                else -> 0
+            }
+            val name = if (copy > 0) "${prototype.name}.${friezeOrdinal(copy, 3)}" else prototype.name
+            yield(FriezeOccurrence(variantName, unit, prototype, name,
+                sharesRegisterData = !register && !shifted && !fitStandalone))
+        }
+    }
+
+    /** Bake the selected source mesh coordinate edits while leaving object transforms at identity. */
+    fun geometry(member: FriezeOccurrence, original: FriezeMesh): FriezeMesh {
+        val span = member.prototype.name in spanning
+        val register = member.variant == "frieze_register"
+        val offset = if (register && isPhased(member.prototype.name)) phase else 0.0
+        val vertices = original.vertices.map { vertex ->
+            val nativeX = vertex.x.toFloat().toDouble()
+            val fit = if (span) nativeX * pitch / reference else nativeX + shift
+            val fittedX = fit.toFloat().toDouble()
+            val publishedX = when {
+                register && (member.unit != 0 || offset != 0.0) -> fittedX + (member.unit * pitch + offset)
+                !register && fitStandalone && span -> fittedX * standalonePitch / pitch
+                !register && fitStandalone -> fittedX + (standalonePitch - pitch) / 2.0
+                else -> fittedX
+            }
+            Vec3(publishedX.toFloat().toDouble(), vertex.y.toFloat().toDouble(), vertex.z.toFloat().toDouble())
+        }
+        return FriezeMesh(vertices, original.faces)
+    }
+
+    private fun isPhased(name: String) = phase != 0.0 && name in phased
+}

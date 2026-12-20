@@ -1,0 +1,129 @@
+package artwork.thenali.models.wall_mural_panel
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+
+internal val muralSpace = CoordinateSpaceId("local")
+private fun native(value: Double) = value.toFloat().toDouble()
+private fun LargeSequence<Length>.metres() = map { it.inMeters() }
+
+/**
+ * The one closed masonry carrier uses the source's coplanar front rows.
+ * The painting spans one row, and any other front rows sample a fixed
+ * point in the same painting to reproduce the blue surround.
+ */
+internal class MuralPanelGeometry(
+    private val values: Measurements,
+    private val schema: WallMuralPanelSchema,
+    variant: ConfigurationRecord?,
+) {
+    private val fields = schema.variantFields
+    private val width = (variant?.get(fields.width) ?: values[schema.width].value).inMeters()
+    private val height = (variant?.get(fields.height) ?: values[schema.height].value).inMeters()
+    private val front = values[schema.front].value.inMeters()
+    private val origin = values[schema.origin].value.metres()
+    private val artDomain = values[schema.artDomain].value.metres()
+    private val blueSample = values[schema.blueSample].value.map { it.value }
+    private val bounds = (variant?.get(fields.artBounds) ?: values[schema.artBounds].value).map { it.metres() }
+    private val x = bounds[0]
+    private val z = bounds[1]
+    private val vertical = listOf(0.0, z[0], z[1], height).distinct().sorted()
+    private val frontRows = vertical.lastIndex
+    val painted = vertical.indexOf(z[0])
+    val blueMargins = (0 until frontRows).filter { it != painted }.joinToString(", ", "[", "]")
+    val scale = (x[1] - x[0]) / artDomain[0]
+
+    init {
+        val thickness = values[schema.thickness].value.inMeters()
+        val declared = (variant?.get(fields.localBounds) ?: values[schema.localBounds].value).map { it.metres() }
+        val arris = values[schema.arris].value.inMeters()
+        require(width > 0.0 && height > 0.0 && arris >= 0.0 && thickness > 2.0 * arris)
+        require(abs(front + thickness) < 1e-9 &&
+            declared == listOf(listOf(0.0, width), listOf(-thickness, 0.0), listOf(0.0, height)))
+        require(abs(x[0]) < 1e-9 && abs(x[1] - width) < 1e-9 && z[0] >= 0.0 && z[0] < z[1] && z[1] <= height)
+        require(artDomain.all { it > 0.0 } && abs(scale - (z[1] - z[0]) / artDomain[1]) < 1e-9) {
+            "The complete mural must use one isotropic physical scale."
+        }
+        require(blueSample.all { it > 0.0 && it < 1.0 })
+    }
+
+    /** Emit vertices and winding in the original front, back, side and closure order. */
+    fun mesh() = with(DescriptorRowAccess.storage(values)) {
+        val (ox, oy, oz) = origin
+        val points = listOf(front, 0.0).flatMap { y ->
+            vertical.flatMap { z -> listOf(0.0, width).map { x -> Vec3(native(ox + x), native(oy + y), native(oz + z)) } }
+        }
+        val back = 2 * vertical.size
+        val polygons = buildList {
+            for (row in 0 until frontRows) {
+                val v = row * 2
+                add(listOf(v, v + 1, v + 3, v + 2))
+            }
+            for (row in 0 until frontRows) {
+                val v = back + row * 2
+                add(listOf(v, v + 2, v + 3, v + 1))
+            }
+            for (row in 0 until frontRows) {
+                val v = row * 2
+                add(listOf(v, v + 2, back + v + 2, back + v))
+                add(listOf(v + 1, back + v + 1, back + v + 3, v + 3))
+            }
+            add(listOf(0, back, back + 1, 1))
+            val top = 2 * frontRows
+            add(listOf(top, top + 1, back + top + 1, back + top))
+        }
+
+        // Blender stores the point coordinates before the source evaluates any corner channels.
+        val projected = polygons.flatMapIndexed { polygon, face ->
+            face.map { index ->
+                val point = points[index]
+                val uv = when {
+                    polygon == painted -> UV2((point.x - ox - x[0]) / (x[1] - x[0]), (point.z - oz - z[0]) / (z[1] - z[0]))
+                    polygon < frontRows -> UV2(blueSample[0], blueSample[1])
+                    else -> UV2((point.x - ox) / width, (point.z - oz) / height)
+                }
+                MuralCorner(UV2(native(uv.u), native(uv.v)), Vec3(native(uv.u * artDomain[0]), native(uv.v * artDomain[1]), 0.0),
+                    if (polygon < frontRows) 1.0 else 0.0)
+            }
+        }
+        val metric = NativeName(values[schema.metric].value)
+        val enabled = NativeName(values[schema.enabled].value)
+        val uvName = NativeName(values[schema.uvLayer].value)
+        val channels = listOf(
+            TypedAttribute(metric, AttributeDomain.CORNER, AttributeValues.Vector3s(LargeSequence.inline(projected.map { it.metric })), metric),
+            TypedAttribute(enabled, AttributeDomain.CORNER, AttributeValues.Scalars(LargeSequence.inline(projected.map { it.enabled })), enabled),
+        )
+
+        meshData(this, muralSpace) {
+            vertices(points.size.toLong()) { index ->
+                val point = points[Math.toIntExact(index)]
+                Point3.meters(muralSpace, point.x, point.y, point.z)
+            }
+            edges(0L) { error("Blender derives edges from the supplied source polygon loops.") }
+            faces(polygons.size.toLong()) { index ->
+                Face(polygons[Math.toIntExact(index)], if (index < frontRows) 0 else 1, FaceShade.Flat)
+            }
+            uvMaps(1L) { UVMap(NativeId("mural-artwork"), LargeSequence.inline(projected.map { it.uv }), uvName) }
+            attributes(channels.size.toLong()) { index -> channels[Math.toIntExact(index)] }
+        }
+    }
+
+    private data class MuralCorner(val uv: UV2, val metric: Vec3, val enabled: Double)
+}

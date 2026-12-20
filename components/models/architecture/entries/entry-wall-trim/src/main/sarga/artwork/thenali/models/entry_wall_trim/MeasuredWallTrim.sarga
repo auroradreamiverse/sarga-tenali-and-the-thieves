@@ -1,0 +1,41 @@
+package artwork.thenali.models.entry_wall_trim
+
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+
+/**
+ * Reuse the measured trim network for the wall sources. Walls use their top-level
+ * stations, keep the material slots that Blender leaves after clipping, and
+ * have no independently authored entry pendants.
+ */
+class MeasuredWallTrim private constructor(private val layout: TrimLayout) {
+    val partNames get() = layout.parts.map { it.name }
+    val partCount get() = layout.parts.size.toLong()
+    val windowCount get() = layout.windowIds.size.toLong()
+
+    suspend fun realize(
+        artwork: BlenderArtwork,
+        parent: OwnedCollectionRef,
+        collectionName: NativeName,
+        materials: Map<String, ArtworkMaterial>,
+        family: RoleFamily,
+    ) {
+        TrimArtwork(artwork, layout, parent, collectionName, materials, family, resetMaterialSlots = false).realize()
+    }
+
+    companion object {
+        /** Resolve the exact measured wall stations and source order before choosing their output roles. */
+        fun plan(values: Measurements, schema: MeasuredTrimSchema): MeasuredWallTrim {
+            val layout = TrimLayout(values, schema, values[schema.baseGuards].value, values[schema.pilasters].value,
+                values[schema.baseWindowRects].value, values[schema.baseWindowIds].value)
+            layout.guards()
+            TrimPilasters(values, layout).plan()
+            trimHeaders(values, layout)
+            return MeasuredWallTrim(layout)
+        }
+    }
+}

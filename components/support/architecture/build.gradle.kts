@@ -1,5 +1,5 @@
-import aurora.dreamiverse.sarga.build.gradleplugin.dsl.GradleLibraries
-import aurora.dreamiverse.sarga.build.gradleplugin.dsl.TargetKind
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
 
 // Tentative SDK authoring; no build or native execution is claimed.
 plugins { id("aurora.dreamiverse.sarga") }

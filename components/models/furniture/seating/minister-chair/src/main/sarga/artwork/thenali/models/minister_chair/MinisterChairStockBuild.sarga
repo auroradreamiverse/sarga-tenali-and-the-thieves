@@ -1,0 +1,318 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanOperation
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+internal data class MinisterChairNativeStock(
+    val frontPadding: ArtworkObject,
+    val rearPadding: ArtworkObject,
+)
+internal data class MinisterChairApronStock(val front: ArtworkObject)
+
+internal const val ministerChairEntity = "tenali.court.minister_chair.complete_chair"
+
+/** Lower original sections to owned meshes while retaining the source's named stock and saved material. */
+internal class MinisterChairStockBuild(
+    private val art: BlenderArtwork,
+    private val parent: OwnedCollectionRef,
+    private val roles: (String) -> CollectionFamilyRole,
+    private val materials: Map<String, ArtworkMaterial>,
+    private val projection: MinisterChairBackProjection,
+    private val segments: Long,
+    private val attribute: String,
+) {
+    private val savedMembers = LinkedHashMap<String, Pair<ArtworkObject, String>>()
+
+    /** Build the frame annulus with the real Exact cut and keep both measured padding surfaces separate. */
+    suspend fun back(stock: ChairBackStock): MinisterChairNativeStock {
+        val casing = part(stock.casing, closeBeforeFinish = true)
+        val opening = captureMinisterChairMesh(stock.opening, art.measurements)
+        val lift = requireNotNull(stock.opening.rakeLift)
+        edit(SpecList.of(casing), material = true) { native, builder, origin, meshes, coordinates ->
+            val scratchMesh = builder.mesh(origin, NativeName("construction.back_opening.mesh"), opening, coordinates)
+            val cutter = builder.objectFromMesh(origin, "construction.back_opening", scratchMesh)
+            native.initialUv(native.mesh(cutter), nativeChart = true)
+            native.rake(native.mesh(cutter), projection, lift)
+            native.close(native.mesh(cutter))
+            val body = meshes.single()
+            builder.meshBoolean(origin, body, cutter, "Actual closed sculptural cavity", BooleanOperation.Difference,
+                BooleanSolver.Exact, ModifierDisposition.Apply, dispose = true)
+            native.close(native.mesh(body))
+        }
+        val front = part(stock.frontPadding, closeBeforeFinish = true)
+        val rear = part(stock.rearPadding, closeBeforeFinish = true)
+        return MinisterChairNativeStock(front, rear)
+    }
+
+    /** Create the tapered stand and original cushion before the shaped feet. */
+    suspend fun lower(frame: List<ChairFramePiece>, cushion: ChairFramePiece, legs: List<MinisterChairLeg>): MinisterChairApronStock {
+        var front: ArtworkObject? = null
+        for (piece in frame) {
+            val result = part(piece)
+            if (piece.role == "frame.apron.front") front = result
+        }
+        part(cushion, flags("actual_metric_loft_uv"))
+        for (leg in legs) {
+            val body = part(leg.body, flags("actual_three_dimensional_cabriole_profile"))
+            for (piece in leg.paw) part(piece)
+            for (leaf in leg.leaves) fit(leaf, body)
+        }
+        return MinisterChairApronStock(requireNotNull(front))
+    }
+
+    /** Fit the closed relief to the authored support after both native meshes are ready. */
+    suspend fun fit(relief: ChairSurfaceFit, surface: ArtworkObject): ArtworkObject {
+        val body = part(relief.piece)
+        val rayY = relief.rayOriginY
+        val distance = relief.distance
+        val embed = relief.embed
+        edit(SpecList.of(body, surface)) { native, _, _, targets, _ ->
+            native.fit(targets[0], targets[1], rayY, distance, embed)
+        }
+        return body
+    }
+
+    /** Preserve the original material reference and geometry-owned per-vertex finish on numeric castings. */
+    suspend fun casting(cast: MinisterChairCasting, rear: Boolean = false): ArtworkObject {
+        val piece = if (rear) cast.mesh.copy(role = "rear.${cast.mesh.role}") else cast.mesh
+        val result = part(piece, roleProperties(
+            property("actual_source_numeric_carving", NativeMetadataType.Boolean, constant(true)),
+            property("source_original_sha256", NativeMetadataType.Text, constant(cast.imageDigest)),
+            property("actual_source_mask_sha256", NativeMetadataType.Text, constant(cast.maskDigest)),
+            property("no_source_photo_shader", NativeMetadataType.Boolean, constant(true)),
+        ))
+        val apron = cast.apron
+        val minimum = cast.minimumDepth
+        val rounded = cast.roundedDepth
+        val embed = cast.embed
+        val maximum = cast.recessMax
+        edit(SpecList.of(result)) { native, builder, origin, meshes, _ ->
+            val target = meshes.single()
+            val mesh = native.mesh(target)
+            native.castingRegion(mesh, attribute, projection, apron, minimum, rounded, embed, maximum)
+            builder.writeApi(origin, BlenderScriptApiTarget.Item(target, native.text("actual_relief_depth_range_m")),
+                native.ref(native.asList(native.tuple(native.number(minimum), native.number(minimum + rounded)))))
+            if (rear) {
+                native.reflect(mesh, projection)
+                native.close(mesh)
+            }
+        }
+        return result
+    }
+
+    /** Build the measured neck before fitting each flute into its surface. */
+    suspend fun neck(arm: MinisterChairArm) {
+        val neck = part(arm.neck)
+        for (flute in arm.flutes) fit(flute, neck)
+    }
+
+    suspend fun armRail(arm: MinisterChairArm) {
+        part(arm.rail)
+        part(arm.pad, flags("actual_metric_swept_cloth_uv"))
+    }
+
+    /** Realize original visible ornaments, including native curve conversion and mirrored handle edits. */
+    suspend fun trim(parts: List<ChairTrimPart>) {
+        for (detail in parts) {
+            when (detail) {
+                is ChairTrimPart.Mesh -> {
+                    val target = part(detail.part)
+                    if (detail.edits.isNotEmpty()) {
+                        edit(SpecList.of(target)) { native, builder, origin, meshes, _ ->
+                            val objectRef = meshes.single()
+                            MinisterChairNativeTrim(native, builder, origin, projection).mesh(objectRef, detail.edits)
+                            native.close(native.mesh(objectRef))
+                        }
+                    }
+                }
+                is ChairTrimPart.Tube -> {
+                    val target = reserve(ChairFramePiece(detail.role, emptyList(), emptyList(), "gilt", 0.0))
+                    edit(SpecList.of(target), material = true) { native, builder, origin, meshes, _ ->
+                        MinisterChairNativeTrim(native, builder, origin, projection).tube(meshes.single(), detail)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Fit the closed leaves to the evaluated finial after preserving its real turned section and UV seam. */
+    suspend fun finial(source: ChairFinial) {
+        val core = part(source.stock)
+        val petals = source.petals.map { leaf ->
+            reserve(leaf.mesh, roleProperties(
+                property("actual_surface_fitted_relief", NativeMetadataType.Boolean, constant(true)),
+                property("actual_surface_embed_m", NativeMetadataType.Scalar,
+                    constant(aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar(leaf.embed))),
+            ))
+        }
+        edit(SpecList.inline(listOf(core) + petals)) { native, builder, origin, meshes, _ ->
+            val surface = MinisterChairNativeSurface(native, builder, origin)
+            val tree = surface.tree(meshes.first())
+            for ((index, leaf) in source.petals.withIndex()) {
+                val target = meshes[index + 1]
+                native.initialUv(native.mesh(target), nativeChart = true)
+                surface.fitFinial(target, tree, leaf)
+            }
+        }
+    }
+
+    /** Sew the real braid to the selected finished cloth or rail inside the same native workspace. */
+    suspend fun braid(support: ArtworkObject, source: ChairBraid) {
+        val cord = reserve(source.mesh)
+        edit(SpecList.of(cord, support), material = true) { _, builder, origin, meshes, coordinates ->
+            MinisterChairNativeBraid(builder, origin, coordinates).build(meshes[0], meshes[1], source)
+        }
+    }
+
+    /** Apply the measured overview raise only after assembly, then restore the cloth's world-metre UVs. */
+    suspend fun finish() {
+        for (batch in savedMembers.entries.chunked(48)) {
+            val subjects = batch.map { (role, payload) -> Triple(isBack(role), payload.second == "crimson_damask", role) }
+            edit(SpecList.inline(batch.map { it.value.first })) { native, _, _, meshes, _ ->
+                for ((index, target) in meshes.withIndex()) {
+                    val (back, cloth, role) = subjects[index]
+                    val mesh = native.mesh(target)
+                    if (back) native.raise(mesh, projection)
+                    native.close(mesh)
+                    if (cloth && role.startsWith("upholstery.back.")) native.backClothUv(mesh, projection)
+                }
+            }
+        }
+    }
+
+    /** Join the ordered measured volume pieces into the one original anatomical head. */
+    suspend fun head(stock: ChairHeadStock): ArtworkObject {
+        val leading = stock.volumes.first()
+        val body = leading.mesh.copy(role = stock.role)
+        val target = reserve(body, flags("actual_single_united_feline_skin"))
+        val scratch = stock.volumes.drop(1).map { volume ->
+            Triple(captureMinisterChairMesh(volume.mesh, art.measurements), volume.centre, volume.rotation)
+        }
+        val centre = leading.centre
+        val rotation = leading.rotation
+        val voxel = stock.voxelSize
+        val smoothing = stock.smoothing
+        val iterations = stock.smoothingIterations
+        edit(SpecList.of(target), material = true) { native, builder, origin, meshes, coordinates ->
+            val head = meshes.single()
+            val base = native.mesh(head)
+            native.initialUv(base, nativeChart = true)
+            native.rotateAnatomy(base, centre, rotation)
+            val operands = scratch.mapIndexed { index, (shape, at, angles) ->
+                val role = "construction.anatomical-volume-${index + 1}"
+                val data = builder.mesh(origin, NativeName("$role.mesh"), shape, coordinates)
+                val operand = builder.objectFromMesh(origin, role, data)
+                native.initialUv(native.mesh(operand), nativeChart = true)
+                native.copyAnatomyMaterial(native.mesh(operand), base)
+                native.rotateAnatomy(native.mesh(operand), at, angles)
+                operand
+            }
+            if (operands.isNotEmpty()) builder.joinMeshes(origin, head, operands)
+            native.uniteAnatomy(head, voxel, smoothing, iterations)
+        }
+        return target
+    }
+
+    /** Reserve independent facial output roles before the measured native surface stage. */
+    suspend fun face(head: ArtworkObject, face: ChairFace) {
+        val blank = ChairFramePiece(face.mouth.role, emptyList(), emptyList(), "gilt", 0.0)
+        val facialParts = face.eyes.flatMap { eye ->
+            listOf(eye.globe.piece, eye.iris.piece, eye.pupil.piece, eye.ear.outer, eye.ear.inner)
+        }
+        val reservations = (facialParts + listOf(face.nose.mesh, blank)).map { reserve(it) }
+        val cutters = ChairFaceCutters(captureMinisterChairMesh(blank, art.measurements),
+            face.eyes.map { eye -> ChairEyeCutters(
+                captureMinisterChairMesh(eye.socket.piece, art.measurements),
+                captureMinisterChairMesh(eye.ear.cavity, art.measurements),
+            ) },
+            face.nose.nostrils.map { captureMinisterChairMesh(it, art.measurements) },
+        )
+        val finish = attribute
+        edit(SpecList.inline(listOf(head) + reservations), material = true) { _, builder, origin, meshes, coordinates ->
+            MinisterChairNativeFace(builder, origin, coordinates, finish).build(meshes, face, cutters)
+        }
+    }
+
+    /** Complete the curls after cutting the face, so their nearest-root guides see the final skin. */
+    suspend fun mane(head: ArtworkObject, mantle: ArtworkObject, locks: List<ChairManeLock>, controls: ChairManeSettings, centre: Vec3) {
+        for (lock in locks) {
+            val seed = MinisterChairStockSurfaces.sweep(lock.role, lock.path, lock.widths, nativeVector(0.0, 1.0, 0.0),
+                lock.depth, controls.across, "gilt")
+            val target = reserve(seed, roleProperties(
+                property("actual_measured_flowing_curl", NativeMetadataType.Boolean, constant(true)),
+                property("actual_curve_index", NativeMetadataType.Integer, constant(lock.ordinal.toLong())),
+                property("actual_groove_count", NativeMetadataType.Integer, constant(lock.grooves)),
+            ))
+            edit(SpecList.of(head, mantle, target)) { _, builder, origin, meshes, coordinates ->
+                MinisterChairNativeMane(builder, origin, coordinates, attribute).build(meshes, lock, controls, centre)
+            }
+        }
+    }
+
+    suspend fun part(piece: ChairFramePiece, properties: RoleProperties = RoleProperties.Empty,
+        closeBeforeFinish: Boolean = false): ArtworkObject {
+        val target = reserve(piece, properties)
+        art.finishMinisterChairPart(target, piece, projection, segments, attribute, closeBeforeFinish = closeBeforeFinish)
+        return target
+    }
+
+    private suspend fun reserve(piece: ChairFramePiece, properties: RoleProperties = RoleProperties.Empty): ArtworkObject {
+        val finalProperties = properties + roleProperties(
+            property("aurora_whole_asset_owner", NativeMetadataType.Text, constant(ministerChairEntity)),
+        ) + when {
+            isBack(piece.role) -> roleProperties(property("owning_overview_back_rise_m", NativeMetadataType.Scalar,
+                constant(aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar(projection.riseHeight))))
+            else -> RoleProperties.Empty
+        } + when {
+            piece.material == "crimson_damask" && piece.role.startsWith("upholstery.back.") -> flags("actual_metric_raked_back_uv")
+            else -> RoleProperties.Empty
+        }
+        val target = art.createMinisterChairPart(piece, roles(piece.role), parent, materials.getValue(piece.material), finalProperties)
+        check(savedMembers.put(piece.role, target to piece.material) == null)
+        return target
+    }
+
+    private fun isBack(role: String) = role.startsWith("back.") || role.startsWith("rear.back.") || role.startsWith("upholstery.back.")
+
+    private suspend fun edit(
+        targets: SpecList<ArtworkObject>,
+        material: Boolean = false,
+        block: ChairNativeEdit,
+    ) {
+        val plan = OwnedNativeGeometryPlan { builder, origin, meshes, coordinates ->
+            block(MinisterChairNativeMesh(builder, origin, coordinates), builder, origin, meshes, coordinates)
+        }
+        art.details.editOwnedGeometry(targets, if (material) OwnedNativeGeometryPlan.withMaterialSlots(plan) else plan)
+    }
+
+    private fun flags(name: String) = roleProperties(property(name, NativeMetadataType.Boolean, constant(true)))
+}
+
+private typealias ChairNativeEdit = (
+    MinisterChairNativeMesh,
+    BlenderScriptPlan.Builder,
+    BlenderScriptOrigin,
+    List<BlenderScriptRef<BlenderScriptValue.Object>>,
+    NativeCoordinatePolicy,
+) -> Unit

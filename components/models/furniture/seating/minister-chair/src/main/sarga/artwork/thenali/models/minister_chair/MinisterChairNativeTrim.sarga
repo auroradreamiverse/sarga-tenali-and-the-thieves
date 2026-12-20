@@ -1,0 +1,83 @@
+package artwork.thenali.models.minister_chair
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiArguments
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+
+/** Apply the measured orientation to native coordinates and handle positions after their source UV projection. */
+internal class MinisterChairNativeTrim(
+    private val n: MinisterChairNativeMesh,
+    private val plan: BlenderScriptPlan.Builder,
+    private val origin: BlenderScriptOrigin,
+    private val projection: MinisterChairBackProjection,
+) {
+    fun mesh(target: BlenderScriptRef<BlenderScriptValue.Object>, edits: List<ChairTrimFit>) {
+        val transform = transform(edits)
+        val data = n.mesh(target)
+        n.points(data) { point ->
+            val fitted = transform(point)
+            for (axis in listOf("x", "y", "z")) n.write(point, axis, n.ref(n.read(fitted, axis)))
+        }
+    }
+
+    fun tube(target: BlenderScriptRef<BlenderScriptValue.Object>, source: ChairTrimPart.Tube) {
+        val edit = source.edits.takeIf { it.isNotEmpty() }?.let(::transform)
+        n.putNativeTube(plan, origin, target, source.points.map { ChairTubeSample(n.vector(it)) },
+            source.radius, source.resolution, source.cyclic, source.bezier, edit)
+        n.close(n.mesh(target))
+    }
+
+    private fun transform(edits: List<ChairTrimFit>): (BlenderScriptRef<*>) -> BlenderScriptRef<*> {
+        val transforms = edits.map { edit ->
+            when (edit) {
+                ChairTrimFit.MirrorY -> ::mirrorY
+                ChairTrimFit.RakedBack -> ::reflectBack
+                is ChairTrimFit.ApronSide -> { point: BlenderScriptRef<*> -> apron(point, edit) }
+                is ChairTrimFit.Rotation -> rotation(edit)
+            }
+        }
+        return { point -> transforms.fold(point) { current, fit -> fit(current) } }
+    }
+
+    private fun mirrorY(point: BlenderScriptRef<*>) = with(n) {
+        vector(ref(read(point, "x")), ref(arithmetic(read(point, "y"), "__neg__")), ref(read(point, "z")))
+    }
+
+    private fun reflectBack(point: BlenderScriptRef<*>) = with(n) {
+        val z = read(point, "z")
+        val delta = arithmetic(z, "__sub__", projection.baseZ)
+        val plane = arithmetic(arithmetic(delta, "__rmul__", -projection.rake), "__add__", projection.baseY)
+        val y = call(arithmetic(plane, "__mul__", 2.0), "__sub__", ref(read(point, "y")))
+        vector(ref(read(point, "x")), ref(y), ref(z))
+    }
+
+    /** Map the source's forward modelling plane onto the actual tapered apron side. */
+    private fun apron(point: BlenderScriptRef<*>, edit: ChairTrimFit.ApronSide) = with(n) {
+        val u = read(point, "x")
+        val depth = edit.depth
+        val relative = arithmetic(arithmetic(u, "__add__", depth / 2.0), "__truediv__", depth)
+        val radius = arithmetic(arithmetic(relative, "__rmul__", (edit.frameWidth - edit.rearWidth) / 2.0),
+            "__add__", edit.rearWidth / 2.0)
+        val lift = arithmetic(read(point, "y"), "__sub__", depth / 2.0 - edit.faceRecess)
+        val face = call(arithmetic(radius, "__sub__", edit.faceRecess), "__add__", ref(lift))
+        val x = arithmetic(face, "__rmul__", edit.sign.toDouble())
+        vector(ref(x), ref(u), ref(read(point, "z")))
+    }
+
+    private fun rotation(edit: ChairTrimFit.Rotation): (BlenderScriptRef<*>) -> BlenderScriptRef<*> = with(n) {
+        val rotation = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Rotation"),
+            BlenderScriptApiArguments(listOf(number(edit.radians), integer(4L), text(edit.axis))))
+        val centre = vector(edit.centre)
+        if (edit.translationFirst) {
+            val translate = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Translation"),
+                BlenderScriptApiArguments(listOf(ref(centre))))
+            val together = call(translate, "__matmul__", ref(rotation))
+            return@with { point: BlenderScriptRef<*> -> call(together, "__matmul__", ref(point)) }
+        }
+
+        { point: BlenderScriptRef<*> -> call(call(rotation, "__matmul__", ref(point)), "__add__", ref(centre)) }
+    }
+}

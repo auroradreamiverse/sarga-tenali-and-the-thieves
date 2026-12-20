@@ -1,0 +1,276 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+
+private const val revealName = "rough_aperture_reveal"
+private const val casingName = "moulded_casing"
+private const val grilleName = "orthogonal_jali"
+
+private fun native(value: Double) = value.toFloat().toDouble()
+private fun Vec3.native() = Vec3(native(x), native(y), native(z))
+
+/** One indexed part and the original authoring group flags used by the physical fit. */
+internal data class ScreenFitPart(
+    val name: String,
+    val mesh: ScreenMesh,
+    val sculptureGroup: String? = null,
+    val preserveSphere: Boolean = false,
+)
+
+internal data class ScreenDetailGroup(val name: String, val prefixes: List<String>)
+internal data class ScreenSideOffset(val side: Int, val distance: Double)
+internal data class ScreenContactPoint(val y: Double, val z: Double)
+internal data class ScreenContactInterval(val left: Double, val right: Double)
+internal data class ScreenCapContact(val intervals: List<ScreenContactInterval>, val profile: List<ScreenContactPoint>)
+
+/** Measured placement of the civil opening, as distinct from the sizes of the ornaments. */
+internal data class ScreenHorizontalFit(
+    val referenceWidth: Double,
+    val actualWidth: Double,
+    val scale: Double,
+    val offset: Double,
+    val verticalScale: Double,
+    val verticalOffset: Double,
+    val casingUpperShift: Double,
+    val casingLowerShift: Double,
+    val casingSideSpread: Double,
+    val localSculptureScale: Double,
+    val detailGroups: List<ScreenDetailGroup>,
+    val topAnchors: List<String>,
+    val cornerOutsets: List<ScreenSideOffset>,
+    val innerSpreads: List<ScreenSideOffset>,
+    val pierRecesses: List<ScreenSideOffset>,
+)
+
+internal data class ScreenProfilePlacement(val name: String, val scale: Double, val shiftY: Double)
+internal data class ScreenFitResult(
+    val parts: List<ScreenFitPart>,
+    val centres: Map<String, ScreenPoint>,
+    val profiles: Map<String, ScreenProfilePlacement>,
+)
+
+/** Retain the liner's exact rough-opening corners when mounting the complete framed window. */
+internal fun ScreenFitPart.mountHeight(value: Double, rough: ScreenPoint): ScreenFitPart {
+    val liner = name == revealName
+    return copy(mesh = mesh.copy(vertices = mesh.vertices.map { vertex ->
+        val point = vertex.native()
+        val fixed = liner && abs(abs(point.x) - rough.x / 2.0) < 1e-5 && abs(abs(point.z) - rough.z / 2.0) < 1e-5
+        Vec3(point.x, point.y, if (fixed) point.z else native(point.z + value))
+    }))
+}
+
+/** Move the dressing in front of the structural shell while keeping the rear part of the liner in place. */
+internal fun ScreenFitPart.frontStandoff(value: Double, contactEpsilon: Double): ScreenFitPart {
+    if (name == grilleName) return this
+    val liner = name == revealName
+    return copy(mesh = mesh.copy(vertices = mesh.vertices.map { vertex ->
+        val point = vertex.native()
+        val y = if (!liner || point.y <= contactEpsilon) native(point.y - value) else point.y
+        Vec3(point.x, y, point.z)
+    }))
+}
+
+/**
+ * Fit the exact ordered source parts after the liner rebates and grille union.
+ * Inputs use the actual native mesh positions at that boundary. Each transform
+ * preserves Blender's Float32 stores between successive source assignments.
+ */
+internal class WindowScreenFit(
+    private val rootEntity: String,
+    private val fit: ScreenHorizontalFit,
+    private val panelX: Double,
+    private val bodyX: Double,
+    private val globalCentreZ: Double,
+    private val epsilon: Double,
+    private val shell: List<ScreenContactPoint>,
+    private val cap: ScreenCapContact?,
+) {
+    private val bodyShift = (panelX - bodyX) * fit.scale
+
+    /** Preserve group order, top anchors, round profiles and rigid clearance from the two structural envelopes. */
+    fun apply(input: List<ScreenFitPart>, checkActive: () -> Unit): ScreenFitResult {
+        val parts = input.map { part -> part.copy(mesh = part.mesh.copy(vertices = part.mesh.vertices.map { it.native() })) }.toMutableList()
+        val groups = LinkedHashMap<String, MutableList<Int>>()
+        val grouped = HashSet<Int>()
+        for (detail in fit.detailGroups) {
+            val indices = parts.indices.filterTo(ArrayList()) { index ->
+                detail.prefixes.any { parts[index].name.startsWith(it) }
+            }
+            require(indices.isNotEmpty()) { "The measured screen group '${detail.name}' selects no authored parts." }
+            groups["detail.${detail.name}"] = indices
+            grouped.addAll(indices)
+        }
+        for ((index, part) in parts.withIndex()) {
+            if (index in grouped) continue
+            val key = part.sculptureGroup?.let { "sculpture.$it" }
+                ?: if (part.preserveSphere) "sphere.$rootEntity.${part.name}" else continue
+            groups.getOrPut(key, ::ArrayList).add(index)
+            grouped.add(index)
+        }
+
+        val centres = LinkedHashMap<String, ScreenPoint>()
+        val profiles = LinkedHashMap<String, ScreenProfilePlacement>()
+        for ((name, indices) in groups) {
+            checkActive()
+            val bounds = bounds(indices.asSequence().flatMap { parts[it].mesh.vertices.asSequence() })
+            val centreX = (bounds.minX + bounds.maxX) / 2.0
+            val centreZ = (bounds.minZ + bounds.maxZ) / 2.0
+            centres[name] = ScreenPoint(centreX, centreZ)
+            val anchorZ = if (fit.topAnchors.any { name.startsWith(it) }) bounds.maxZ else centreZ
+            var destinationX = centreX * fit.scale + fit.offset
+            destinationX += bodyShift
+            for ((side, outset) in fit.cornerOutsets) {
+                if (name.startsWith("detail.corner_${side}_")) destinationX += side * outset
+            }
+            val destinationZ = anchorZ * fit.verticalScale + fit.verticalOffset
+            val scale = if (name.startsWith("sphere.")) 1.0 else fit.localSculptureScale
+            for (index in indices) {
+                val part = parts[index]
+                parts[index] = part.copy(mesh = part.mesh.copy(vertices = part.mesh.vertices.map {
+                    Vec3(native(destinationX + (it.x - centreX) * scale),
+                        native(bounds.maxY + (it.y - bounds.maxY) * scale),
+                        native(destinationZ + (it.z - anchorZ) * scale))
+                }))
+                profiles[part.name] = ScreenProfilePlacement(name, scale, profiles[part.name]?.shiftY ?: 0.0)
+            }
+        }
+
+        for (index in parts.indices) {
+            checkActive()
+            if (index !in grouped) parts[index] = fitUnprofiled(parts[index])
+        }
+        applyContact(parts, groups.values, grouped, profiles, checkActive)
+        return ScreenFitResult(parts, centres, profiles)
+    }
+
+    /** Fit the jambs, casing and grille about their original member-specific reference planes. */
+    private fun fitUnprofiled(part: ScreenFitPart): ScreenFitPart {
+        val liner = part.name == revealName
+        val casing = part.name == casingName
+        val grid = part.name == grilleName
+        val vertices = part.mesh.vertices
+        val midX = (vertices.minOf { it.x } + vertices.maxOf { it.x }) / 2.0
+        val sectionCentres = if (casing) {
+            require(vertices.size % 4 == 0) { "A measured casing section must retain its four authored corner vertices." }
+            vertices.chunked(4).map { section -> section.sumOf { it.x } / 4.0 }
+        } else emptyList()
+
+        val adjusted = vertices.mapIndexed { index, point ->
+            val x0 = point.x
+            var x: Double
+            var z = point.z
+            if (liner && abs(abs(x0) - fit.referenceWidth / 2.0) < 1e-5) {
+                x = native(Math.copySign(fit.actualWidth / 2.0, x0))
+            } else {
+                x = native(x0 * fit.scale + fit.offset)
+                z = native(z * fit.verticalScale + fit.verticalOffset)
+            }
+            if (casing) {
+                x = native((x0 - sectionCentres[index / 4] + panelX) * fit.scale + fit.offset)
+                z = native(if (z > 0.0) z + fit.casingUpperShift else z - fit.casingLowerShift)
+                val centre = panelX * fit.scale + fit.offset
+                val side = if (x > centre) 1.0 else -1.0
+                x = native(x + fit.casingSideSpread * side)
+            } else if (!liner && !grid) {
+                x = native(x + bodyShift)
+            }
+            for ((side, spread) in fit.innerSpreads) {
+                if (part.name.startsWith("inner_jamb_panel_${side}_")) x = native(x + side * spread)
+            }
+            for ((side, recess) in fit.pierRecesses) {
+                val inside = if (side == 1) x0 < midX else x0 > midX
+                if (part.name == "outer_jamb_$side" && inside) x = native(x + side * recess)
+            }
+            Vec3(x, point.y, z)
+        }
+        return part.copy(mesh = part.mesh.copy(vertices = adjusted))
+    }
+
+    /**
+     * Translate each complete sculpture by the lowest required Y clearance.
+     * Only the structural members may receive per-vertex contact clipping.
+     */
+    private fun applyContact(
+        parts: MutableList<ScreenFitPart>,
+        groups: Collection<List<Int>>,
+        grouped: Set<Int>,
+        profiles: MutableMap<String, ScreenProfilePlacement>,
+        checkActive: () -> Unit,
+    ) {
+        for (indices in groups) {
+            checkActive()
+            val vertices = indices.asSequence().flatMap { parts[it].mesh.vertices.asSequence() }
+            val bounds = bounds(vertices)
+            val capProfile = cap?.takeIf { contact ->
+                contact.intervals.any { bounds.maxX >= it.left && bounds.minX <= it.right }
+            }?.profile
+            var shift = 0.0
+            for (point in vertices) {
+                val z = point.z + globalCentreZ
+                if (z >= shell.first().z) frontProfile(shell, z)?.let { shift = minOf(shift, it - epsilon - point.y) }
+                if (capProfile != null) frontProfile(capProfile, z)?.let { shift = minOf(shift, it - epsilon - point.y) }
+            }
+            if (shift >= 0.0) continue
+            for (index in indices) {
+                val part = parts[index]
+                parts[index] = part.copy(mesh = part.mesh.copy(vertices = part.mesh.vertices.map {
+                    Vec3(it.x, native(it.y + shift), it.z)
+                }))
+                profiles[part.name] = profiles.getValue(part.name).copy(shiftY = shift)
+            }
+        }
+
+        val shellSegments = shell.zipWithNext()
+        for (index in parts.indices) {
+            checkActive()
+            if (index in grouped) continue
+            val part = parts[index]
+            parts[index] = part.copy(mesh = part.mesh.copy(vertices = part.mesh.vertices.map { point ->
+                val z = point.z + globalCentreZ
+                val segment = if (z >= shell.first().z) shellSegments.firstOrNull { (a, b) -> a.z <= z && z <= b.z } else null
+                if (segment == null) point else {
+                    val (a, b) = segment
+                    val t = (z - a.z) / (b.z - a.z)
+                    val surface = a.y + t * (b.y - a.y)
+                    Vec3(point.x, native(minOf(point.y, surface - epsilon)), point.z)
+                }
+            }))
+        }
+    }
+
+    /** Locate the most inward face of the closed structural cross section at the selected height. */
+    private fun frontProfile(profile: List<ScreenContactPoint>, z: Double): Double? {
+        var minimum: Double? = null
+        for ((index, a) in profile.withIndex()) {
+            val b = profile[(index + 1) % profile.size]
+            if (z < minOf(a.z, b.z) - 1e-8 || z > maxOf(a.z, b.z) + 1e-8) continue
+            val y = if (abs(b.z - a.z) < 1e-8) minOf(a.y, b.y)
+                else a.y + (b.y - a.y) * (z - a.z) / (b.z - a.z)
+            minimum = minimum?.let { minOf(it, y) } ?: y
+        }
+        return minimum
+    }
+
+    private data class Bounds(val minX: Double, val maxX: Double, val maxY: Double, val minZ: Double, val maxZ: Double)
+
+    private fun bounds(points: Sequence<Vec3>): Bounds {
+        val iterator = points.iterator()
+        require(iterator.hasNext()) { "A screen fit needs native vertices for the selected profile." }
+        val origin = iterator.next()
+        var minX = origin.x
+        var maxX = origin.x
+        var maxY = origin.y
+        var minZ = origin.z
+        var maxZ = origin.z
+        while (iterator.hasNext()) {
+            val point = iterator.next()
+            minX = minOf(minX, point.x)
+            maxX = maxOf(maxX, point.x)
+            maxY = maxOf(maxY, point.y)
+            minZ = minOf(minZ, point.z)
+            maxZ = maxOf(maxZ, point.z)
+        }
+        return Bounds(minX, maxX, maxY, minZ, maxZ)
+    }
+}

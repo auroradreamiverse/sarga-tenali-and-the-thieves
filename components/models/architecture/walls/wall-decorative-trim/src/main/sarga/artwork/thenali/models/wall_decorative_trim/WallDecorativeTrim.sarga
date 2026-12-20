@@ -1,85 +1,100 @@
 package artwork.thenali.models.wall_decorative_trim
 
+import artwork.thenali.models.entry_wall_trim.MeasuredWallTrim
+import artwork.thenali.models.entry_wall_trim.loadMeasuredTrimMaterials
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+internal const val decorativeTrimId = "tenali-court-wall-decorative-trim"
+internal const val decorativeTrimVersion = "1.0.0"
+internal const val decorativeTrimExtension = "artwork.thenali.court-wall-decorative-trim"
 
+private const val collectionName = "decorative_trim"
+private const val trimEntity = "tenali.walls.model.decorative_trim"
+private val ownerKey = MetadataKey.text("aurora_component_id")
 
+/** Bind each surviving part to its original source name before native construction. */
+private fun decorativeMembers(schema: WallDecorativeTrimSchema) = RoleFamily(
+    "decorative-trim-members",
+    { measurements ->
+        val names = MeasuredWallTrim.plan(measurements, schema).partNames
+        val seed = indexBindings { roleRow(constant("trim-seed"), constant("trim-seed")) }
 
-import artwork.thenali.architecture.*
-
-// Tentative artist composition;original ports,resources and complete source schema retained.
-class WallDecorativeTrim : ArtistBlenderComponent<WallDecorativeTrimSchema>(WallDecorativeTrimSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-wall-decorative-trim", "1.0.0")
-    val in_accent_blue = input(
-        "accent_blue",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_blue"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_gilt_material = input(
-        "gilt_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_decorative_trim = output(
-        "decorative_trim",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.walls.model.decorative_trim")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val collectionOutputs = mapOf("decorative_trim" to out_decorative_trim)
-    val in_source_0 = input(
-        "approved-source-0",
-        SourceFileAsset.contract,
-        defaultBinding = ExistingResource(
-            ResourceRef("component-inputs/tenali-court-wall-floral-border-texture/wall_12_decorative_trim.png")
-        ),
-        cardinality = Cardinality.exactly(1L)
-    )
-
-
-    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
-    override fun buildChoice()=artistBuild {
-        val source=measurements.boundView(schema.artistBindings)
-        files.backupVersions(0L)
-        run {
-            // [TEN086-02] One independently measured wall network;no sibling override.
-            val v=source;val output="decorative_trim";val eid="tenali.walls.model.decorative_trim"
-            val materials=v.records("saved_bindings").associate { b -> b.text("input_id") to
-                assets.materialByEntity(EntityMaterialLoadSpec(inputId=b.text("input_id"),producerComponent=b.text("component_id"),
-                    producerVersion=b.text("version"),output=b.text("output_name"),entity=b.text("entity_id"),
-                    entityProperty=NativePropertyKey("aurora_entity_id"),method=AppendAllThenFirstEntityV1)) }
-            assets.requireMaterialParameters(materials.getValue(v.text("mount_finish_material_input")),SpecList.of(
-                MaterialParameterMatch(FieldPath.parse("frieze_finish_attribute"),v.binding<String>("mount_finish_attribute")),
-                MaterialParameterMatch(FieldPath.parse("trim_mount_finish/selector_mode"),v.binding<Scalar>("mount_finish_mode")),
-                MaterialParameterMatch(FieldPath.parse("trim_shaft_region/attribute"),v.binding<String>("shaft_trellis_region/attribute")),
-                MaterialParameterMatch(FieldPath.parse("trim_shaft_region/selector_value"),v.binding<Scalar>("shaft_trellis_region/selector_value"))))
-            val root=assemblies.collection(role(eid,nativeName=constant(output),properties=roleProperties(
-                property("aurora_entity_id",NativeMetadataType.Text,constant(eid)),property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-wall-decorative-trim")),
-                property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0")),parameters)))
-            TrimSculptureArtist(this,v,root,eid,"tenali-court-wall-decorative-trim",materials).compose(includePendants=false)
-            output(collectionOutputs.getValue(output),assemblies.finishCollection(root))
+        DescriptorRowAccess.indexed(constant(names.size.toLong()), seed)(measurements).mapIndexedValues { index, _ ->
+            val label = names[Math.toIntExact(index)]
+            val id = constant("$trimEntity.$label")
+            roleRow(id, constant(label), roleProperties(
+                property("aurora_entity_id", NativeMetadataType.Text, id),
+                property("aurora_component_id", NativeMetadataType.Text, constant(decorativeTrimId)),
+            ), dataName = constant(label))
         }
+    },
+    validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) },
+)
+
+/**
+ * The decorative wall trim retains its six measured pilasters and preserves
+ * every window clearance, material selector and mounted band in source order.
+ */
+class WallDecorativeTrim : ArtistBlenderComponent<WallDecorativeTrimSchema>(WallDecorativeTrimSchema::class) {
+    val in_accent_blue = materialInput("accent_blue")
+    val in_gilt_material = materialInput("gilt_material")
+    val componentInputs = mapOf("accent_blue" to in_accent_blue, "gilt_material" to in_gilt_material)
+    private val rootRole = role(trimEntity, collectionName)
+    val out_decorative_trim = collectionOutput(collectionName, rootRole)
+    val collectionOutputs = mapOf(collectionName to out_decorative_trim)
+    private val members = declareRoleFamily(decorativeMembers(schema), out_decorative_trim.key, NativeKind.OBJECT)
+
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+
+    /** Realize the exact guard, pilaster and header network with the two admitted saved materials. */
+    override fun buildChoice() = artistBuild {
+        files.backupVersions(0L)
+        val materials = loadMeasuredTrimMaterials(schema, componentInputs.keys)
+        val plan = MeasuredWallTrim.plan(measurements, schema)
+        require(plan.partCount > 0L)
+        val root = assemblies.collection(rootRole)
+        assemblies.applyProperties(root, roleProperties(
+            property("aurora_entity_id", NativeMetadataType.Text, constant(trimEntity)),
+            property("aurora_component_id", NativeMetadataType.Text, constant(decorativeTrimId)),
+            property("aurora_component_version", NativeMetadataType.Text, constant(decorativeTrimVersion)),
+            property("wall_mount_offset_y_m", NativeMetadataType.physicalLength(LengthUnit.METRE), from(schema.mountY)),
+            property("part_count", NativeMetadataType.Integer, constant(plan.partCount)),
+            property("source_material_inputs_preserved", NativeMetadataType.Boolean, constant(true)),
+            property("window_exclusion_count", NativeMetadataType.Integer, constant(plan.windowCount)),
+            property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
+            parameters,
+        ))
+        plan.realize(this, root, NativeName(collectionName), materials, members)
+        output(out_decorative_trim, assemblies.finishCollection(root))
     }
-    override fun captureChoice()=artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Restore the original wall trim measurement snapshot from the owned collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, ownerKey),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }

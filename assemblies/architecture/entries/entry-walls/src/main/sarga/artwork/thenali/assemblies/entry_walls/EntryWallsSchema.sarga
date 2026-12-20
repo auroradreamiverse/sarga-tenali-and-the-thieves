@@ -1,0 +1,84 @@
+package artwork.thenali.assemblies.entry_walls
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+internal val entryWallPairVariants = listOf("entry_walls_closed", "entry_walls_front_open", "entry_walls_both_open")
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+private val xyz = ListType(metres, minimum = 3L, maximum = 3L)
+
+/** Independent front and rear selections form the three original packed entry wall variants. */
+class EntryWallsSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val variants = values.scope("variants")
+    private val sourceType = RecordType(EntryPairSource::class)
+    private val variantType = RecordType(EntryPairVariant::class)
+
+    val sources = values.required("input_bindings", ListType(sourceType, minimum = 4L, maximum = 4L))
+    val sourceKeys get() = sourceType.schema
+    val definitions = entryWallPairVariants.associateWith { variants.required(it, variantType) }
+    val variantKeys get() = variantType.schema
+    val tolerance = values.required("interface_tolerance_m", metres)
+    val hallSize = values.required("hall_width_depth_height_m", xyz)
+    val offset = values.required("source_collection_instance_offset_xyz_m", xyz)
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata(
+            "first_pillar_y_m", "front_central_carpet_x_range_m", "front_main_aperture_world_x_z_m",
+            "front_unoccupied_sweep_bounds_xyz_m", "geometry_representation", "king_stage_top_z_m",
+            "king_stage_world_xy_m", "pillar_floor_contacts", "placement_rule",
+            "rear_access_frame_margin_m", "rear_access_person_height_m", "rear_aisle_min_clear_depth_m",
+            "rear_aisle_rule", "rear_aisle_y_range_m", "rear_aperture_world_x_z_m",
+            "rear_central_access_x_range_m", "rear_door_outside_sweep_y_min_m",
+            "side_wall_contacts_world_xyz_m", "source_png_sha256", "stage_floor_reservations",
+        )
+        constructionValues("values")
+    }
+}
+
+/** Keep the exact current saved wall artifact and check both original reviewed content fingerprints. */
+class EntryPairSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+    val path = required("blend_path", StringType(1L))
+    val parameters = required("parameters_sha256", StringType(64L, 64L))
+    val semantic = required("semantic_sha256", StringType(64L, 64L))
+
+    init {
+        metadata("measurement_id")
+    }
+}
+
+/** Preserve the two authored occurrences and the expected source geometry inventory for each output. */
+class EntryPairVariant : ConfigurationSchema() {
+    private val occurrenceType = RecordType(EntryPairOccurrence::class)
+    val front = required("front_instance", occurrenceType)
+    val rear = required("rear_instance", occurrenceType)
+    val children = required("expected_saved_wall_children", IntegerType(minimum = 1L))
+    val meshes = required("expected_evaluated_mesh_instances", IntegerType(minimum = 1L))
+    val occurrenceKeys get() = occurrenceType.schema
+}
+
+/** Each rigid instance admits a single genuine saved collection without copying its geometry. */
+class EntryPairOccurrence : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val translation = required("translation_xyz_m", xyz)
+    val rotation = required("rotation_xyz_deg", ListType(AngleType(AngleUnit.DEGREE, precision), minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L))
+}

@@ -1,0 +1,265 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan
+import kotlin.math.cos
+import kotlin.math.pow
+
+/** Each crown petal follows an exact root and tip in the original front reference. */
+class RoyalSideChairCrownPetal : ConfigurationSchema() {
+    val root = required("root_px", sideChairPixelPair)
+    val tip = required("tip_px", sideChairPixelPair)
+    val width = required("width_m", sideChairMetres)
+}
+
+/** The front crest uses the stored ruling and original source digest. */
+class RoyalSideChairCrown : ConfigurationSchema() {
+    private val pointType = RecordType(RoyalSideChairCrownPetal::class)
+    val pointKeys get() = pointType.schema
+    val petals = required("petals", ListType(pointType, minimum = 1L))
+    val depth = required("depth_m", sideChairMetres)
+    val lift = required("surface_lift_m", sideChairMetres)
+    val curl = required("curl_m", sideChairMetres)
+    val sourceDigest = required("source_sha256", StringType(1L))
+
+    init { metadata("source_path", "policy") }
+}
+
+/** Front-view points used to locate the crest and lower jewellery. */
+class RoyalSideChairLandmarks : ConfigurationSchema() {
+    val crestRuby = required("crest_ruby", sideChairPixelPair)
+    val crestEmerald = required("crest_emerald", sideChairPixelPair)
+    val apronRuby = required("apron_ruby", sideChairPixelPair)
+    val cornerEmeralds = required("corner_emeralds", ListType(sideChairPixelPair, maximum = 2L))
+
+    init { metadata("arm_rubies") }
+}
+
+internal class RoyalSideChairMouldingFields(values: SchemaScope) {
+    private val crowns = RecordType(RoyalSideChairCrown::class)
+    private val landmarks = RecordType(RoyalSideChairLandmarks::class)
+    val crownKeys get() = crowns.schema
+    val landmarkKeys get() = landmarks.schema
+    val crown = values.required("crown_sculpture", crowns)
+    val marks = values.required("source_landmarks_px", landmarks)
+}
+
+/**
+ * Apply the measured trim and actual castings to the frame. Back ornaments
+ * use the same local raked plane on both sides. Each apron view keeps its
+ * own camera, side orientation, gemstone poses and closed pearl geometry.
+ */
+internal class RoyalSideChairMouldings(
+    private val art: BlenderArtwork,
+    private val frame: RoyalSideChairFrame,
+    private val variant: SideChairVariant,
+    private val ornaments: RoyalSideChairDecoration,
+    private val jewels: RoyalSideChairJewels,
+    private val reliefs: RoyalSideChairSourceReliefs,
+    values: ConfigurationRecord,
+    private val fields: RoyalSideChairMouldingFields,
+) {
+    private val crown = values.get(fields.crown)
+    private val landmarks = values.get(fields.marks)
+    private val queen get() = variant == SideChairVariant.Queen
+
+    /** Build the two back trims from identical front geometry while keeping separate native data. */
+    suspend fun back() {
+        for (rear in listOf(false, true)) {
+            val prefix = if (rear) "rear." else ""
+            for ((label, outline) in listOf("outer" to frame.outerOutline, "inner" to frame.cushionOutline)) {
+                val path = outline.map { sideChairNativePoint(it.u, frame.planeY(it.v) + frame.backDepth / 2.0, it.v) }
+                val wire = ornaments.tube("${prefix}back.moulding.$label", path, frame.mouldingRadius, cyclic = true, smooth = false)
+                if (rear) ornaments.reflect(wire, frame, NativeTubeSpline.Poly)
+            }
+            if (queen) {
+                val guide = frame.cushionOutline.map {
+                    sideChairNativePoint(it.u, frame.planeY(it.v) + frame.backDepth / 2.0 + jewels.pearlDiameter * .28, it.v)
+                }
+                val pearls = ornaments.pearls(variant, "${prefix}back.pearl_inner_border",
+                    closedPearlCentres(guide), jewels.pearlDiameter / 2.0, "back.pearl_inner_border")
+                if (rear) ornaments.reflect(pearls, frame) else art.topology.finishClosed(pearls, sideChairClosedMeshFinish)
+            }
+            reliefs.build(SideChairCastingFace.Back, rear)
+            crown(prefix, rear)
+            val marks = fields.landmarkKeys
+            val ruby = frame.backPoint(pixel(landmarks.get(marks.crestRuby)), jewels.crestLift)
+            val crestRuby = jewels.crestRuby(ruby, "${prefix}back.crest_ruby")
+            if (rear) reflectSetting(crestRuby, frame)
+            if (queen) {
+                val emerald = frame.backPoint(pixel(landmarks.get(marks.crestEmerald)), jewels.crestLift)
+                val crestEmerald = jewels.emerald("${prefix}back.crest_emerald", emerald)
+                if (rear) reflectSetting(crestEmerald, frame)
+            }
+        }
+    }
+
+    private suspend fun crown(prefix: String, rear: Boolean) {
+        val keys = fields.crownKeys
+        val pointKeys = keys.pointKeys
+        val depth = crown.get(keys.depth).inMeters()
+        val lift = crown.get(keys.lift).inMeters()
+        val curl = crown.get(keys.curl).inMeters()
+        for ((index, guide) in crown.get(keys.petals).withIndex()) {
+            val start = frame.backPoint(pixel(guide.get(pointKeys.root)), lift)
+            val end = frame.backPoint(pixel(guide.get(pointKeys.tip)), lift)
+            val delta = sideChairNativePoint(end.x - start.x, end.y - start.y, end.z - start.z)
+            val length = sideChairChord(sideChairOrigin, delta)
+            require(length > 0.0)
+            val direction = sideChairNativePoint(delta.x / length, delta.y / length, delta.z / length)
+            val sourcePair = "[${sourcePixel(guide, pointKeys.root)}, ${sourcePixel(guide, pointKeys.tip)}]"
+            val leaf = ornaments.leaf("${prefix}back.crown.petal.$index", start, direction, length,
+                guide.get(pointKeys.width).inMeters(), depth, curl, roleProperties(
+                    property("actual_source_crown_petal", NativeMetadataType.Boolean, constant(true)),
+                    property("source_original_sha256", NativeMetadataType.Text, constant(crown.get(keys.sourceDigest))),
+                    property("source_root_tip_pixels_json", NativeMetadataType.Text, constant(sourcePair)),
+                ))
+            art.topology.finishClosed(leaf, sideChairClosedMeshFinish)
+            if (rear) ornaments.reflect(leaf, frame)
+        }
+    }
+
+    suspend fun apron() {
+        for (side in listOf(-1, 1)) frontalApron(side)
+
+        reliefs.build(SideChairCastingFace.Side)
+        reliefs.build(SideChairCastingFace.Side, mirrored = true)
+        for (side in listOf(-1, 1)) {
+            for ((label, z) in listOf("top" to frame.top, "bottom" to frame.bottom)) {
+                val points = listOf(-frame.depth / 2.0, frame.depth / 2.0).map { y ->
+                    sideChairNativePoint(side * (frame.sideOuterX(y) + .001), y, z)
+                }
+                ornaments.tube("apron.side.$side.moulding.$label", points, frame.mouldingRadius, cyclic = false, smooth = true)
+            }
+            if (queen) sideApronJewellery(side)
+        }
+    }
+
+    private suspend fun frontalApron(side: Int) {
+        val span = if (side > 0) frame.width else frame.rearWidth
+        for ((label, z) in listOf("top" to frame.top, "bottom" to frame.bottom)) {
+            val path = (0L..ornaments.segments).map { index ->
+                val x = -span / 2.0 + span * index / ornaments.segments
+                val drop = if (label == "bottom") frame.apronDrop * cos(PI * x / span).pow(2) else 0.0
+                sideChairNativePoint(x, side * frame.apronY, z - drop)
+            }
+            ornaments.tube("apron.$side.moulding.$label", path, frame.mouldingRadius, cyclic = false, smooth = true)
+        }
+        if (queen) {
+            val count = pearlCount(span)
+            val points = List(count) { index ->
+                sideChairNativePoint(-span / 2.0 + span * index / (count - 1), side * (frame.apronY + .002),
+                    frame.top + frame.mouldingRadius)
+            }
+            val beads = ornaments.pearls(variant, "apron.$side.pearl_top", points, jewels.pearlDiameter / 2.0)
+            art.topology.finishClosed(beads, sideChairClosedMeshFinish)
+        }
+        reliefs.build(if (side > 0) SideChairCastingFace.Front else SideChairCastingFace.Rear)
+
+        val marks = fields.landmarkKeys
+        if (side > 0) {
+            val base = frame.frontPoint(pixel(landmarks.get(marks.apronRuby)))
+            jewels.apronRuby(sideChairNativePoint(base.x, base.y + 0.008f, base.z))
+        }
+        if (queen) {
+            for (sign in listOf(-1, 1)) {
+                val centre = if (side > 0) {
+                    val point = landmarks.get(marks.cornerEmeralds)[if (sign > 0) 0L else 1L]
+                    frame.frontPoint(pixel(point), frame.apronY)
+                } else {
+                    val camera = reliefs.rearCamera
+                    val point = camera.emeralds[if (sign > 0) 1 else 0]
+                    sideChairNativePoint((point.u - camera.principalX) / camera.pixelsPerMetre, -frame.apronY,
+                        ((camera.principalY - point.v) / camera.pixelsPerMetre + frame.apronY * camera.sine) / camera.cosine)
+                }
+                val setting = jewels.emerald("apron.$side.corner_emerald.$sign",
+                    sideChairNativePoint(centre.x, abs(centre.y), centre.z), jewels.emerald * 1.12, teardrop = true)
+                if (side < 0) reflectSetting(setting, null)
+            }
+        }
+    }
+
+    private suspend fun sideApronJewellery(side: Int) {
+        val count = pearlCount(frame.depth)
+        val pearls = List(count) { index ->
+            val y = -frame.depth / 2.0 + frame.depth * index / (count - 1)
+            sideChairNativePoint(side * (frame.sideOuterX(y) + .002), y, frame.top + frame.mouldingRadius)
+        }
+        val beads = ornaments.pearls(variant, "apron.side.$side.pearl_top", pearls, jewels.pearlDiameter / 2.0)
+        art.topology.finishClosed(beads, sideChairClosedMeshFinish)
+        val camera = reliefs.sideCamera
+        val yaw = -side * PI / 2.0 - atan((frame.width - frame.rearWidth) / (2.0 * frame.depth))
+        for ((index, mark) in camera.emeralds.withIndex()) {
+            val y = (camera.principalX - mark.u) / camera.pixelsPerMetre
+            val x = -frame.sideSupportX(y) - jewels.sideGemLift
+            val z = ((camera.principalY - mark.v) / camera.pixelsPerMetre - x * camera.sine) / camera.cosine
+            val centre = sideChairNativePoint(-side * x, y, z)
+            val setting = jewels.emerald("apron.side.$side.corner_emerald.$index", sideChairOrigin, jewels.emerald * 1.12, teardrop = true)
+            jewels.align(setting, centre, yaw)
+        }
+    }
+
+    private suspend fun reflectSetting(setting: SideChairGemParts, plane: RoyalSideChairFrame?) {
+        ornaments.reflect(setting.stone, plane)
+        ornaments.reflect(setting.cup, plane)
+        ornaments.reflect(setting.bezel, plane, NativeTubeSpline.AutoBezier)
+    }
+
+    /** Space the discrete beads by true accumulated length along the closed raked guide. */
+    private fun closedPearlCentres(path: List<Vec3>): List<Vec3> {
+        val knots = DoubleArray(path.size + 1)
+        for (index in path.indices) {
+            knots[index + 1] = knots[index] + sideChairChord(path[index], path[(index + 1) % path.size])
+        }
+        val total = knots.last()
+        val count = pearlCount(total)
+        var span = 0
+        return List(count) { index ->
+            val distance = index * total / count
+            while (knots[span + 1] < distance) span++
+            val t = ((distance - knots[span]) / (knots[span + 1] - knots[span])).toFloat()
+            val a = path[span]
+            val b = path[(span + 1) % path.size]
+            val left = 1.0f - t
+            sideChairNativePoint(
+                (a.x.toFloat() * left + b.x.toFloat() * t).toDouble(),
+                (a.y.toFloat() * left + b.y.toFloat() * t).toDouble(),
+                (a.z.toFloat() * left + b.z.toFloat() * t).toDouble(),
+            )
+        }
+    }
+
+    private fun pearlCount(span: Double): Int {
+        require(jewels.pearlPitch > 0.0)
+        return maxOf(3, (span / jewels.pearlPitch).toInt())
+    }
+
+    private fun pixel(row: LargeSequence<FiniteScalar>) = SideChairProfilePoint(row[0L].value, row[1L].value)
+
+    private fun sourcePixel(origin: ConfigurationRecord, field: SchemaField<LargeSequence<FiniteScalar>>): String =
+        (0..1).joinToString(", ", "[", "]") { index ->
+            when (val selected = origin.sourceNumber(field, FieldPath.of(listOf(index.toString())))) {
+                is Presence.Present -> selected.value.numeral
+                Presence.Missing -> error("The accepted crown petal must retain its authored pixel numeral.")
+            }
+        }
+}

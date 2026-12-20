@@ -1,0 +1,231 @@
+package artwork.thenali.models.carpet
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal val carpetSpace = CoordinateSpaceId("world")
+
+/** One indexed physical carpet shape before its native materials and attributes are assigned. */
+internal class CarpetMesh(
+    val vertexCount: Long,
+    val faceCount: Long,
+    val position: (Long) -> Vec3,
+    val polygon: (Long) -> List<Int>,
+    val slot: (Long) -> Int,
+    val uv: (Long, Int, Int) -> UV2,
+    val smooth: Boolean,
+) {
+    /**
+     * Stores the authored positions, polygons and flattened corner UVs in the SDK's owned mesh
+     * channels. UVs are attached to loop ordinals so a rolled seam may use two values at one vertex.
+     */
+    fun capture(storage: OwnedBufferStore, pointScalars: Map<String, (Long) -> Double> = emptyMap()): MeshData {
+        val count = Math.toIntExact(faceCount)
+        val channels = pointScalars.entries.toList()
+        return storage.capacity.reserve("resident", Math.multiplyExact(faceCount + 1L, Long.SIZE_BYTES.toLong())).use {
+            val starts = LongArray(count + 1)
+            for (face in 0 until count) {
+                storage.checkActive()
+                starts[face + 1] = Math.addExact(starts[face], polygon(face.toLong()).size.toLong())
+            }
+            val shade = if (smooth) FaceShade.Smooth else FaceShade.Flat
+            val loops = LargeSequence.borrowed(starts.last(), storage::checkActive) { index ->
+                val found = starts.binarySearch(index)
+                val face = if (found >= 0) found else -found - 2
+                val corner = Math.toIntExact(index - starts[face])
+                uv(face.toLong(), corner, polygon(face.toLong())[corner])
+            }
+            meshData(storage, carpetSpace) {
+                vertices(vertexCount) { index ->
+                    val point = position(index)
+                    Point3(carpetSpace, Length.meters(point.x), Length.meters(point.y), Length.meters(point.z))
+                }
+                edges(0L) { error("The source supplies polygon edges through its ordered loops.") }
+                faces(faceCount) { index -> Face(polygon(index), slot(index), shade) }
+                uvMaps(1L) { UVMap(NativeId("metric-uv"), loops, NativeName("metric UV metres")) }
+                attributes(channels.size.toLong()) { index ->
+                    val (name, valueAt) = channels[Math.toIntExact(index)]
+                    val nativeName = NativeName(name)
+                    TypedAttribute(nativeName, AttributeDomain.POINT,
+                        AttributeValues.Scalars(LargeSequence.borrowed(vertexCount, storage::checkActive, valueAt)),
+                        nativeAlias = nativeName)
+                }
+            }
+        }
+    }
+}
+
+/** NumPy-style evenly spaced values with the final endpoint pinned to the authored stop. */
+internal fun carpetSpacing(first: Double, last: Double, count: Int, index: Int): Double =
+    if (index == count - 1) last else first + index * ((last - first) / (count - 1))
+
+/**
+ * Builds the closed continuous carrier with exactly two complete vertex grids and a separate
+ * intermediate ring marking the real pile/backing boundary. The pile owns the top and upper
+ * side faces, and the backing owns the bottom and lower side faces.
+ */
+internal fun carpetCarrier(surface: CarpetSurface, across: Int, backing: Double): CarpetMesh {
+    val stride = Math.addExact(across, 1)
+    val intervals = surface.rows - 1
+    val verticesPerSide = Math.multiplyExact(surface.rows, stride)
+    val facesPerSide = across.toLong() * intervals
+    val widths = DoubleArray(surface.rows) { surface.width(surface.station(it)) }
+    val boundary = buildList {
+        for (column in 0..across) add(column)
+        for (row in 1..intervals) add(row * stride + across)
+        for (column in across - 1 downTo 0) add(intervals * stride + column)
+        for (row in intervals - 1 downTo 1) add(row * stride)
+    }
+
+    /** All three rings reuse the same developed UV at their paired grid points. */
+    fun developed(index: Int): UV2 {
+        val vertex = if (index >= 2 * verticesPerSide) boundary[index - 2 * verticesPerSide] else index % verticesPerSide
+        val row = vertex / stride
+        val column = vertex % stride
+        return UV2(carpetSpacing(-0.5, 0.5, stride, column) * widths[row], surface.station(row))
+    }
+
+    /** Preserve each side's original row-major quad order and retain the layered perimeter. */
+    fun face(index: Long): List<Int> {
+        if (index < 2 * facesPerSide) {
+            val side = (index / facesPerSide).toInt()
+            val local = (index % facesPerSide).toInt()
+            val a = side * verticesPerSide + local / across * stride + local % across
+            val top = listOf(a, a + 1, a + stride + 1, a + stride)
+            return if (side == 0) top else top.asReversed()
+        }
+        val side = (index - 2 * facesPerSide).toInt()
+        val edge = side / 2
+        val next = (edge + 1) % boundary.size
+        val a = boundary[edge]
+        val b = boundary[next]
+        val aMid = 2 * verticesPerSide + edge
+        val bMid = 2 * verticesPerSide + next
+        // Oppose the adjacent sheet edges. The source's exterior normal pass makes the same sides outward.
+        return if (side % 2 == 0) listOf(b, a, aMid, bMid)
+        else listOf(bMid, aMid, a + verticesPerSide, b + verticesPerSide)
+    }
+
+    return CarpetMesh(2L * verticesPerSide + boundary.size, 2 * facesPerSide + 2L * boundary.size,
+        position = { index ->
+            val uv = developed(Math.toIntExact(index))
+            val offset = when {
+                index < verticesPerSide -> surface.half
+                index < 2L * verticesPerSide -> -surface.half
+                else -> -surface.half + backing
+            }
+            surface.point(uv.u, uv.v, offset)
+        }, polygon = ::face, slot = { index ->
+            if (index < 2 * facesPerSide) (index / facesPerSide).toInt()
+            else ((index - 2 * facesPerSide) % 2).toInt()
+        }, uv = { _, _, vertex -> developed(vertex) }, smooth = true)
+}
+
+/** A rounded binding station carries its traced centre and its original two section axes. */
+internal data class CarpetBindingFrame(val centre: Vec3, val across: Vec3, val normal: Vec3)
+
+/**
+ * Builds one closed roll with the measured ring segments, cumulative centreline UV length,
+ * and the original full-ring UV continuation along the seam.
+ */
+internal fun carpetRoll(frames: List<CarpetBindingFrame>, radius: Double, segments: Int): CarpetMesh {
+    require(frames.size >= 2 && radius > 0.0 && segments >= 3)
+    val ringPitch = 2.0 * radius * sin(PI / segments)
+    val stations = DoubleArray(frames.size)
+    for (index in 1 until frames.size) {
+        val delta = frames[index].centre - frames[index - 1].centre
+        stations[index] = stations[index - 1] + sqrt(delta.dot(delta))
+    }
+    val sideFaces = (frames.size - 1L) * segments
+    val first = frames.first()
+    // Orient the same authored pipe topology along the centreline, as in the source exterior pass.
+    val reverse = first.across.cross(first.normal).dot(frames[1].centre - first.centre) < 0.0
+    fun polygon(index: Long): List<Int> {
+        if (index == sideFaces) return (0 until segments).reversed().toList()
+        if (index == sideFaces + 1L) return (0 until segments).map { (frames.size - 1) * segments + it }
+        val row = (index / segments).toInt()
+        val slot = (index % segments).toInt()
+        val a = row * segments + slot
+        val b = row * segments + (slot + 1) % segments
+        return listOf(a, b, b + segments, a + segments)
+    }
+    return CarpetMesh(frames.size.toLong() * segments, sideFaces + 2,
+        position = { index ->
+            val frame = frames[(index / segments).toInt()]
+            val theta = 2.0 * PI * (index % segments) / segments
+            frame.centre + (frame.across * cos(theta) + frame.normal * sin(theta)) * radius
+        }, polygon = { index -> polygon(index).let { if (reverse) it.asReversed() else it } }, slot = { 0 },
+        uv = { face, _, vertex ->
+            val slot = vertex % segments
+            val seam = face >= sideFaces || face % segments == (segments - 1).toLong()
+            val u = if (slot == 0 && seam) segments * ringPitch else slot * ringPitch
+            UV2(u, stations[vertex / segments])
+        }, smooth = true)
+}
+
+/**
+ * Builds the closed sewn strip as two adjacent rows of developed UVs with real bottom
+ * and top layers. The caller supplies the original narrow edge or end coordinates.
+ */
+internal fun carpetStrip(
+    surface: CarpetSurface,
+    coordinates: List<Pair<UV2, UV2>>,
+    bottom: Double,
+    top: Double,
+): CarpetMesh {
+    val rows = coordinates.size
+    require(rows >= 2 && bottom < top)
+    val half = rows * 2
+    val panels = (rows - 1).toLong()
+    val boundary = buildList {
+        add(0)
+        add(1)
+        for (row in 1 until rows) add(row * 2 + 1)
+        add(2 * (rows - 1))
+        for (row in rows - 2 downTo 1) add(row * 2)
+    }
+    fun uv(index: Int): UV2 {
+        val row = index % half / 2
+        return if (index % 2 == 0) coordinates[row].first else coordinates[row].second
+    }
+    val a = uv(0)
+    val b = uv(1)
+    val next = uv(2)
+    val reverse = (b.u - a.u) * (next.v - a.v) - (b.v - a.v) * (next.u - a.u) < 0.0
+    fun polygon(index: Long): List<Int> {
+        if (index < panels * 2) {
+            val side = (index / panels).toInt()
+            val a = side * half + (index % panels).toInt() * 2
+            val face = listOf(a, a + 1, a + 3, a + 2)
+            return if (side == 0) face.asReversed() else face
+        }
+        val edge = (index - 2 * panels).toInt()
+        val a = boundary[edge]
+        val b = boundary[(edge + 1) % boundary.size]
+        return listOf(a, b, b + half, a + half)
+    }
+    return CarpetMesh(2L * half, 2 * panels + boundary.size, position = { index ->
+        val uv = uv(Math.toIntExact(index))
+        surface.point(uv.u, uv.v, surface.half + if (index < half) bottom else top)
+    }, polygon = { index -> polygon(index).let { if (reverse) it.asReversed() else it } },
+        slot = { 0 }, uv = { _, _, vertex -> uv(vertex) }, smooth = true)
+}

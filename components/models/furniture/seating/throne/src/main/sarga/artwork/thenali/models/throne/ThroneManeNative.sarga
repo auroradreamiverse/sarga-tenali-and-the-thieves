@@ -1,0 +1,244 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal typealias ThroneBlenderObjectRef = BlenderScriptRef<BlenderScriptValue.Object>
+
+/**
+ * Fit the strand controls in Blender so every physical contact and nearest
+ * point uses the actual carved skin. Keep the initial metric UV before
+ * reshaping the two swept skins into the rounded, grooved mane.
+ */
+internal class ThroneManeNative(private val native: ThroneNativeApi, private val finishAttribute: String) {
+    fun front(head: ThroneBlenderObjectRef, target: ThroneBlenderObjectRef, traces: List<ThroneFrontManeTrace>,
+        sweep: ThroneManeSweep, originY: Double, fallback: Double, rootLimit: Double, embed: Double,
+        sourceGuide: Long, mirrorSide: Long) = with(native) {
+        ThroneFaceNative(this).updateView()
+        val path = list()
+        val contact = list(number(0.0), number(0.0), number(0.0))
+        val lastDepth = list(number(0.0))
+        val hits = list(integer(0L))
+        val ray = vector(Vec3(0.0, -1.0, 0.0))
+        val controls = tuple(*traces.map { (guide, ease, lift) ->
+            tuple(number(guide.x), number(guide.y), number(guide.z), number(ease), number(lift))
+        }.toTypedArray())
+        val indexed = builtin(BlenderScriptApiBuiltin.List, controls)
+        val stations = builtin(BlenderScriptApiBuiltin.Range, integer(traces.size.toLong()))
+        plan.forEachApi(origin, stations) { station ->
+            val control = item(indexed, ref(station))
+            val xGuide = item(control, 0)
+            val zGuide = item(control, 2)
+            val point = list(ref(xGuide), ref(item(lastDepth, 0)), ref(zGuide))
+            val from = vector(ref(xGuide), number(originY), ref(zGuide))
+            val sample = call(head, "ray_cast", ref(from), ref(ray), keywords = mapOf("distance" to number(4.0)))
+            val hit = item(sample, 0)
+            whenApi(origin, hit) {
+                val where = item(sample, 1)
+                set(point, integer(1L), ref(item(where, 1)))
+                set(hits, integer(0L), ref(call(item(hits, 0), "__add__", integer(1L))))
+                whenApi(origin, call(station, "__eq__", integer(0L))) {
+                    for (axis in 0..2) set(contact, integer(axis.toLong()), ref(item(where, axis)))
+                }
+            }
+            val first = call(station, "__eq__", integer(0L))
+            whenApi(origin, call(first, "__and__", ref(call(hit, "__eq__", bool(false))))) {
+                val nearest = call(head, "closest_point_on_mesh", ref(vector(ref(xGuide), number(fallback), ref(zGuide))))
+                requireApi(origin, item(nearest, 0), "Front mane root requires actual cranial contact")
+                val where = item(nearest, 1)
+                val u = call(item(where, 0), "__sub__", ref(xGuide))
+                val v = call(item(where, 2), "__sub__", ref(zGuide))
+                val distance = call(call(u, "__mul__", ref(u)), "__add__", ref(call(v, "__mul__", ref(v))))
+                requireApi(origin, call(distance, "__le__", number(rootLimit * rootLimit)), "Front mane root is outside its measured contact range")
+                for (axis in 0..2) {
+                    set(point, integer(axis.toLong()), ref(item(where, axis)))
+                    set(contact, integer(axis.toLong()), ref(item(where, axis)))
+                }
+            }
+            val actual = item(point, 1)
+            set(lastDepth, integer(0L), ref(actual))
+            val rootY = item(contact, 1)
+            val transition = call(call(item(control, 1), "__sub__", ref(rootY)), "__mul__", ref(item(control, 3)))
+            val authored = call(rootY, "__add__", ref(transition))
+            val y = builtin(BlenderScriptApiBuiltin.Max, ref(actual), ref(authored))
+            val inset = call(y, "__sub__", number(embed))
+            val tip = call(inset, "__add__", ref(item(control, 4)))
+            val centre = vector(ref(item(point, 0)), ref(tip), ref(item(point, 2)))
+            call(path, "append", ref(centre))
+        }
+
+        meshFromSweep(target, path, sweep)
+        set(target, text("prototype_mane_root_surface_contact_xyz_m"), ref(contact))
+        set(target, text("prototype_mane_root_embed_m"), number(embed))
+        set(target, text("actual_mane_cross_section_samples"), integer(sweep.across.toLong() + 1L))
+        set(target, text("actual_mane_surface_hit_count"), ref(item(hits, 0)))
+        set(target, text("source_guide_index"), integer(sourceGuide))
+        set(target, text("source_guide_mirror_side"), integer(mirrorSide))
+    }
+
+    /** Recast a missed projected rear guide from the nearest actual surface normal, as in the source. */
+    fun rear(head: ThroneBlenderObjectRef, target: ThroneBlenderObjectRef, traces: List<ThroneRearManeTrace>,
+        sweep: ThroneManeSweep, projection: Double, hitFraction: Double) = with(native) {
+        ThroneFaceNative(this).updateView()
+        val path = list()
+        val contact = list(number(0.0), number(0.0), number(0.0))
+        val hits = list(integer(0L))
+        val controls = tuple(*traces.map { (guide, normal, lift) ->
+            tuple(tuple(number(guide.x), number(guide.y), number(guide.z)),
+                tuple(number(normal.x), number(normal.y), number(normal.z)), number(lift))
+        }.toTypedArray())
+        val indexed = builtin(BlenderScriptApiBuiltin.List, controls)
+        val stations = builtin(BlenderScriptApiBuiltin.Range, integer(traces.size.toLong()))
+        plan.forEachApi(origin, stations) { station ->
+            val control = item(indexed, ref(station))
+            val guide = item(control, 0)
+            val hint = item(control, 1)
+            val point = vector(ref(item(guide, 0)), ref(item(guide, 1)), ref(item(guide, 2)))
+            val outward = vector(ref(item(hint, 0)), ref(item(hint, 1)), ref(item(hint, 2)))
+            val state = list(ref(point), ref(outward), bool(false))
+            val ray = rearRay(head, point, outward, projection)
+            whenApi(origin, item(ray, 0)) { admitRearHit(state, ray) }
+            whenApi(origin, call(item(state, 2), "__eq__", bool(false))) {
+                val nearest = call(head, "closest_point_on_mesh", ref(point))
+                requireApi(origin, item(nearest, 0), "Rear mane requires a real cranium or neck contact")
+                val closest = item(nearest, 1)
+                val delta = call(closest, "__sub__", ref(point))
+                requireApi(origin, call(read(delta, "length"), "__le__", number(projection)), "Rear mane root is not local to the cranium")
+                val normal = call(item(nearest, 2), "normalized")
+                set(state, integer(1L), ref(normal))
+                val recast = rearRay(head, closest, normal, projection)
+                whenApi(origin, item(recast, 0)) { admitRearHit(state, recast) }
+            }
+            whenApi(origin, item(state, 2)) {
+                set(hits, integer(0L), ref(call(item(hits, 0), "__add__", integer(1L))))
+            }
+            val surface = item(state, 0)
+            whenApi(origin, call(station, "__eq__", integer(0L))) {
+                for (axis in 0..2) set(contact, integer(axis.toLong()), ref(item(surface, axis)))
+            }
+            val lift = call(item(state, 1), "__mul__", ref(item(control, 2)))
+            call(path, "append", ref(call(surface, "__add__", ref(lift))))
+        }
+        plan.requireApi(origin, call(item(hits, 0), "__ge__", integer(ceil(traces.size * hitFraction).toLong())),
+            "Rear mane does not have enough actual cranial ray support")
+        meshFromSweep(target, path, sweep)
+        set(target, text("actual_rear_cranium_ray_hits"), ref(item(hits, 0)))
+        set(target, text("actual_closed_layered_mane"), bool(true))
+        set(target, text("prototype_rear_mane_root_surface_contact_xyz_m"), ref(contact))
+        set(target, text("actual_rear_mane_cross_section_samples"), integer(sweep.across.toLong() + 1L))
+    }
+
+    private fun ThroneNativeApi.rearRay(head: ThroneBlenderObjectRef, point: BlenderScriptRef<*>, normal: BlenderScriptRef<*>,
+        distance: Double): BlenderScriptRef<*> {
+        val offset = call(normal, "__mul__", number(distance))
+        val start = call(point, "__add__", ref(offset))
+        val inward = call(normal, "__neg__")
+        return call(head, "ray_cast", ref(start), ref(inward), keywords = mapOf("distance" to number(2.0 * distance)))
+    }
+
+    private fun ThroneNativeApi.admitRearHit(state: BlenderScriptRef<*>, hit: BlenderScriptRef<*>) {
+        set(state, integer(0L), ref(item(hit, 1)))
+        set(state, integer(1L), ref(call(item(hit, 2), "normalized")))
+        set(state, integer(2L), bool(true))
+    }
+
+    /**
+     * Reuse the same native swept profile and UV chart as the authored locks.
+     * Each row's measured taper and each column's rounded shape are immutable
+     * scalars. Keep the outer groove and patina on the front skin only.
+     */
+    private fun ThroneNativeApi.meshFromSweep(target: ThroneBlenderObjectRef, path: BlenderScriptRef<*>, sweep: ThroneManeSweep) {
+        val data = mesh(target)
+        val base = list()
+        val rounded = list()
+        val weights = list()
+        val rowCount = sweep.widths.size
+        val rows = list(*sweep.widths.mapIndexed { station, width ->
+            val t = station.toDouble() / (rowCount - 1)
+            val sine = sin(PI * t)
+            val depth = sweep.depth * (sweep.minimumTipDepth + (1.0 - sweep.minimumTipDepth) * sine.pow(0.55))
+            tuple(number(width), number(depth), number(sine), number(sine.pow(0.35)))
+        }.toTypedArray())
+        val columns = list(*(0..sweep.across).map { column ->
+            val u = -1.0 + 2.0 * column / sweep.across
+            val edge = 1.0 - u * u
+            val cosine = cos(PI * sweep.grooves * u)
+            tuple(number(u), number(1.0 - 0.85 * abs(u)), number(0.15 + 0.85 * sqrt(maxOf(0.0, edge))),
+                number(sweep.grooveDepth * cosine * edge), number(maxOf(0.0, -cosine).pow(4.0)), number(edge))
+        }.toTypedArray())
+        val hint = vector(sweep.normal)
+        val initialNormal = call(hint, "normalized")
+        val stations = builtin(BlenderScriptApiBuiltin.Range, integer(rowCount.toLong()))
+        val width = builtin(BlenderScriptApiBuiltin.Range, integer(sweep.across.toLong() + 1L))
+        for (face in listOf(1, -1)) {
+            plan.forEachApi(origin, stations) { station ->
+                val lower = builtin(BlenderScriptApiBuiltin.Max, integer(0L), ref(call(station, "__sub__", integer(1L))))
+                val upper = builtin(BlenderScriptApiBuiltin.Min, integer(rowCount.toLong() - 1L),
+                    ref(call(station, "__add__", integer(1L))))
+                val point = item(path, ref(station))
+                val delta = call(item(path, ref(upper)), "__sub__", ref(item(path, ref(lower))))
+                val tangent = call(delta, "normalized")
+                val initialSide = call(call(tangent, "cross", ref(initialNormal)), "normalized")
+                val initialOut = call(call(initialSide, "cross", ref(tangent)), "normalized")
+                val finalSide = call(call(tangent, "cross", ref(hint)), "normalized")
+                val finalOut = call(call(finalSide, "cross", ref(tangent)), "normalized")
+                val row = item(rows, ref(station))
+                forEachApi(origin, width) { ordinal ->
+                    val col = item(columns, ref(ordinal))
+                    val u = item(col, 0)
+                    val initialDepth = call(item(col, 1), "__mul__", number(face * sweep.depth))
+                    val first = sweepPoint(point, initialSide, initialOut, item(row, 0), u, initialDepth)
+                    call(base, "append", ref(first))
+
+                    val shell = call(item(row, 1), "__mul__", ref(item(col, 2)))
+                    val signed = call(shell, "__mul__", number(face.toDouble()))
+                    val offset = if (face < 0) signed else {
+                        val groove = call(item(col, 3), "__mul__", ref(item(row, 2)))
+                        call(signed, "__add__", ref(groove))
+                    }
+                    val replacement = sweepPoint(point, finalSide, finalOut, item(row, 0), u, offset)
+                    call(rounded, "extend", ref(replacement))
+                    sweep.patina?.let { gain ->
+                        val value = if (face < 0) number(0.0) else {
+                            val contrast = call(item(col, 4), "__mul__", number(gain))
+                            val lateral = call(contrast, "__mul__", ref(item(col, 5)))
+                            ref(call(lateral, "__mul__", ref(item(row, 3))))
+                        }
+                        call(weights, "append", value)
+                    }
+                }
+            }
+        }
+        val topology = throneSweepFaces(rowCount, sweep.across).map { polygon ->
+            tuple(*polygon.map { integer(it.toLong()) }.toTypedArray())
+        }
+        call(data, "from_pydata", ref(base), tuple(), tuple(*topology.toTypedArray()))
+        call(data, "update")
+        initialMetricUv(data)
+        plan.forEachApi(origin, read(data, "polygons")) { polygon -> write(polygon, "use_smooth", bool(true)) }
+        call(read(data, "vertices"), "foreach_set", text("co"), ref(rounded))
+        sweep.patina?.let {
+            val attributes = read(data, "attributes")
+            val channel = call(attributes, "new", text(finishAttribute), text("FLOAT"), text("POINT"))
+            call(read(channel, "data"), "foreach_set", text("value"), ref(weights))
+        }
+        call(data, "update")
+    }
+
+    private fun ThroneNativeApi.sweepPoint(point: BlenderScriptRef<*>, side: BlenderScriptRef<*>, outward: BlenderScriptRef<*>,
+        width: BlenderScriptRef<*>, u: BlenderScriptRef<*>, depth: BlenderScriptRef<*>): BlenderScriptRef<*> {
+        val spread = call(call(side, "__mul__", ref(width)), "__mul__", ref(u))
+        val across = call(spread, "__truediv__", number(2.0))
+        val rise = call(outward, "__mul__", ref(depth))
+        return call(call(point, "__add__", ref(across)), "__add__", ref(rise))
+    }
+}

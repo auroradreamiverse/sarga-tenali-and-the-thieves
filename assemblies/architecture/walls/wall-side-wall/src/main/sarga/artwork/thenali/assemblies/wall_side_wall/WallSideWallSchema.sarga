@@ -1,0 +1,139 @@
+package artwork.thenali.assemblies.wall_side_wall
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ObservedRecordDescriptor
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+private val pair = ListType(metres, minimum = 2L, maximum = 2L)
+private val vector = ListType(metres, minimum = 3L, maximum = 3L)
+private val centres = ListType(metres, minimum = 2L)
+private val profile = ListType(pair, minimum = 1L)
+
+/** The assembly's placement groups, opening counts and civil contact elevations come from one original document. */
+class WallSideWallSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val contacts = values.scope("contacts")
+    private val assembled = values.scope("assembled_contacts")
+    private val sourceType = RecordType(SideWallSource::class)
+    private val instanceType = RecordType(SideWallInstance::class)
+
+    val name = values.required("name", StringType(1L))
+    val entity = values.required("entity_id", StringType(1L))
+    val sources = values.required("input_bindings", ListType(sourceType, minimum = 7L, maximum = 7L))
+    val sourceKeys get() = sourceType.schema
+    val shell = values.required("shell_instance", instanceType)
+    val windows = values.required("window_instances", ListType(instanceType, minimum = 1L))
+    val murals = values.required("mural_instances", ListType(instanceType, minimum = 1L))
+    val frieze = values.required("frieze_instance", instanceType)
+    val trim = values.required("trim_instance", instanceType)
+    val instanceKeys get() = instanceType.schema
+
+    val expectedChildren = values.required("expected_child_count", IntegerType(minimum = 1L))
+    val slotCount = values.required("slot_count", IntegerType(minimum = 1L))
+    val muralCount = values.required("mural_panel_count", IntegerType(minimum = 1L))
+    val medallionCount = values.required("medallion_count", IntegerType(minimum = 1L))
+    val tolerance = values.required("interface_tolerance_m", metres)
+    val floor = contacts.required("floor_z_m", metres)
+    val roof = contacts.required("roof_z_m", metres)
+    val front = contacts.required("front_join_u_m", metres)
+    val rear = contacts.required("rear_join_u_m", metres)
+    val friezeTop = assembled.required("frieze_top_to_trim_guard_z_m", metres)
+    val muralBottom = assembled.required("mural_bottom_z_m", metres)
+
+    val shellGeometry = ObservedRecordDescriptor(SideWallShellGeometry::class)
+    val windowGeometry = ObservedRecordDescriptor(SideWallWindowGeometry::class)
+    val muralGeometry = ObservedRecordDescriptor(SideWallMuralGeometry::class)
+    val friezeGeometry = ObservedRecordDescriptor(SideWallFriezeGeometry::class)
+    val trimGeometry = ObservedRecordDescriptor(SideWallTrimGeometry::class)
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata(
+            "axes", "child_rule", "inward_normal_xyz", "mount_register_z_range_m", "origin_xyz_m",
+            "placement_rule", "source_measurement_attachment_sha256", "source_png_sha256", "window_rebate_contract",
+        )
+        assembled.metadata("mural_top_to_frieze_bottom_z_m", "rule")
+        constructionValues("values")
+    }
+}
+
+/** A child is selected by its exact component revision, output port and saved collection entity. */
+class SideWallSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+}
+
+/** Windows and murals have authored IDs, while the three single-piece mounts have fixed role names. */
+class SideWallInstance : ConfigurationSchema() {
+    val id = optional("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val translation = required("translation_xyz_m", vector)
+    val rotation = required("rotation_xyz_deg", ListType(AngleType(AngleUnit.DEGREE, precision), minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L))
+}
+
+/** Read the original shell opening centres and the matching civil support profiles. */
+class SideWallShellGeometry : ConfigurationSchema() {
+    private val openingType = RecordType(SideWallOpening::class)
+    val length = required("length_m", metres)
+    val pilasters = required("pilaster_centres_u_m", centres)
+    val panel = required("pilaster_panel_yz_profile_m", profile)
+    val body = required("pilaster_body_yz_profile_m", profile)
+    val openings = required("openings", ListType(openingType, minimum = 1L))
+    val openingKeys get() = openingType.schema
+}
+
+/** Each architectural opening retains its exact handed height and rough width. */
+class SideWallOpening : ConfigurationSchema() {
+    val variant = required("variant", StringType(1L))
+    val centre = required("centre_xyz_m", vector)
+    val rough = required("rough_width_height_m", pair)
+
+    init {
+        metadata("id", "rough_z_range_m", "u_centre_m")
+    }
+}
+
+/** The saved window family keeps one aperture measure and one insertion elevation per variant. */
+class SideWallWindowGeometry : ConfigurationSchema() {
+    private val kinds = listOf("lower", "clerestory", "upper")
+    val rough = kinds.associateWith { scope("variants.$it").required("rough_width_height_m", pair) }
+    val centreZ = kinds.associateWith { scope("variants.$it").required("centre_z_m", metres) }
+}
+
+/** The original mural width and height are used without trimming or scaling the saved image. */
+class SideWallMuralGeometry : ConfigurationSchema() {
+    val width = required("width_m", metres)
+    val height = required("height_m", metres)
+}
+
+/** The original frieze span, medallion count and vertical contacts survive composition. */
+class SideWallFriezeGeometry : ConfigurationSchema() {
+    val length = required("length_m", metres)
+    val count = required("medallion_count", IntegerType(minimum = 1L))
+    val z = required("z_range_m", pair)
+}
+
+/** Decorative pilasters must share the civil registration and meet the shell at the actual back plane. */
+class SideWallTrimGeometry : ConfigurationSchema() {
+    val length = required("length_m", metres)
+    val pilasters = required("pilaster_centres_u_m", centres)
+    val mask = required("shaft_outer_halfwidth_m", metres)
+    val back = required("pilaster_back_y_m", metres)
+    val mount = required("wall_mount_offset_y_m", metres)
+}

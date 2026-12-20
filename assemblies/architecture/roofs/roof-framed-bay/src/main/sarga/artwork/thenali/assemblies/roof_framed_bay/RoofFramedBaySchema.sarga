@@ -1,0 +1,79 @@
+package artwork.thenali.assemblies.roof_framed_bay
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+
+/** One measured roof assembly contains four ordered variants and their shared source inventory. */
+class RoofFramedBaySchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val bindingType = RecordType(FramedBaySource::class)
+    private val variantType = RecordType(FramedBayVariant::class)
+    private val referenceType = RecordType(FramedBayReference::class)
+
+    val bindings = values.required("input_bindings", ListType(bindingType, minimum = 18L, maximum = 18L))
+    val bindingKeys get() = bindingType.schema
+    val variants = values.required("variants", ListType(variantType, minimum = 4L, maximum = 4L))
+    val variantKeys get() = variantType.schema
+    val references = values.required("source_references", ListType(referenceType, minimum = 5L, maximum = 5L))
+    val referenceKeys get() = referenceType.schema
+    val boundsTolerance = values.required("bounds_tolerance_m", metres)
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata("geometry", "numeric_conventions", "saved_child_bundle_loading")
+        constructionValues("values")
+    }
+}
+
+/** A single reviewed saved collection retains its declared port, producer, revision and entity. */
+class FramedBaySource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+}
+
+/** The authored image pin is checked as an ordinary resource before native composition. */
+class FramedBayReference : ConfigurationSchema() {
+    val path = required("path", StringType(1L))
+    val digest = required("sha256", StringType(64L, 64L))
+}
+
+/** Each form retains its own pitch, expected bounds and twelve named child placements. */
+class FramedBayVariant : ConfigurationSchema() {
+    private val instanceType = RecordType(FramedBayInstance::class)
+
+    val name = required("name", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+    val bounds = required("bounds_xyz_m", ListType(ListType(metres, minimum = 2L, maximum = 2L), minimum = 3L, maximum = 3L))
+    val railOwnedLeafBlocks = required("rail_owned_leaf_blocks", IntegerType())
+    val instances = required("instances", ListType(instanceType, minimum = 12L, maximum = 12L))
+    val instanceKeys get() = instanceType.schema
+
+    init {
+        metadata("geometry_child_instances", "measurement_variant", "pitch_m")
+    }
+}
+
+/** Store a rigid copy's position, XYZ angles and unchanged native scale in the source numeric units. */
+class FramedBayInstance : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val position = required("position_xyz_m", ListType(metres, minimum = 3L, maximum = 3L))
+    val rotation = required("rotation_xyz_deg", ListType(AngleType(AngleUnit.DEGREE,
+        PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)), minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L))
+}

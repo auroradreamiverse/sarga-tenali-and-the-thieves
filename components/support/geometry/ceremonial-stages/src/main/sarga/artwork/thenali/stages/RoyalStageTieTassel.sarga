@@ -1,0 +1,277 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.ClothTieResult
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.MetricLatheStationSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.element
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.projectedMemberField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Source dimensions for the turned head, gathered skirt and single-thread curves. */
+class RoyalStageTasselGeometry : ConfigurationSchema() {
+    private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(
+        precision = NumericPrecision.Binary64, conversion = PrecisionConversion.AllowRounding,
+    ))
+    private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+    val drop = required("tassel_drop_m", metres)
+    val radius = required("tassel_radius_m", metres)
+    val headProfile = required("tassel_radius_height_profile_m", ListType(
+        ListType(metres, minimum = 2L, maximum = 2L), minimum = 7L, maximum = 7L,
+    ))
+    val skirtProfile = required("tassel_skirt_radius_height_fraction", ListType(
+        ListType(scalar, minimum = 2L, maximum = 2L), minimum = 5L, maximum = 5L,
+    ))
+    val threadCount = required("tassel_thread_count", IntegerType())
+    val threadRadius = required("tassel_thread_radius_m", metres)
+}
+
+/** One measured outer or inner tassel and its vertical offset from the fitted tie. */
+class RoyalStageTieTassel : ConfigurationSchema() {
+    private val type = RecordType(RoyalStageTasselGeometry::class)
+    internal val shape = type.schema
+    val placement = required("placement", StringType())
+    val hangingDrop = required("hanging_drop_m", LengthType(LengthUnit.METRE, PrecisionPolicy(
+        precision = NumericPrecision.Binary64, conversion = PrecisionConversion.AllowRounding,
+    )))
+    val geometry = required("geometry", type)
+}
+
+/** Declares both tassels per post, with the thread count taken from its original measured row. */
+class RoyalStageTieTasselRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    schema: RoyalStageTextileFields,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    internal class Tassel(val head: RoleFamily, val skirt: RoleFamily, val threads: List<RoleFamily>)
+
+    internal val posts = (0..3).map { post ->
+        listOf(-1, 1).associateWith { side ->
+            val name = "corner_curtain_0$post.tie_tassel_$side"
+            fun mesh(suffix: String) = roleFamily("$name.$suffix", constant(1L), indexBindings {
+                royalStageGeometryRole(namespace, componentId, componentVersion, constant("$name.$suffix"), "gilt")
+            })
+
+            // Either source row may occupy this side. Each family binds its own row's count.
+            val threads = (0L..1L).map { variant ->
+                val source = element(schema.textileGeometryTieTassels, variant)
+                val geometry = projectedMemberField(source, schema.tieTassel.geometry)
+                val count = from(projectedMemberField(geometry, schema.tieTassel.shape.threadCount))
+                register(roleFamily("$name.threads.$variant", count, indexBindings {
+                    val thread = indexedName(constant("$name.thread_"), indexValue(), minimumDigits = 2L)
+                    royalStageGeometryRole(namespace, componentId, componentVersion, thread, "gilt", "curve")
+                }))
+            }
+            Tassel(register(mesh("turned_head")), register(mesh("silken_skirt")), threads)
+        }
+    }
+}
+
+/**
+ * Places both measured lathe profiles at the curtain's selected tassel
+ * anchor. Each visible thread remains an editable open tube. The stage
+ * supplies the three original drape fractions and keeps the original gilt.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageTassel(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageTieTasselRoles.Tassel,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    shape: RoyalStageTasselGeometry,
+    geometry: ConfigurationRecord,
+    anchor: Point3,
+    variant: Int,
+) {
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    fun length(value: Length) = ArtistValues.literal(value, Types.length, registry, context)
+    fun point(value: Point3) = ArtistValues.literal(value, Types.point3, registry, context)
+    fun station(radius: Length, height: Length) = MetricLatheStationSpec(length(radius), length(height))
+
+    val centre = point(anchor)
+    val segments = measurements[schema.resolutionSmallSegments]
+    val head = geometry.get(shape.headProfile).mapValues { row -> station(row[0L], row[1L]) }
+    forms.metricLathe(MetricLatheSpec(centre, head, segments)).use {
+        create(it.withMaterial(gilt), roles.head.at(measurements, 0), collection)
+    }
+
+    val radius = geometry.get(shape.radius).inMeters()
+    val drop = geometry.get(shape.drop).inMeters()
+    val skirt = geometry.get(shape.skirtProfile).mapValues { row ->
+        station(Length.meters(radius * row[0L].value), Length.meters(-drop * row[1L].value))
+    }
+    forms.metricLathe(MetricLatheSpec(centre, skirt, segments)).use {
+        create(it.withMaterial(gilt), roles.skirt.at(measurements, 0), collection)
+    }
+
+    // Blender retains both intermediate vector products in binary32 before adding the anchor.
+    val count = geometry.get(shape.threadCount)
+    val threadRadius = length(geometry.get(shape.threadRadius))
+    val resolution = DescriptorRowAccess.value(measurements,
+        nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
+    for (ordinal in 0L until count) {
+        val angle = ordinal * 2.0 * PI / count
+        val x = cos(angle).toFloat() * radius.toFloat()
+        val y = sin(angle).toFloat() * radius.toFloat()
+        fun threadPoint(width: Float, height: Double): CurveTubePointSpec {
+            val position = Point3.meters(anchor.space,
+                (anchor.x.inMeters().toFloat() + x * width).toDouble(),
+                (anchor.y.inMeters().toFloat() + y * width).toDouble(),
+                (anchor.z.inMeters().toFloat() + (-drop * height).toFloat()).toDouble())
+            return CurveTubePointSpec(point(position))
+        }
+        val points = LargeSequence.of(threadPoint(.45f, .35), threadPoint(.80f, .55), threadPoint(1f, 1.0))
+        val tube = CurveTubeSpec(points, threadRadius, ArtistValues.literal(false), resolution,
+            ArtistValues.literal(NativeTubeSpline.Poly))
+        forms.curveTube(tube).use { create(it.withMaterial(gilt), roles.threads[variant].at(measurements, ordinal), collection) }
+    }
+}
+
+/**
+ * Places both tassels from the actual fitted knot, then attaches each cord
+ * to the closest horizontal point along the original closed tie. The
+ * measured margin keeps the connection inside the chosen tie segment.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageClothTassels(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageCornerCurtainRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    fittedTie: ClothTieResult,
+    post: Long,
+) {
+    val row = measurements[schema.cornerDrapeProfiles].value[post]
+    val drape = schema.drape
+    val sourceAxis = row.get(drape.axis)
+    val axis = unit(rounded(Vec3(sourceAxis[0L].value, sourceAxis[1L].value, sourceAxis[2L].value)))
+    val front = rounded(unit(Vec3(axis.y, -axis.x, 0.0)) * row.get(drape.tieFrontNormalSign).value.toFloat().toDouble())
+    val halfSpan = measurements[schema.textileGeometryTieBindingTasselHalfSpanM].value.inMeters()
+    val frontOffset = measurements[schema.textileGeometryTieBindingTasselFrontOffsetM].value.inMeters()
+    val postX = measurements[schema.columnCentresXyM].value[post][0L].inMeters()
+    val knot = nativePoint(fittedTie.knot)
+    val tie = fittedTie.path.points.mapValues(::nativePoint)
+    val variants = measurements[schema.textileGeometryTieTassels].value
+    val tassels = roles.tassels.posts[post.toInt()]
+    val shape = schema.tieTassel
+    val world = CoordinateSpaceId("world")
+    val local = CoordinateSpaceId("local")
+    val namespace = measurements[schema.entityNamespace].value
+    val postName = post.toString().padStart(2, '0')
+    val margin = measurements[schema.textileGeometryTieHangingCordTieEndpointEmbedM].value.inMeters()
+    val headEmbed = measurements[schema.textileGeometryTieHangingCordHeadEmbedM].value.inMeters().toFloat().toDouble()
+    val bow = measurements[schema.textileGeometryTieHangingCordForwardBowM].value.inMeters().toFloat().toDouble()
+    val middleFraction = measurements[schema.textileGeometryTieHangingCordMiddleFraction].value.value.toFloat()
+
+    for (index in 0L until variants.count) {
+        val variant = variants[index]
+        val side = Math.copySign(1.0, postX * axis.x).toInt() * (if (variant.get(shape.placement) == "outer") 1 else -1)
+        val drop = variant.get(shape.hangingDrop).inMeters().toFloat().toDouble()
+        val sideways = rounded(axis * (side * halfSpan).toFloat().toDouble())
+        val forward = rounded(front * frontOffset.toFloat().toDouble())
+        val anchor = rounded(rounded(rounded(knot + sideways) + forward) - Vec3(0.0, 0.0, drop))
+        buildRoyalStageTassel(collection, tassels.getValue(side), gilt, schema, shape.shape, variant.get(shape.geometry),
+            Point3.meters(local, anchor.x, anchor.y, anchor.z), index.toInt())
+
+        val attachment = tieAttachment(tie, anchor, margin)
+        val end = rounded(anchor - Vec3(0.0, 0.0, headEmbed))
+        fun mix(a: Double, b: Double) = (a.toFloat() * (1f - middleFraction) + b.toFloat() * middleFraction).toDouble()
+        val midpoint = rounded(Vec3(mix(attachment.x, end.x), mix(attachment.y, end.y), mix(attachment.z, end.z)) -
+            Vec3(0.0, bow, 0.0))
+        val path = LargeSequence.of(attachment, midpoint, end).mapValues { point -> Point3.meters(world, point.x, point.y, point.z) }
+        val cordRole = if (side < 0) roles.negativeTieCords else roles.positiveTieCords
+        val tasselHead = "$namespace.corner_curtain_$postName.tie_tassel_$side.turned_head"
+        buildRoyalStageTieHangingCord(collection, cordRole.at(measurements, post), gilt, schema, fittedTie, tasselHead, path)
+    }
+}
+
+/** Evaluates each source segment in order so equal attachment distances keep the first one. */
+private fun tieAttachment(tie: LargeSequence<Vec3>, anchor: Vec3, margin: Double): Vec3 {
+    var closest: Vec3? = null
+    var distance = Double.POSITIVE_INFINITY
+    for (index in tie.indices) {
+        val start = tie[index]
+        val end = tie[(index + 1L) % tie.count]
+        val span = rounded(end - start)
+        val dx = span.x.toFloat()
+        val dy = span.y.toFloat()
+        val horizontal = (dx * dx).toDouble() + (dy * dy).toDouble()
+        val offsetX = anchor.x.toFloat() - start.x.toFloat()
+        val offsetY = anchor.y.toFloat() - start.y.toFloat()
+        // mathutils returns double sums of float products for dot and squared-length queries.
+        val projection = if (horizontal == 0.0) 0.0 else {
+            val dot = (offsetX * dx).toDouble() + (offsetY * dy).toDouble()
+            (dot / horizontal).coerceIn(0.0, 1.0)
+        }
+        val dz = span.z.toFloat()
+        val length = sqrt(horizontal + (dz * dz).toDouble())
+        val clearance = if (length != 0.0) minOf(.49, margin / length) else 0.0
+        val fraction = projection.coerceIn(clearance, 1.0 - clearance).toFloat().toDouble()
+        val point = rounded(start + rounded(span * fraction))
+        val x = point.x.toFloat() - anchor.x.toFloat()
+        val y = point.y.toFloat() - anchor.y.toFloat()
+        val separation = sqrt((x * x).toDouble() + (y * y).toDouble())
+        if (separation < distance) {
+            distance = separation
+            closest = point
+        }
+    }
+    return requireNotNull(closest)
+}
+
+private fun nativePoint(point: Point3): Vec3 =
+    rounded(Vec3(point.x.inMeters(), point.y.inMeters(), point.z.inMeters()))
+
+private fun rounded(value: Vec3): Vec3 =
+    Vec3(value.x.toFloat().toDouble(), value.y.toFloat().toDouble(), value.z.toFloat().toDouble())
+
+private fun squaredLength(value: Vec3): Float {
+    val x = value.x.toFloat()
+    val y = value.y.toFloat()
+    val z = value.z.toFloat()
+    return x * x + y * y + z * z
+}
+
+private fun unit(value: Vec3): Vec3 {
+    val length = sqrt(squaredLength(value))
+    require(length > 0) { "A tassel direction must be nonzero" }
+    return rounded(value * (1f / length).toDouble())
+}

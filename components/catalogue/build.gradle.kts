@@ -1,6 +1,6 @@
-import aurora.dreamiverse.sarga.build.gradleplugin.dsl.GradleExtensions
-import aurora.dreamiverse.sarga.build.gradleplugin.dsl.GradleLibraries
-import aurora.dreamiverse.sarga.build.gradleplugin.dsl.TargetKind
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
 
 // Tentative SDK authoring; no build or native execution is claimed.
 plugins { id("aurora.dreamiverse.sarga") }
@@ -8,26 +8,26 @@ plugins { id("aurora.dreamiverse.sarga") }
 sarga {
     targets.register("components") {
         kind.set(TargetKind.LIBRARY)
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:entries:entry-door-portal", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:entries:entry-wall", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:entries:entry-walls", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:floors:floor", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:pillars:pillar", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:pillars:pillar-colonnade", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:pillars:pillar-lower-stone", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:pillars:pillar-upper-stone", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:pillars:pillar-wooden-shaft", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:roofs:roof-complete-ceiling", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:roofs:roof-framed-bay", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:walls:enclosure", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:walls:wall-side-wall", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:architecture:walls:wall-side-walls", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:furniture:ceremonial-stages:royal-stage-group", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:furniture:ceremonial-stages:stages-in-court", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:furniture:seating:honoured-seating", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:scenes:court:complete-assembly", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:scenes:court:furnished-assembly", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:assemblies:scenes:court:furnishings", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:entries:entry-door-portal", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:entries:entry-wall", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:entries:entry-walls", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:floors:floor", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:pillars:pillar", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:pillars:pillar-colonnade", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:pillars:pillar-lower-stone", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:pillars:pillar-upper-stone", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:pillars:pillar-wooden-shaft", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:roofs:roof-complete-ceiling", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:roofs:roof-framed-bay", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:walls:enclosure", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:walls:wall-side-wall", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:architecture:walls:wall-side-walls", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:furniture:ceremonial-stages:royal-stage-group", "components"))
+        apiLibraries.add(GradleLibraries.project(":scenes:royal-court:stages-in-court", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:furniture:seating:honoured-seating", "components"))
+        apiLibraries.add(GradleLibraries.project(":scenes:royal-court:complete-assembly", "components"))
+        apiLibraries.add(GradleLibraries.project(":scenes:royal-court:furnished-assembly", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:furniture:furnishings", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:lighting:lamp-oil-wick-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:metals:furnishing-metal-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:metals:gold-material", "components"))
@@ -50,14 +50,22 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:roof-painted-timber-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:roof-timber-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:wood-material", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:doors", "components"))
-        val doorHardware = GradleLibraries.project(":components:models:architecture:doors", "hardware")
+        val doorLeaf = GradleLibraries.project(":components:models:architecture:entries:door-leaf", "components")
+        apiLibraries.add(doorLeaf)
+        extensions.add(GradleExtensions.library(
+            doorLeaf, "artwork.thenali.entries.DoorLeafLibrary", "artwork.thenali.entry-door-leaf", "1.0.0",
+        ))
+        val doorHardware = GradleLibraries.project(":components:models:architecture:entries:door-hardware", "components")
         apiLibraries.add(doorHardware)
         extensions.add(GradleExtensions.library(
             doorHardware, "artwork.thenali.entries.DoorHardwareLibrary", "artwork.thenali.entry-door-hardware", "1.0.0",
         ))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-portal-frame", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-wall-shell", "components"))
+        val entryWallShell = GradleLibraries.project(":components:models:architecture:entries:entry-wall-shell", "components")
+        apiLibraries.add(entryWallShell)
+        extensions.add(GradleExtensions.library(
+            entryWallShell, "artwork.thenali.models.entry_wall_shell.EntryWallShellLibrary", "artwork.thenali.entry-wall-shell", "1.0.0",
+        ))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-wall-trim", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:floors:floor-body", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:floors:floor-inlay-network", "components"))
@@ -85,6 +93,11 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-mural-panel", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-shell", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-window-screen", "components"))
+        val stageArtwork = GradleLibraries.project(":components:support:geometry:ceremonial-stages", "stage-components")
+        apiLibraries.add(stageArtwork)
+        extensions.add(GradleExtensions.library(stageArtwork,
+            "artwork.thenali.stages.CeremonialStageArtworkLibrary", "artwork.thenali.ceremonial-stage-artwork", "1.0.0",
+        ))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:ceremonial-stages:king-stage", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:ceremonial-stages:priest-stage", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:ceremonial-stages:queen-stage", "components"))

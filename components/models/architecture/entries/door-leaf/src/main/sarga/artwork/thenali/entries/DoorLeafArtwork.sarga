@@ -1,0 +1,220 @@
+package artwork.thenali.entries
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.withMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.BevelSpecs
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.NativeSegmentsBevelSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.TopologyPolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.bind
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.memberBinding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.inspection.authoring.InspectionSchemaTypes
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Owned roles for one measured flower and its optional two boss rings. */
+internal data class DoorLeafFlowerRoles(
+    val petals: RoleFamily, val centre: RoleFamily, val bead: RoleFamily?, val rim: RoleFamily?,
+)
+
+/** All parts of one handed wooden leaf. */
+internal data class DoorLeafPartRoles(
+    val core: RoleFamily, val rebate: RoleFamily, val mouldings: RoleFamily, val insets: RoleFamily,
+    val carving: RoleFamily, val flowers: List<DoorLeafFlowerRoles>,
+)
+
+private val carvingPitchType = ListType(InspectionSchemaTypes.number, minimum = 2L, maximum = 2L)
+
+/** Owns the construction sequence and meter-based mesh channels for an admitted leaf. */
+internal class DoorLeafArtwork(
+    private val art: BlenderArtwork,
+    private val schema: DoorLeafSchema,
+    private val root: OwnedCollectionRef,
+    private val materials: Map<String, ArtworkMaterial>,
+    private val roles: DoorLeafPartRoles,
+) {
+    private val values = art.measurements
+    private val storage = requireNotNull(DescriptorRowAccess.context(values).storage)
+    private val fields = schema.variantFields
+
+    /** Create the same frame and panels first, followed by gilt geometry and mounted metadata. */
+    suspend fun compose(variant: SchemaField<ConfigurationRecord>) {
+        val record = values[variant].value
+        val layout = DoorLeafLayout(record, fields)
+        val frame = part(layout.core(length(schema.weld)), roles.core, "wood_material")
+        if (layout.bevel != 0.0) {
+            val bevel = NativeSegmentsBevelSpec.bind(
+                constant(Length.meters(layout.bevel)), nativeIntegerBindingFromLong(from(schema.arrisSegments)),
+                limit = BevelSpecs.angleDefault.bind {}, name = constant("Measured rounded arris"),
+            )
+            art.details.bevel(frame, values.settings(bevel))
+        }
+        part(layout.rebateMesh(), roles.rebate, "wood_material")
+        for (index in layout.panels.indices) {
+            part(layout.ring(index), roles.mouldings, "wood_material", index.toLong())
+            part(layout.inset(index), roles.insets, "wood_material", index.toLong())
+        }
+        val controls = FlowerControls(
+            int(schema.roundSegments), int(schema.domeRings), int(schema.petalCross), int(schema.petalPath),
+            int(schema.tubeSegments), int(schema.subdivisions), int(schema.rimSamples), int(schema.rayIterations),
+            length(schema.giltEmbed), scalar(schema.petalTip), scalar(schema.petalExponent), scalar(schema.petalWidth),
+            scalar(schema.bossInner), scalar(schema.cornerInner), scalar(schema.bossBead), scalar(schema.contourInner),
+            scalar(schema.bossCentre), scalar(schema.bossTangent), scalar(schema.innerRim), scalar(schema.rimScallop),
+        )
+        carve(record, layout, controls)
+        val sourceFlowers = record.get(fields.flowers)
+        require(sourceFlowers.count == roles.flowers.size.toLong()) { "The leaf's authored flower slots differ from its measured record." }
+        for ((index, role) in roles.flowers.withIndex()) {
+            flower(sourceFlowers[index], layout, controls, role)
+        }
+        val mount = layout.hardwareMount()
+        art.assemblies.applyProperties(root, roleProperties(
+            property("hinge_origin_xyz_m", NativeMetadataType.primitiveList(fields.hingeType),
+                memberBinding(from(variant), fields.hinge)),
+            property("handed_direction", NativeMetadataType.Text, constant(layout.handedness)),
+            property("panel_count", NativeMetadataType.Integer, constant(layout.panels.size.toLong())),
+            property("hardware_mount_panel_index", NativeMetadataType.Integer, constant(layout.hardwarePanel.toLong())),
+            property("hardware_mount_centre_local_xyz_m", NativeMetadataType.physicalPoint(LengthUnit.METRE),
+                constant(Point3(leafSpace, Length.meters(mount.x), Length.meters(mount.y), Length.meters(mount.z)))),
+        ))
+    }
+
+    /** Raise the authored relief samples off the real shoulder profile, then apply the original rays. */
+    private suspend fun carve(record: ConfigurationRecord, layout: DoorLeafLayout, controls: FlowerControls) {
+        val contour = record.get(fields.gilt)
+        val controlsFields = fields.contourFields
+        val width = Math.toIntExact(contour.get(controlsFields.columns))
+        val height = Math.toIntExact(contour.get(controlsFields.rows))
+        val source = contour.get(controlsFields.relief)
+        require(source.count == height.toLong())
+        val rowsBytes = Math.multiplyExact(Math.multiplyExact(width.toLong(), height.toLong()), Double.SIZE_BYTES.toLong())
+        storage.capacity.reserve("resident", rowsBytes).use {
+            val field = storage.withVerifiedBufferReads {
+                Array(height) { row ->
+                    storage.checkActive()
+                    val accepted = source[row]
+                    require(accepted.count == width.toLong())
+                    DoubleArray(width) { column -> accepted[column].inMeters() }
+                }
+            }
+            val model = leafRelief(layout.x0, layout.z0, layout.width, layout.height, field, controls.embed, layout::surfaceY)
+            val actual = model.reconstructLeafDepth(layout.rayOrigin, layout.front, controls.rayIterations, layout::surfaceY)
+            // Blender stores the two computed grid spacings in metres as a floating-point array.
+            val pitch = LargeSequence.of<OriginalNumericValue>(
+                OriginalNumericValue.Floating(layout.width / width),
+                OriginalNumericValue.Floating(layout.height / height),
+            )
+            part(actual, roles.carving, "gilt_material", properties = roleProperties(
+                property("geometry_control_pitch_xz_m", NativeMetadataType.primitiveList(carvingPitchType), constant(pitch)),
+                property("source_design_sha256", NativeMetadataType.Text, from(schema.sourceHash)),
+            ))
+        }
+    }
+
+    /** Recreate every complete petal, centre and boss ring before fitting their common measured outline. */
+    private suspend fun flower(
+        source: ConfigurationRecord, layout: DoorLeafLayout, controls: FlowerControls, roles: DoorLeafFlowerRoles,
+    ) {
+        val keys = fields.flowerFields
+        val kind = source.get(keys.kind)
+        require(kind == "boss" || kind == "corner")
+        val boss = kind == "boss"
+        require(boss == (roles.bead != null && roles.rim != null))
+        val uv = source.get(keys.centre)
+        val x = layout.x0 + uv[0].value * layout.width
+        val z = layout.z0 + uv[1].value * layout.height
+        val centre = Vec3(x, layout.surfaceY(x, z), z)
+        val radius = source.get(keys.radius).inMeters()
+        val rise = source.get(keys.relief).inMeters()
+        val petals = Math.toIntExact(source.get(keys.petals))
+        val inner = radius * (if (boss) controls.bossInner else controls.cornerInner)
+        val shapes = ArrayList<LeafMesh>(petals + (if (boss) 3 else 1))
+
+        for (index in 0 until petals) {
+            storage.checkActive()
+            val angle = 2.0 * PI * index / petals
+            shapes.add(if (boss) {
+                leafBossPetal(centre, angle, radius, rise, controls.embed, controls.bossCentre, controls.bossTangent,
+                    controls.roundSegments, controls.domeRings)
+            } else {
+                leafRolledPetal(centre, angle, inner * .8, radius, radius * controls.petalWidth, rise,
+                    controls.petalPath, controls.petalCross, controls.petalTip, controls.petalExponent)
+            })
+        }
+        val pole = Vec3(x, centre.y - rise * 1.5, z)
+        shapes.add(leafDome(controls.roundSegments, controls.domeRings, pole) { theta, angle ->
+            Vec3(x + inner * sin(theta) * cos(angle), pole.y + (rise * 1.5 + controls.embed) * (1.0 - cos(theta)),
+                z + inner * sin(theta) * sin(angle))
+        })
+
+        if (boss) {
+            val bead = (0..controls.roundSegments).map { index ->
+                val angle = 2.0 * PI * index / controls.roundSegments
+                Vec3(x + radius * controls.innerRim * cos(angle), centre.y - rise * .3,
+                    z + radius * controls.innerRim * sin(angle))
+            }
+            val count = Math.multiplyExact(controls.roundSegments, controls.rimSamples)
+            val rim = (0..count).map { index ->
+                val angle = 2.0 * PI * index / count
+                val reach = radius * (1.0 - controls.rimScallop + controls.rimScallop * cos(petals * angle))
+                Vec3(x + reach * cos(angle), centre.y + controls.embed * .5, z + reach * sin(angle))
+            }
+            shapes.add(leafTube(bead, radius * controls.bossBead, controls.tubeSegments))
+            shapes.add(leafTube(rim, radius * controls.bossBead, controls.tubeSegments))
+        }
+
+        val contour = source.get(keys.contour)
+        val target = DoubleArray(contour.size) { contour[it].inMeters() }
+        val sculpted = if (boss) shapes.toList() else shapes.map { it.subdivideFlower(controls.subdivisions) }
+        val fitted = leafFlowerContour(sculpted, x, z, target, controls.contourInner, source.get(keys.xScale).value)
+        val withDepth = fitted.map { it.reconstructLeafDepth(layout.rayOrigin, layout.front, controls.rayIterations, layout::surfaceY) }
+        for (index in 0 until petals) part(withDepth[index], roles.petals, "gilt_material", index.toLong())
+        part(withDepth[petals], roles.centre, "gilt_material")
+        if (boss) {
+            part(withDepth[petals + 1], requireNotNull(roles.bead), "gilt_material")
+            part(withDepth[petals + 2], requireNotNull(roles.rim), "gilt_material")
+        }
+    }
+
+    private fun int(field: SchemaField<Long>) = Math.toIntExact(values[field].value)
+    private fun length(field: SchemaField<Length>) = values[field].value.inMeters()
+    private fun scalar(field: SchemaField<FiniteScalar>) = values[field].value.value
+
+    private suspend fun part(
+        mesh: LeafMesh, role: RoleFamily, material: String, index: Long = 0L,
+        properties: RoleProperties = RoleProperties.Empty,
+    ) = art.solids.indexed(mesh.capture(storage), TopologyPolicy.Authored).use { geometry ->
+        art.create(geometry.withMaterial(materials.getValue(material)), role.at(values, index), root, properties)
+    }
+
+    private data class FlowerControls(
+        val roundSegments: Int, val domeRings: Int, val petalCross: Int, val petalPath: Int, val tubeSegments: Int,
+        val subdivisions: Int, val rimSamples: Int, val rayIterations: Int,
+        val embed: Double, val petalTip: Double, val petalExponent: Double, val petalWidth: Double,
+        val bossInner: Double, val cornerInner: Double, val bossBead: Double, val contourInner: Double,
+        val bossCentre: Double, val bossTangent: Double, val innerRim: Double, val rimScallop: Double,
+    )
+}

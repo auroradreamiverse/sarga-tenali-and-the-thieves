@@ -1,0 +1,152 @@
+package artwork.thenali.models.entry_portal_frame
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.round
+import kotlin.math.sin
+
+internal const val stonePart = "wall_stone"
+internal const val bluePart = "accent_blue"
+internal const val tealPart = "accent_teal"
+internal const val giltPart = "gilt_material"
+
+/** One original frame part and its deferred, source-ordered mesh. */
+internal data class PortalPart(
+    val name: String,
+    val material: String,
+    val smooth: Boolean,
+    val arris: Double,
+    val measuredSpacing: Double?,
+    val mesh: () -> PortalMesh,
+)
+
+/** The measured flower needs a joint fit across all of its native outline edges. */
+internal data class PortalFlowerContour(
+    val parts: List<String>,
+    val centre: PortalXZ,
+    val radii: PortalXZ,
+    val outline: List<Double>,
+    val cuts: Int,
+    val blendInner: Double,
+)
+
+/**
+ * Share measured sampling controls within one frame variant. The part names
+ * and insertion order can be resolved before computing any detailed meshes.
+ */
+internal class PortalFrameParts(
+    private val values: Measurements,
+    private val schema: PortalFrameMeasurements,
+) {
+    val parts = ArrayList<PortalPart>()
+    val contours = ArrayList<PortalFlowerContour>()
+    private val roundSides = count(schema.roundSegments)
+    private val tubeSides = count(schema.tubeSegments)
+    private val domeRings = count(schema.domeRings)
+    private val leafShape = PortalLeafShape(count(schema.leafSamples), count(schema.leafSegments),
+        values[schema.leafTip].value.value, values[schema.leafExponent].value.value,
+        values[schema.leafFluteDepth].value.value, count(schema.leafFluteCount))
+
+    private fun count(field: SchemaField<Long>) = Math.toIntExact(values[field].value)
+    private fun metres(field: SchemaField<Length>) = values[field].value.inMeters()
+
+    /** Issue one native identity in the exact source order. */
+    fun mesh(name: String, material: String, smooth: Boolean = false, arris: Double = 0.0,
+        measuredSpacing: Double? = null, geometry: () -> PortalMesh) {
+        parts.add(PortalPart(name, material, smooth, arris, measuredSpacing, geometry))
+    }
+
+    fun block(name: String, rect: PortalRect, front: Double, back: Double, material: String, arris: Double = 0.0) =
+        mesh(name, material, arris = arris) { portalRectangle(rect, front, back) }
+
+    fun tube(name: String, path: List<Vec3>, radius: Double) =
+        mesh(name, giltPart, smooth = true) { portalTube(path, radius, tubeSides) }
+
+    fun oval(name: String, centre: PortalXZ, rx: Double, rz: Double, front: Double, depth: Double, material: String) =
+        mesh(name, material, smooth = true) { portalOval(centre, rx, rz, front, depth, roundSides, domeRings) }
+
+    fun leaf(name: String, spine: List<PortalXZ>, width: Double, front: Double, depth: Double) =
+        mesh(name, giltPart, smooth = true) { portalLeaf(spine, width, front, depth, leafShape) }
+
+    /** Retain the distinct carved and inset rosettes with their backing, crown petals, beads and boss. */
+    fun rosette(name: String, centre: PortalXZ, radius: Double, front: Double, relief: Double, petals: Int, inset: Boolean = false) {
+        val inner = radius * values[schema.rosetteInner].value.value
+        if (inset) {
+            mesh("$name.recessed_gold_backing", giltPart, smooth = true) {
+                portalGoldBacking(centre, inner, radius, front, relief, roundSides)
+            }
+            val fill = values[schema.crownFill].value.value
+            for (index in 0 until petals) {
+                val petal = "$name.petal_${index.toString().padStart(2, '0')}"
+                mesh(petal, giltPart, smooth = true) {
+                    portalCrownPetal(centre, index, petals, inner, radius, fill, front, relief, roundSides, domeRings)
+                }
+            }
+        } else {
+            val width = radius * values[schema.rosettePetalWidth].value.value
+            for (index in 0 until petals) {
+                val azimuth = 2.0 * PI * index / petals
+                val path = listOf(inner * 0.8, radius * 0.73, radius).map { r ->
+                    PortalXZ(centre.x + cos(azimuth) * r, centre.z + sin(azimuth) * r)
+                }
+                leaf("$name.petal_${index.toString().padStart(2, '0')}", path, width, front, relief)
+            }
+        }
+
+        // All tube paths retain their repeated final circle sample, as the source uses one-sided endpoint tangents.
+        val bead = radius * values[schema.rosetteBead].value.value
+        if (inset) tube("$name.outer_bead", circle(centre, radius, front + relief * 0.1), bead)
+        oval("$name.centre", centre, inner, inner, front - relief, relief, if (inset) tealPart else giltPart)
+        tube("$name.centre_bead", circle(centre, inner, front - minOf(relief * 0.1, radius * 0.015)), bead)
+        if (inset) {
+            val boss = inner * values[schema.crownBoss].value.value
+            oval("$name.gold_boss", centre, boss, boss, front - relief * 1.9, relief, giltPart)
+        }
+    }
+
+    private fun circle(centre: PortalXZ, radius: Double, y: Double) = (0..roundSides).map { index ->
+        val angle = 2.0 * PI * index / roundSides
+        Vec3(centre.x + radius * cos(angle), y, centre.z + radius * sin(angle))
+    }
+
+    /** Carve the measured fan and its companion vertical stem. */
+    fun lotus(name: String, centre: PortalXZ, width: Double, height: Double, front: Double, depth: Double) {
+        val petalWidth = width * values[schema.lotusWidth].value.value
+        for ((index, degrees) in values[schema.lotusAngles].value.withIndex()) {
+            val angle = Math.toRadians(degrees.value)
+            val dx = sin(angle) * width / 2.0
+            val dz = cos(angle) * height
+            leaf("$name.petal_$index", listOf(centre, PortalXZ(centre.x + dx * 0.7, centre.z + dz * 0.35),
+                PortalXZ(centre.x + dx, centre.z + dz)), petalWidth, front, depth)
+        }
+        val stem = listOf(Vec3(centre.x, front, centre.z - height * 0.3), Vec3(centre.x, front, centre.z + height * 0.2))
+        tube("$name.stem", stem, width * values[schema.stemRadius].value.value)
+    }
+
+    /** Preserve the four separately editable border strips and their original insert order. */
+    fun border(name: String, rect: PortalRect, front: Double, back: Double, width: Double) {
+        val arris = metres(schema.metalArris)
+        block("$name.bottom", PortalRect(rect.left, rect.low, rect.right, rect.low + width), front, back, giltPart, arris)
+        block("$name.top", PortalRect(rect.left, rect.high - width, rect.right, rect.high), front, back, giltPart, arris)
+        block("$name.left", PortalRect(rect.left, rect.low + width, rect.left + width, rect.high - width), front, back, giltPart, arris)
+        block("$name.right", PortalRect(rect.right - width, rect.low + width, rect.right, rect.high - width), front, back, giltPart, arris)
+    }
+
+    /** Keep both endpoints and use the original nearest-even bead count. */
+    fun beads(name: String, a: PortalXZ, b: PortalXZ, front: Double) {
+        val radius = metres(schema.beadRadius)
+        val pitch = metres(schema.beadPitch)
+        val distance = hypot(b.x - a.x, b.z - a.z)
+        val count = maxOf(1, Math.toIntExact(round(distance / pitch).toLong()))
+        for (index in 0..count) {
+            val t = index.toDouble() / count
+            val centre = PortalXZ(a.x * (1.0 - t) + b.x * t, a.z * (1.0 - t) + b.z * t)
+            oval("$name.bead_${index.toString().padStart(3, '0')}", centre, radius, radius, front - radius, radius * 1.7, giltPart)
+        }
+    }
+}

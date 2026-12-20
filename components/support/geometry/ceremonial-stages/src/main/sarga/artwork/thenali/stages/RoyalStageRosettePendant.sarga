@@ -1,0 +1,116 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.operation.providedBlenderArtistProfile
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.operation.NativeCoordinates
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.operation.AuthoredMeshSurfaceCoordinates
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.joinText
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.projectedMemberField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/**
+ * Declares the front-rosette tassel and cord for each of the four stage
+ * posts. Every tassel retains its own head, skirt and measured thread count.
+ */
+internal class RoyalStageRosettePendantRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    schema: RoyalStageTextileFields,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    private val threadCount = from(projectedMemberField(schema.rosettePendantGeometry, schema.rosetteTassel.threadCount))
+
+    val tassels = (0..3).map { post ->
+        val name = "column_0$post.tie_rosette_pendant"
+        fun mesh(suffix: String) = register(roleFamily("$name.$suffix", constant(1L), indexBindings {
+            royalStageGeometryRole(namespace, componentId, componentVersion, constant("$name.$suffix"), "gilt")
+        }))
+
+        val threads = register(roleFamily("$name.threads", threadCount, indexBindings {
+            val thread = indexedName(constant("$name.thread_"), indexValue(), minimumDigits = 2L)
+            royalStageGeometryRole(namespace, componentId, componentVersion, thread, "gilt", "curve")
+        }))
+
+        RoyalStageTieTasselRoles.Tassel(mesh("turned_head"), mesh("silken_skirt"), listOf(threads))
+    }
+
+    val cords = register(roleFamily("column-rosette-pendant-cords", constant(4L), indexBindings {
+        val post = indexedName(constant("column_"), indexValue(), minimumDigits = 2L)
+        val name = joinText(constant("."), post, constant("tie_rosette_hanging_cord"))
+        royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", "curve")
+    }))
+}
+
+/**
+ * Builds the pendant below the front bezel, then connects it to the nearest
+ * exact bezel point. The hanging cord retains the original bowed midpoint and
+ * tags both endpoints with their independently owned stage entity identities.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageRosettePendant(
+    collection: OwnedCollectionRef,
+    roles: RoyalStageRosettePendantRoles,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    post: Long,
+) {
+    val xy = measurements[schema.columnCentresXyM].value[post]
+    val x = xy[0L].inMeters()
+    val anchor = Point3.meters(CoordinateSpaceId("local"),
+        x - Math.copySign(measurements[schema.rosettePendantAnchorInnerOffsetM].value.inMeters(), x),
+        xy[1L].inMeters() - measurements[schema.detailGeometrySupportRosetteFrontOffsetM].value.inMeters(),
+        measurements[schema.textileGeometryTieZM].value.inMeters() -
+            measurements[schema.rosettePendantHangingDropM].value.inMeters(),
+    )
+    buildRoyalStageTassel(collection, roles.tassels[post.toInt()], gilt, schema, schema.rosetteTassel,
+        measurements[schema.rosettePendantGeometry].value, anchor, 0)
+
+    val namespace = measurements[schema.entityNamespace].value
+    val prefix = "$namespace.column_${post.toString().padStart(2, '0')}"
+    val bezelId = "$prefix.tie_rosette.bezel"
+    val context = DescriptorRowAccess.context(measurements)
+    val registry = requireNotNull(context.registry)
+    val coordinates = registry.providedBlenderArtistProfile().coordinates
+    val nativeAnchor = AuthoredMeshSurfaceCoordinates(coordinates, null).local(anchor)
+    val start = nearestRoyalStageBezelPoint(collection, bezelId, nativeAnchor, coordinates)
+
+    // Both the interpolation and the negative Y bow use the source's native float operations.
+    val headEmbed = NativeCoordinates.writeLength(measurements[schema.rosettePendantCordHeadEmbedM].value, coordinates).toFloat()
+    val forward = NativeCoordinates.writeLength(measurements[schema.rosettePendantCordForwardBowM].value, coordinates).toFloat()
+    val end = Vec3(nativeAnchor.x, nativeAnchor.y, (nativeAnchor.z.toFloat() - headEmbed).toDouble())
+    val fraction = measurements[schema.rosettePendantCordMiddleFraction].value.value.toFloat()
+    fun mix(first: Double, last: Double) = first.toFloat() * (1f - fraction) + last.toFloat() * fraction
+    val middle = Vec3(mix(start.x, end.x).toDouble(), (mix(start.y, end.y) - forward).toDouble(),
+        mix(start.z, end.z).toDouble())
+
+    val world = CoordinateSpaceId("world")
+    val path = LargeSequence.of(start, middle, end).mapValues { point ->
+        Point3(world, NativeCoordinates.readLength(point.x, coordinates),
+            NativeCoordinates.readLength(point.y, coordinates), NativeCoordinates.readLength(point.z, coordinates))
+    }
+    val resolution = DescriptorRowAccess.value(measurements,
+        nativeIntegerBindingFromLong(from(schema.rosettePendantCordCurveResolution)))
+    val properties = roleProperties(
+        property("hanging_from_entity_id", NativeMetadataType.Text, constant(bezelId)),
+        property("supporting_entity_id", NativeMetadataType.Text, constant("$prefix.tie_rosette_pendant.turned_head")),
+    )
+    createRoyalStageCord(collection, roles.cords.at(measurements, post), gilt, path,
+        measurements[schema.rosettePendantCordRadiusM], resolution, properties)
+}

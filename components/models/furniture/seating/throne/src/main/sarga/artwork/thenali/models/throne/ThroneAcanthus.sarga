@@ -1,0 +1,143 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** Lobes, midrib and tip curl belong to the numeric sculpture, independent of the gilt shader. */
+class ThroneAcanthusGeometry : ConfigurationSchema() {
+    val samples = required("samples", IntegerType(2L))
+    val across = required("across", IntegerType(1L))
+    val lobeCount = required("lobe_count", IntegerType(1L))
+    val lobeAmplitude = required("lobe_amplitude", throneNumber)
+    val tipCurl = required("tip_side_curl_fraction", throneNumber)
+    val ridgeCount = required("ridge_count", IntegerType(1L))
+    val ridgeDepth = required("ridge_depth_fraction", throneNumber)
+    val widthPower = required("width_power", throneNumber)
+
+    init { metadata("policy") }
+}
+
+/**
+ * Sweep the source acanthus centreline into a closed pair of skins and
+ * preserve its ordered side and end panels. Add the front ridges after
+ * generating the base mesh's metric UVs, following the original builder.
+ */
+internal class ThroneAcanthus(
+    private val construction: ThroneConstructionAccess,
+    source: ConfigurationRecord,
+    keys: ThroneAcanthusGeometry,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val samples = Math.toIntExact(source.get(keys.samples))
+    private val across = Math.toIntExact(source.get(keys.across))
+    private val lobes = source.get(keys.lobeCount)
+    private val lobeAmplitude = source.get(keys.lobeAmplitude).value
+    private val tip = source.get(keys.tipCurl).value
+    private val ridgeCount = source.get(keys.ridgeCount)
+    private val ridgeDepth = source.get(keys.ridgeDepth).value
+    private val power = source.get(keys.widthPower).value
+    private val front = Vec3(0.0, -1.0, 0.0)
+
+    suspend fun create(name: String, origin: Vec3, axis: Vec3, petal: ThronePetal): ArtworkObject {
+        val tangent = axis.unitNative()
+        val side = tangent.crossNative(front).unitNative()
+        val path = (0 until samples).map { station ->
+            val t = station.toDouble() / (samples - 1)
+            origin.plusNative(tangent.scaleNative(petal.length * t))
+                .plusNative(side.scaleNative(petal.length * tip * t * t))
+                .plusNative(front.scaleNative(petal.curl * t * t))
+        }
+        val widths = (0 until samples).map { station ->
+            val t = station.toDouble() / (samples - 1)
+            petal.width * maxOf(0.0001, sin(PI * t).pow(power)) * (1.0 + lobeAmplitude * sin(2.0 * PI * lobes * t))
+        }
+        val stockMesh = sweepThroneLock(path, widths, front, petal.depth, across)
+        val part = stock.mesh(name, stockMesh.vertices, stockMesh.faces, listOf("gilt"), smooth = true)
+        val ridge = buildList {
+            for (row in 0 until samples) {
+                val t = row.toDouble() / (samples - 1)
+                for (column in 0..across) {
+                    val u = -1.0 + 2.0 * column / across
+                    add(petal.depth * ridgeDepth * cos(PI * ridgeCount * u) * (1.0 - u * u) * sin(PI * t))
+                }
+            }
+        }
+        art.details.editOwnedGeometry(SpecList.of(part), OwnedNativeGeometryPlan { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            with(ThroneNativeApi(plan, origin)) {
+                val target = meshes.single()
+                val data = mesh(target)
+                val vertices = read(data, "vertices")
+                for ((index, amount) in ridge.withIndex()) {
+                    val vertex = item(vertices, index)
+                    val point = read(vertex, "co")
+                    val offset = vector(front.scaleNative(amount))
+                    write(vertex, "co", ref(call(point, "__add__", ref(offset))))
+                }
+                call(data, "update")
+                set(target, text("actual_closed_lobed_acanthus"), bool(true))
+            }
+        })
+        return part
+    }
+}
+
+/** Build the source swept lock shared by the carved leaves and anatomical mane tufts. */
+internal fun sweepThroneLock(path: List<Vec3>, widths: List<Double>, normal: Vec3, depth: Double, across: Int): ThroneLoftMesh {
+    require(path.size >= 2 && widths.size == path.size && across > 0)
+    val n = normal.unitNative()
+    val stride = Math.incrementExact(across)
+    val skin = Math.multiplyExact(path.size, stride)
+    val vertices = buildList {
+        for (face in listOf(1, -1)) for ((row, point) in path.withIndex()) {
+            val bottom = path[maxOf(row - 1, 0)]
+            val top = path[minOf(row + 1, path.lastIndex)]
+            val tangent = top.minusNative(bottom).unitNative()
+            val side = tangent.crossNative(n).unitNative()
+            val outward = side.crossNative(tangent).unitNative()
+            for (column in 0..across) {
+                val u = -1.0 + 2.0 * column / across
+                val width = side.scaleNative(widths[row]).scaleNative(u)
+                val lateral = Vec3((width.x / 2.0).toFloat().toDouble(), (width.y / 2.0).toFloat().toDouble(),
+                    (width.z / 2.0).toFloat().toDouble())
+                val relief = outward.scaleNative(face * depth * (1.0 - 0.85 * abs(u)))
+                add(point.plusNative(lateral).plusNative(relief))
+            }
+        }
+    }
+    return ThroneLoftMesh(vertices, throneSweepFaces(path.size, across))
+}
+
+/** Polygon ordering is shared by the authored body locks and the surface-fitted manes. */
+internal fun throneSweepFaces(stations: Int, across: Int): List<List<Int>> {
+    val stride = Math.incrementExact(across)
+    val skin = Math.multiplyExact(stations, stride)
+    return buildList {
+        for (face in 0..1) for (row in 0 until stations - 1) for (column in 0 until across) {
+            val a = face * skin + row * stride + column
+            val polygon = listOf(a, a + 1, a + stride + 1, a + stride)
+            add(if (face == 0) polygon else polygon.reversed())
+        }
+        for (row in 0 until stations - 1) for (column in listOf(0, across)) {
+            val a = row * stride + column
+            val b = a + stride
+            add(listOf(a, b, b + skin, a + skin))
+        }
+        for (row in listOf(0, stations - 1)) for (column in 0 until across) {
+            val a = row * stride + column
+            add(listOf(a, a + skin, a + skin + 1, a + 1))
+        }
+    }
+}

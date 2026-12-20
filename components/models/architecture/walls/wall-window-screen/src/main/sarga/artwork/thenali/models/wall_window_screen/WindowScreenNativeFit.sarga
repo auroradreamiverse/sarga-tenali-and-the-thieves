@@ -1,0 +1,130 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiArguments
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+
+/**
+ * Apply the civil fit to the actual Boolean-produced topology. Use Blender's
+ * stored vertex values and the original source's Double arithmetic, including
+ * the independent rough-opening locator corners in the rebated liner.
+ */
+internal suspend fun BlenderArtwork.fitWindowBooleans(
+    reveal: ArtworkObject,
+    grille: ArtworkObject,
+    source: WindowScreenFoundation,
+) {
+    val fit = source.horizontalFit()
+    val segments = source.shellProfile().zipWithNext()
+    details.editOwnedGeometry(SpecList.of(reveal, grille), OwnedNativeGeometryPlan { builder, origin, targets, coordinates ->
+        require(coordinates == NativeCoordinatePolicy.Metres)
+        val native = ScreenNativeVertices(builder, origin)
+        for ((index, target) in targets.withIndex()) {
+            val liner = index == 0
+            val data = native.read(target, "data")
+            val vertices = native.read(data, "vertices")
+            builder.forEachApi(origin, vertices) { vertex ->
+                val coordinate = native.read(vertex, "co")
+                val x0 = native.read(coordinate, "x")
+                if (!liner) {
+                    val mounted = native.number(native.read(coordinate, "z"), "__add__", source.mountOffset)
+                    native.set(coordinate, "z", mounted)
+                }
+                val z0 = native.read(coordinate, "z")
+                val fittedX = native.number(native.number(x0, "__mul__", fit.scale), "__add__", fit.offset)
+                val fittedZ = native.number(native.number(z0, "__mul__", fit.verticalScale), "__add__", fit.verticalOffset)
+                native.set(coordinate, "x", fittedX)
+                native.set(coordinate, "z", fittedZ)
+                if (liner) {
+                    val absX = native.call(x0, "__abs__")
+                    val edgeDistance = native.call(native.number(absX, "__sub__", fit.referenceWidth / 2.0), "__abs__")
+                    builder.whenApi(origin, native.number(edgeDistance, "__lt__", 1e-5)) {
+                        native.set(coordinate, "x", BlenderScriptApiValue.Decimal(fit.actualWidth / 2.0))
+                        builder.whenApi(origin, native.number(x0, "__lt__", 0.0)) {
+                            native.set(coordinate, "x", BlenderScriptApiValue.Decimal(-fit.actualWidth / 2.0))
+                        }
+                        native.set(coordinate, "z", z0)
+                    }
+                }
+
+                val z = native.number(native.read(coordinate, "z"), "__add__", source.globalCentreZ)
+                val matched = builder.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.List),
+                    BlenderScriptApiArguments(listOf(BlenderScriptApiValue.Sequence(BlenderScriptApiValue.Sequence.Kind.List,
+                        listOf(BlenderScriptApiValue.Bool(false))))))
+                val match = BlenderScriptApiTarget.Item(matched, BlenderScriptApiValue.Integer(0))
+                for ((a, b) in segments) {
+                    val hit = native.call(builder.readApi(origin, match), "__eq__", BlenderScriptApiValue.Bool(false))
+                    val above = native.number(z, "__ge__", a.z)
+                    val below = native.number(z, "__le__", b.z)
+                    val within = native.call(native.call(hit, "__and__", BlenderScriptApiValue.Ref(above)), "__and__", BlenderScriptApiValue.Ref(below))
+                    builder.whenApi(origin, within) {
+                        val t = native.number(native.number(z, "__sub__", a.z), "__truediv__", b.z - a.z)
+                        val partial = native.number(t, "__rmul__", b.y - a.y)
+                        val limit = native.number(native.number(partial, "__add__", a.y), "__sub__", source.epsilon)
+                        val oldY = native.read(coordinate, "y")
+                        val y = builder.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.Min),
+                            BlenderScriptApiArguments(listOf(BlenderScriptApiValue.Ref(oldY), BlenderScriptApiValue.Ref(limit))))
+                        native.set(coordinate, "y", y)
+                        builder.writeApi(origin, match, BlenderScriptApiValue.Bool(true))
+                    }
+                }
+            }
+            native.call(data, "update")
+        }
+    })
+}
+
+/** Retain the sharp miter edges joining the four authored corners of adjacent sections. */
+internal suspend fun BlenderArtwork.markWindowCasingMiters(casing: ArtworkObject) {
+    details.editOwnedGeometry(SpecList.of(casing), OwnedNativeGeometryPlan { builder, origin, meshes, _ ->
+        val native = ScreenNativeVertices(builder, origin)
+        val data = native.read(meshes.single(), "data")
+        builder.forEachApi(origin, native.read(data, "edges")) { edge ->
+            val vertices = native.read(edge, "vertices")
+            val a = builder.readApi(origin, native.item(vertices, 0))
+            val b = builder.readApi(origin, native.item(vertices, 1))
+            val left = native.call(a, "__mod__", BlenderScriptApiValue.Integer(4))
+            val right = native.call(b, "__mod__", BlenderScriptApiValue.Integer(4))
+            builder.whenApi(origin, native.call(left, "__eq__", BlenderScriptApiValue.Ref(right))) {
+                native.set(edge, "use_edge_sharp", BlenderScriptApiValue.Bool(true))
+            }
+        }
+        native.call(data, "update")
+    })
+}
+
+/** Compose Blender RNA reads and typed numeric calls without constructing external Python source. */
+internal class ScreenNativeVertices(private val plan: BlenderScriptPlan.Builder, private val origin: BlenderScriptOrigin) {
+    fun read(value: BlenderScriptRef<*>, name: String) = plan.readApi(origin, member(value, name))
+
+    fun call(value: BlenderScriptRef<*>, name: String, vararg arguments: BlenderScriptApiValue) =
+        plan.callApi(origin, member(value, name), BlenderScriptApiArguments(arguments.toList()))
+
+    fun number(value: BlenderScriptRef<*>, operator: String, rhs: Double) =
+        call(value, operator, BlenderScriptApiValue.Decimal(rhs))
+
+    fun builtin(function: BlenderScriptApiBuiltin, vararg arguments: BlenderScriptApiValue) =
+        plan.callApi(origin, BlenderScriptApiTarget.Builtin(function), BlenderScriptApiArguments(arguments.toList()))
+
+    fun item(value: BlenderScriptRef<*>, index: Long) =
+        BlenderScriptApiTarget.Item(value, BlenderScriptApiValue.Integer(index))
+
+    fun set(value: BlenderScriptRef<*>, name: String, assigned: BlenderScriptRef<*>) =
+        set(value, name, BlenderScriptApiValue.Ref(assigned))
+
+    fun set(value: BlenderScriptRef<*>, name: String, assigned: BlenderScriptApiValue) =
+        plan.writeApi(origin, member(value, name), assigned)
+
+    private fun member(value: BlenderScriptRef<*>, name: String) =
+        BlenderScriptApiTarget.Member(value, BlenderScriptApiName(name))
+}

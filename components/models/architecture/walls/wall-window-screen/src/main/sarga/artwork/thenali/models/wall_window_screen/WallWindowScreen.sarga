@@ -1,105 +1,213 @@
 package artwork.thenali.models.wall_window_screen
 
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
+import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
+import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocuments
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyObservationSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.CurrentAssemblyBoundsSelection
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
+import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.AssemblyValues
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.resultProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.scene.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import kotlin.math.*
+internal const val windowScreenId = "tenali-court-wall-window-screen"
+internal const val windowScreenVersion = "1.0.0"
+internal const val windowScreenExtension = "artwork.thenali.court-wall-window-screen"
+internal const val windowCasing = "moulded_casing"
+internal const val windowReveal = "rough_aperture_reveal"
+internal const val windowGrille = "orthogonal_jali"
 
+internal fun ScreenVariant.outputName() = "window_$key"
+internal fun ScreenVariant.entity() = "tenali.walls.model.${outputName()}"
 
+private fun windowJson(value: Any) = JsonDocuments.encode(value, 1_048_576, 8)
+private fun textProperty(name: String, value: String) = property(name, NativeMetadataType.Text, constant(value))
+private fun lengthProperty(name: String, value: Double) =
+    property(name, NativeMetadataType.physicalLength(LengthUnit.METRE), constant(Length.meters(value)))
+private fun scalarProperty(name: String, value: Double) =
+    property(name, NativeMetadataType.Scalar, constant(FiniteScalar(value)))
+private fun integerProperty(name: String, value: Long) = property(name, NativeMetadataType.Integer, constant(value))
 
-import artwork.thenali.architecture.*
-
-// Tentative artist composition;original ports,resources and complete source schema retained.
+/**
+ * Realize the three court windows from their original measured construction.
+ * Each collection keeps its independent casing and sculptural treatments. The
+ * grille is one solid stone casting, and the structural negatives are private
+ * operands consumed before publication.
+ */
 class WallWindowScreen : ArtistBlenderComponent<WallWindowScreenSchema>(WallWindowScreenSchema::class) {
-    override val identity = ComponentIdentity("tenali-court-wall-window-screen", "1.0.0")
-    val in_wall_stone = input(
-        "wall_stone",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-wall-stone-material", "1.0.0", "wall_stone"),
-        cardinality = Cardinality.exactly(1L)
+    val in_wall_stone = materialInput("wall_stone")
+    val in_screen_stone = materialInput("screen_stone")
+    val in_accent_blue = materialInput("accent_blue")
+    val in_gilt_material = materialInput("gilt_material")
+    val componentInputs = mapOf(
+        "wall_stone" to in_wall_stone,
+        "screen_stone" to in_screen_stone,
+        "accent_blue" to in_accent_blue,
+        "gilt_material" to in_gilt_material,
     )
-    val in_screen_stone = input(
-        "screen_stone",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-wall-stone-material", "1.0.0", "screen_stone"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_accent_blue = input(
-        "accent_blue",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-wall-accent-material", "1.0.0", "accent_blue"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val in_gilt_material = input(
-        "gilt_material",
-        BlenderMaterialAsset.contract,
-        source = ComponentOutputSource("tenali-court-roof-gilt-material", "1.0.0", "gilt_material"),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val out_window_lower = output(
-        "window_lower",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.walls.model.window_lower")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val variant_window_lower = outputVariant(out_window_lower, "lower")
-    val out_window_clerestory = output(
-        "window_clerestory",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.walls.model.window_clerestory")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val variant_window_clerestory = outputVariant(out_window_clerestory, "clerestory")
-    val out_window_upper = output(
-        "window_upper",
-        BlenderCollectionAsset.contract,
-        entities = listOf(NativeEntityId("tenali.walls.model.window_upper")),
-        cardinality = Cardinality.exactly(1L)
-    )
-    val variant_window_upper = outputVariant(out_window_upper, "upper")
+
+    private val ownerKey = MetadataKey.text("aurora_component_id")
+    private val parameters = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
+        MetadataKey.text("aurora_parameters_json"), FieldPath.parse("/values"), ConfigurationFormat.JSONSortedKeys,
+    ))
+    private val roots = ScreenVariant.entries.associateWith { variant ->
+        val bounds = AssemblyValues.currentBoundsIntervals
+        role(variant.entity(), roleRow(constant(variant.entity()), constant(variant.outputName()), roleProperties(
+            parameters,
+            resultProperty("evaluated_bounds_xyz_m", bounds, NativeMetadataType.recipeJson(bounds, ConfigurationFormat.JSON)),
+        )))
+    }
+
+    val out_window_lower = collectionOutput("window_lower", roots.getValue(ScreenVariant.Lower))
+    val out_window_clerestory = collectionOutput("window_clerestory", roots.getValue(ScreenVariant.Clerestory))
+    val out_window_upper = collectionOutput("window_upper", roots.getValue(ScreenVariant.Upper))
     val collectionOutputs = mapOf(
         "window_lower" to out_window_lower,
         "window_clerestory" to out_window_clerestory,
-        "window_upper" to out_window_upper
+        "window_upper" to out_window_upper,
     )
 
+    private val recipes = ScreenVariant.entries.associateWith { WindowScreenPlanSource(it, schema) }
+    private val families = ScreenVariant.entries.associateWith { variant ->
+        val recipe = recipes.getValue(variant)
+        val family = RoleFamily("${variant.outputName()}-members", { values ->
+            val names = recipe.plan(values).memberNames
+            val seed = indexBindings { roleRow(constant("window-seed"), constant("window-seed")) }
 
-    private val parameters=snapshotProperty("aurora_parameters_json",SchemaSelection("values"),ConfigurationFormat.JSONSortedKeys)
-    override fun buildChoice()=artistBuild {
-        val source=measurements.boundView(schema.artistBindings)
+            DescriptorRowAccess.indexed(constant(names.size.toLong()), seed)(values).mapIndexedValues { index, _ ->
+                val (name, data) = names[Math.toIntExact(index)]
+                val entity = "${variant.entity()}.$name"
+                roleRow(constant(entity), constant(name), roleProperties(
+                    textProperty("aurora_entity_id", entity),
+                    textProperty("aurora_component_id", windowScreenId),
+                ), dataName = constant(data))
+            }
+        }, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
+        declareRoleFamily(family, collectionOutputs.getValue(variant.outputName()).key, NativeKind.OBJECT)
+    }
+
+    /** Create the measured members in order, then observe and publish each completed collection. */
+    override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
-        val materials=source.records("saved_bindings").associate { b -> b.text("input_id") to
-            assets.materialByEntity(EntityMaterialLoadSpec(inputId=b.text("input_id"),producerComponent=b.text("component_id"),
-                producerVersion=b.text("version"),output=b.text("output_name"),entity=b.text("entity_id"),
-                entityProperty=NativePropertyKey("aurora_entity_id"),method=AppendAllThenFirstEntityV1,reuse=ArtifactIdentity)) }
-        for((name,key)in listOf("lower" to out_window_lower,"clerestory" to out_window_clerestory,"upper" to out_window_upper)) {
-            val eid="tenali.walls.model.window_"+name
-            val root=assemblies.collection(role(eid,nativeName=constant("window_"+name),properties=roleProperties(
-                property("aurora_entity_id",NativeMetadataType.Text,constant(eid)),
-                property("aurora_component_id",NativeMetadataType.Text,constant("tenali-court-wall-window-screen")),
-                property("aurora_component_version",NativeMetadataType.Text,constant("1.0.0")),parameters,
-                property("variant",NativeMetadataType.Text,constant(name)),
-                property("mount_origin",NativeMetadataType.Text,constant("Exact rough-opening centre; localX horizontal, localZ vertical, interior negativeY")))))
-            WindowScreenArtist(this,source,root,eid,name,materials).compose()
-            output(key,assemblies.finishCollection(root))
+        val materials = loadWindowScreenMaterials(schema.foundation, componentInputs.keys)
+
+        for (variant in ScreenVariant.entries) {
+            val plan = recipes.getValue(variant).plan(measurements)
+            val source = plan.source
+            val family = families.getValue(variant)
+            val rows = family.resolve(measurements)
+            check(rows.rows.count == plan.memberNames.size.toLong())
+            val root = assemblies.collection(roots.getValue(variant))
+            assemblies.applyProperties(root, roleProperties(
+                textProperty("aurora_entity_id", variant.entity()),
+                textProperty("aurora_component_id", windowScreenId),
+                textProperty("aurora_component_version", windowScreenVersion),
+                textProperty("variant", variant.key),
+                textProperty("mount_origin", "Exact rough-opening centre; localX horizontal, localZ vertical, interior negativeY"),
+                textProperty("court_horizontal_profile_centres_json", windowJson(
+                    plan.centres.toSortedMap().mapValues { (_, centre) -> listOf(centre.x, centre.z) },
+                )),
+                scalarProperty("source_reference_front_parallax_ratio", source.parallax),
+                textProperty("actual_rough_width_height_m", windowJson(listOf(source.actualRough.x, source.actualRough.z))),
+            ))
+
+            // Keep the frame and reveal separate. The first grille bar owns the final casting's mesh datablock.
+            val wallStone = materials.getValue(screenWallStone)
+            val grilleStone = materials.getValue("screen_stone")
+            val casingProperties = plan.casingSectionCount?.let {
+                roleProperties(
+                    integerProperty("measured_casing_section_count", it),
+                    integerProperty("actual_casing_curve_sections", plan.casing.faces.size.toLong() / 4L),
+                )
+            } ?: roleProperties()
+            val casing = createWindowMesh(source, plan.casing, family.at(measurements, 0), root, wallStone, false, casingProperties)
+            val reveal = createWindowMesh(source, plan.reveal, family.at(measurements, 1), root, wallStone, false, roleProperties())
+            val grid = createWindowMesh(source, plan.bars.first().mesh, family.at(measurements, 2), root, grilleStone, false,
+                roleProperties(
+                    textProperty("clear_cell_columns_rows", windowJson(listOf(plan.grille.columns, plan.grille.rows))),
+                    integerProperty("genuine_open_cell_count", plan.grille.columns.toLong() * plan.grille.rows),
+                ))
+            val operands = plan.bars.drop(1).mapIndexed { index, bar ->
+                createWindowMesh(source, bar.mesh, family.at(measurements, index.toLong() + 3L), root,
+                    grilleStone, false, roleProperties())
+            }
+            orientWindowMeshes(listOf(casing, reveal, grid) + operands)
+            if (plan.casing.sharpEdges.isNotEmpty()) markWindowCasingMiters(casing)
+            val joined = details.exactCollectionUnion(grid, SpecList.inline(operands),
+                NativeName("Union of genuine rounded stone bars"), allowSelfIntersection = true)
+
+            // Capture the original ornament metadata before applying the structural contact cuts.
+            val decorations = plan.decoration.mapIndexed { index, part ->
+                createWindowMesh(source, part.mesh, family.at(measurements, index.toLong() + 2L + plan.bars.size), root,
+                    materials.getValue(part.material), part.material == screenBlue,
+                    ornamentProperties(part, plan.profiles[part.name]))
+            }
+            orientWindowMeshes(decorations)
+
+            val arris = measurements[schema.foundation.frameArris].value.inMeters()
+            val segments = measurements[schema.foundation.arrisSegments].value
+            cutWindowLiner(reveal, source.linerRebates(), segments)
+            fitWindowBooleans(reveal, joined, source)
+            for (cut in plan.caps) {
+                val bounds = cut.geometry.nativeBounds()
+                val affected = plan.decoration.zip(decorations).mapNotNull { (part, view) ->
+                    if (part.name in plan.profiles || !part.mesh.nativeBounds().overlaps(bounds)) null
+                    else ScreenCapTarget(view, part.material == screenBlue)
+                }
+                applyWindowCapRebate(source, cut, affected)
+            }
+
+            // Preserve editable bevels after the real native differences and save bounds of the underlying meshes.
+            windowArris(casing, arris, segments)
+            windowArris(reveal, arris, segments)
+            for ((part, view) in plan.decoration.zip(decorations)) {
+                windowArris(view, part.bevel, part.bevelSegments ?: segments)
+            }
+            val observation = assemblies.observe(root,
+                AssemblyObservationSpec(bounds = CurrentAssemblyBoundsSelection.RawMeshVerticesBasisV1))
+            output(collectionOutputs.getValue(variant.outputName()), assemblies.finishCollection(root, observation))
         }
     }
-    override fun captureChoice()=artistCapture {
-        captures.declaredSnapshot(StoredSnapshotSource.CurrentOwner(BlenderSnapshotKind.Collection,
-            MetadataKey.nativeProperty("aurora_component_id",NativeMetadataType.Text)),parameters,OwnedEntitySelection.FirstInNativeOrder)
-    }
+
+    /** Keep the sculptural identity, physical source dimensions and exact contact adjustments. */
+    private fun ornamentProperties(part: ScreenDecorativePart, profile: ScreenProfilePlacement?) = roleProperties(
+        *buildList {
+            for ((key, value) in part.text) add(textProperty(key, value))
+            for ((key, value) in part.lengths) add(lengthProperty(key, value))
+            for ((key, value) in part.flags) add(property(key, NativeMetadataType.Boolean, constant(value)))
+            part.sculpture?.let { add(textProperty("court_sculpture_profile_group", it)) }
+            profile?.let {
+                add(textProperty("court_horizontal_profile_group", it.name))
+                add(scalarProperty("court_local_sculpture_scale", it.scale))
+                if (it.shiftY < 0.0) add(lengthProperty("court_rigid_profile_contact_shift_y_m", it.shiftY))
+            }
+        }.toTypedArray(),
+    )
+
+    /** Recover the original measured values from an owned window's saved collection. */
+    override fun captureChoice() = captures.fields(captures.declaredSnapshot(
+        StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.collections, ownerKey),
+        parameters, OwnedEntitySelection.FirstInNativeOrder,
+    ))
 }

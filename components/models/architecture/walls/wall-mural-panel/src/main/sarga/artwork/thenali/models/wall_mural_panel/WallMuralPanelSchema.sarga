@@ -1,468 +1,93 @@
 package artwork.thenali.models.wall_mural_panel
 
-import aurora.dreamiverse.sarga.creative.foundation.buffers.model.PrecisionConversion
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.schema.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.model.*
-import aurora.dreamiverse.sarga.creative.foundation.quantities.model.*
-import aurora.dreamiverse.sarga.creative.blender.component.authoring.*
-import aurora.dreamiverse.sarga.creative.blender.component.model.*
-import aurora.dreamiverse.sarga.creative.blender.geometry.model.*
-import aurora.dreamiverse.sarga.creative.blender.materials.model.*
-import aurora.dreamiverse.sarga.creative.blender.modifiers.model.*
-import aurora.dreamiverse.sarga.creative.components.component.model.*
-import aurora.dreamiverse.sarga.creative.components.port.model.*
-import aurora.dreamiverse.sarga.creative.components.configuration.authoring.*
-import aurora.dreamiverse.sarga.creative.components.configuration.format.model.*
-import aurora.dreamiverse.sarga.creative.foundation.geometry.model.*
-import aurora.dreamiverse.sarga.creative.foundation.collections.model.*
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 
-// [TEN091-02] Exact source paths, finite numbers, explicit metre/degree quantities and recursive ordered sequences.
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding))
+private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val text = StringType(1L)
+private val lengthPair = ListType(metres, minimum = 2L, maximum = 2L)
+private val bounds3 = ListType(lengthPair, minimum = 3L, maximum = 3L)
+private val bounds2 = ListType(lengthPair, minimum = 2L, maximum = 2L)
+
+/** Entry and rear outputs override only the source dimensions, bounds and painted region. */
+class MuralVariant : ConfigurationSchema() {
+    val width = required("width_m", metres)
+    val height = required("height_m", metres)
+    val localBounds = required("bounds_local_xyz_m", bounds3)
+    val artBounds = required("artwork_bounds_xz_m", bounds2)
+
+    init { metadata("picture_rule") }
+}
+
+/** The two mesh slots are bound to different saved materials. */
+class MuralRegions : ConfigurationSchema() {
+    val paint = required("painted_face", text)
+    val stone = required("back_and_edges", text)
+}
+
+/** The object preserves both original source digests as native metadata. */
+class MuralSourceDigests : ConfigurationSchema() {
+    val model = required("model", text)
+    val painting = required("painting", text)
+
+    init { metadata("material") }
+}
+
+/** One measured input selects an exact saved producer, output and native material identity. */
+class MuralMaterialBinding : ConfigurationSchema() {
+    val input = required("input_id", text)
+    val component = required("component_id", text)
+    val version = required("version", text)
+    val output = required("output_name", text)
+    val entity = required("entity_id", text)
+}
+
+/** Admit the original measured carrier and its shared painting and arris properties. */
 class WallMuralPanelSchema : ConfigurationSchema() {
-    val arrisSegments = field(
-        FieldPath.parse("/values/arris_segments"),
-        ScalarType.binary64(PrecisionConversion.AllowRounding),
-        required = false
-    )
-    val artworkBoundsXzM = field(
-        FieldPath.parse("/values/artwork_bounds_xz_m"),
-        ListType(ListType(LengthType(LengthUnit.METRE), minimum = 0L), minimum = 0L),
-        required = false
-    )
-    val artworkDomainLengthHeightM = field(
-        FieldPath.parse("/values/artwork_domain_length_height_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 0L),
-        required = false
-    )
-    val artworkUvLayer = field(
-        FieldPath.parse("/values/artwork_uv_layer"),
-        StringType(),
-        required = false
-    )
-    val blueFillSampleUv = field(
-        FieldPath.parse("/values/blue_fill_sample_uv"),
-        ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 0L),
-        required = false
-    )
-    val boundsLocalXyzM = field(
-        FieldPath.parse("/values/bounds_local_xyz_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 3L,
-            maximum = 3L
-        ),
-        required = false
-    )
-    val edgeArrisM = field(
-        FieldPath.parse("/values/edge_arris_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val entryVariantArtworkBoundsXzM = field(
-        FieldPath.parse("/values/entry_variant/artwork_bounds_xz_m"),
-        ListType(ListType(LengthType(LengthUnit.METRE), minimum = 0L), minimum = 0L),
-        required = false
-    )
-    val entryVariantBoundsLocalXyzM = field(
-        FieldPath.parse("/values/entry_variant/bounds_local_xyz_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 3L,
-            maximum = 3L
-        ),
-        required = false
-    )
-    val entryVariantHeightM = field(
-        FieldPath.parse("/values/entry_variant/height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val entryVariantPictureRule = field(
-        FieldPath.parse("/values/entry_variant/picture_rule"),
-        StringType(),
-        required = false
-    )
-    val entryVariantWidthM = field(
-        FieldPath.parse("/values/entry_variant/width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val frontSurfaceYM = field(
-        FieldPath.parse("/values/front_surface_y_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val heightM = field(
-        FieldPath.parse("/values/height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val materialRegionsPaintedFace = field(
-        FieldPath.parse("/values/material_regions/painted_face"),
-        StringType(),
-        required = false
-    )
-    val materialRegionsBackAndEdges = field(
-        FieldPath.parse("/values/material_regions/back_and_edges"),
-        StringType(),
-        required = false
-    )
-    val metricArtworkAttribute = field(
-        FieldPath.parse("/values/metric_artwork_attribute"),
-        StringType(),
-        required = false
-    )
-    val metricArtworkEnabledAttribute = field(
-        FieldPath.parse("/values/metric_artwork_enabled_attribute"),
-        StringType(),
-        required = false
-    )
-    val originXyzM = field(
-        FieldPath.parse("/values/origin_xyz_m"),
-        ListType(LengthType(LengthUnit.METRE), minimum = 0L),
-        required = false
-    )
-    val pictureRule = field(
-        FieldPath.parse("/values/picture_rule"),
-        StringType(),
-        required = false
-    )
-    val rearVariantWidthM = field(
-        FieldPath.parse("/values/rear_variant/width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val rearVariantHeightM = field(
-        FieldPath.parse("/values/rear_variant/height_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val rearVariantBoundsLocalXyzM = field(
-        FieldPath.parse("/values/rear_variant/bounds_local_xyz_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 3L,
-            maximum = 3L
-        ),
-        required = false
-    )
-    val rearVariantArtworkBoundsXzM = field(
-        FieldPath.parse("/values/rear_variant/artwork_bounds_xz_m"),
-        ListType(
-            ListType(LengthType(LengthUnit.METRE), minimum = 2L, maximum = 2L),
-            minimum = 2L,
-            maximum = 2L
-        ),
-        required = false
-    )
-    val rearVariantPictureRule = field(
-        FieldPath.parse("/values/rear_variant/picture_rule"),
-        StringType(),
-        required = false
-    )
-    val savedBindingsItemType = RecordType("tenali-court-wall-mural-panel-saved_bindingsItem")
-    val savedBindingsItemInputId = savedBindingsItemType.field("input_id", StringType())
-    val savedBindingsItemComponentId = savedBindingsItemType.field("component_id", StringType())
-    val savedBindingsItemVersion = savedBindingsItemType.field("version", StringType())
-    val savedBindingsItemOutputName = savedBindingsItemType.field("output_name", StringType())
-    val savedBindingsItemEntityId = savedBindingsItemType.field("entity_id", StringType())
-    val savedBindings = field(
-        FieldPath.parse("/values/saved_bindings"),
-        ListType(savedBindingsItemType, minimum = 0L),
-        required = false
-    )
-    val sourcePngDigestsModel = field(
-        FieldPath.parse("/values/source_png_digests/model"),
-        StringType(),
-        required = false
-    )
-    val sourcePngDigestsPainting = field(
-        FieldPath.parse("/values/source_png_digests/painting"),
-        StringType(),
-        required = false
-    )
-    val sourcePngDigestsMaterial = field(
-        FieldPath.parse("/values/source_png_digests/material"),
-        StringType(),
-        required = false
-    )
-    val thicknessM = field(
-        FieldPath.parse("/values/thickness_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    val uvRule = field(
-        FieldPath.parse("/values/uv_rule"),
-        StringType(),
-        required = false
-    )
-    val widthM = field(
-        FieldPath.parse("/values/width_m"),
-        LengthType(LengthUnit.METRE),
-        required = false
-    )
-    // These two whole records are open immutable source views: allowed nested values are retained, never recursively merged.
-    val entryVariant = field("values.entry_variant", RecordType.open("entry_variant"))
-    val rearVariant = field("values.rear_variant", RecordType.open("rear_variant"))
-    val paintingX = lengthRangeBinding(from(element(artworkBoundsXzM, 0L, 0L)), from(element(artworkBoundsXzM, 0L, 1L)))
-    val paintingZ = lengthRangeBinding(from(element(artworkBoundsXzM, 1L, 0L)), from(element(artworkBoundsXzM, 1L, 1L)))
-    val paintingDomain = size2Binding(from(element(artworkDomainLengthHeightM, 0L)), from(element(artworkDomainLengthHeightM, 1L)))
-    val marginSample = uvPoint2Binding(from(element(blueFillSampleUv, 0L)), from(element(blueFillSampleUv, 1L)))
-    val localBounds = bounds3Binding(from(element(boundsLocalXyzM, 0L, 0L)), from(element(boundsLocalXyzM, 0L, 1L)),
-        from(element(boundsLocalXyzM, 1L, 0L)), from(element(boundsLocalXyzM, 1L, 1L)),
-        from(element(boundsLocalXyzM, 2L, 0L)), from(element(boundsLocalXyzM, 2L, 1L)))
-    val carrier = CoplanarPanelSpec.bind(width = from(widthM), height = from(heightM), depth = from(thicknessM), frontY = from(frontSurfaceYM),
-        origin = point3Binding(from(element(originXyzM, 0L)), from(element(originXyzM, 1L)), from(element(originXyzM, 2L))),
-        verticalBreaks = specRows(from(element(artworkBoundsXzM, 1L, 0L)), from(element(artworkBoundsXzM, 1L, 1L))), method = OrderedFrontBackRowsV1)
-    val artworkMap = PanelArtworkMapSpec.bind(paintedX = paintingX, paintedZ = paintingZ, domain = paintingDomain, marginSample = marginSample,
-        channels = PanelArtworkChannelsSpec.bind(metricVector = from(metricArtworkAttribute), enabled = from(metricArtworkEnabledAttribute), uv = from(artworkUvLayer)),
-        method = NativeStoredPositionPanelMapV1)
-    val stoneArris = BevelSpec.bind(width = from(edgeArrisM), segments = fromCount(arrisSegments), name = constant("Owned stone edge arris"),
-        limit = EdgeLimit.Angle(constant(Angle.radians(kotlin.math.PI / 4.0))), materialSlot = constant(1L), disposition = KeepUnapplied)
-    val materialRequirements = SourceRequirement.rows(savedBindings, rowBindings(savedBindingsItemType) {
-        SourceRequirement.bind(source = admittedInputBinding(fromRow(savedBindingsItemInputId)), expectations = SourceExpectations.bind(checks = specRows(
-            SourceCheck.MetadataEquals.bind(key = ArtifactSourceKey.ProducerComponentId, expected = fromRow(savedBindingsItemComponentId)),
-            SourceCheck.MetadataEquals.bind(key = ArtifactSourceKey.ProducerVersion, expected = fromRow(savedBindingsItemVersion)),
-            SourceCheck.MetadataEquals.bind(key = ArtifactSourceKey.OutputId, expected = fromRow(savedBindingsItemOutputName)),
-            SourceCheck.MetadataEquals.bind(key = ArtifactSourceKey.EntityId, expected = fromRow(savedBindingsItemEntityId)))))
-    })
+    private val values = scope("values")
+    private val variantType = RecordType(MuralVariant::class)
+    private val regionType = RecordType(MuralRegions::class)
+    private val digestType = RecordType(MuralSourceDigests::class)
+    private val bindingType = RecordType(MuralMaterialBinding::class)
 
-    private val sourceShape0 = SourceShape.Numeric(kind = SourceNumericKind.NUMBER, exclusiveMinimum = SourceNumber("0"))
-    private val sourceShape1 = SourceShape.Numeric(kind = SourceNumericKind.NUMBER)
-    private val sourceShape2 = SourceShape.Reject
-    private val sourceShape3 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape1, 3L)),
-        items = sourceShape2,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape4 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape1, 2L)),
-        items = sourceShape2,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape5 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape4, 3L)),
-        items = sourceShape2,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape6 = SourceShape.Text()
-    private val sourceShape7 = SourceShape.Numeric(kind = SourceNumericKind.NUMBER, minimum = SourceNumber("0"))
-    private val sourceShape8 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("painted_face", sourceShape6),
-            SourceProperty("back_and_edges", sourceShape6)
-        ),
-        required = setOf("painted_face", "back_and_edges"),
-        additionalProperties = sourceShape2
-    )
-    private val sourceShape9 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("input_id", sourceShape6),
-            SourceProperty("component_id", sourceShape6),
-            SourceProperty("version", sourceShape6),
-            SourceProperty("output_name", sourceShape6),
-            SourceProperty("entity_id", sourceShape6)
-        ),
-        required = setOf("input_id", "component_id", "version", "output_name", "entity_id"),
-        additionalProperties = sourceShape2
-    )
-    private val sourceShape10 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape9, 2L)),
-        items = sourceShape2,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape11 = SourceShape.Numeric(
-        kind = SourceNumericKind.INTEGER,
-        minimum = SourceNumber("1"),
-        maximum = SourceNumber("16")
-    )
-    private val sourceShape12 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("model", sourceShape6),
-            SourceProperty("painting", sourceShape6),
-            SourceProperty("material", sourceShape6)
-        ),
-        required = setOf("model", "painting", "material"),
-        additionalProperties = sourceShape2
-    )
-    private val sourceShape13 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape4, 2L)),
-        items = sourceShape2,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape14 = SourceShape.Numeric(
-        kind = SourceNumericKind.NUMBER,
-        exclusiveMinimum = SourceNumber("0"),
-        exclusiveMaximum = SourceNumber("1")
-    )
-    private val sourceShape15 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape14, 2L)),
-        items = sourceShape2,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape16 = SourceShape.Text(minLength = 1L)
-    private val sourceShape17 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("width_m", sourceShape1),
-            SourceProperty("height_m", sourceShape1),
-            SourceProperty("bounds_local_xyz_m", sourceShape5),
-            SourceProperty("artwork_bounds_xz_m", sourceShape13),
-            SourceProperty("picture_rule", sourceShape16)
-        ),
-        required = setOf("width_m", "height_m", "bounds_local_xyz_m", "artwork_bounds_xz_m", "picture_rule"),
-        additionalProperties = sourceShape2
-    )
-    private val sourceShape18 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("width_m", sourceShape0),
-            SourceProperty("height_m", sourceShape0),
-            SourceProperty("thickness_m", sourceShape0),
-            SourceProperty("origin_xyz_m", sourceShape3),
-            SourceProperty("bounds_local_xyz_m", sourceShape5),
-            SourceProperty("artwork_domain_length_height_m", sourceShape4),
-            SourceProperty("front_surface_y_m", sourceShape1),
-            SourceProperty("picture_rule", sourceShape6),
-            SourceProperty("edge_arris_m", sourceShape7),
-            SourceProperty("material_regions", sourceShape8),
-            SourceProperty("uv_rule", sourceShape6),
-            SourceProperty("saved_bindings", sourceShape10),
-            SourceProperty("metric_artwork_attribute", sourceShape6),
-            SourceProperty("metric_artwork_enabled_attribute", sourceShape6),
-            SourceProperty("artwork_uv_layer", sourceShape6),
-            SourceProperty("arris_segments", sourceShape11),
-            SourceProperty("source_png_digests", sourceShape12),
-            SourceProperty("artwork_bounds_xz_m", sourceShape13),
-            SourceProperty("blue_fill_sample_uv", sourceShape15),
-            SourceProperty("entry_variant", sourceShape17)
-        ),
-        required = setOf(
-            "width_m",
-            "height_m",
-            "thickness_m",
-            "origin_xyz_m",
-            "bounds_local_xyz_m",
-            "artwork_domain_length_height_m",
-            "front_surface_y_m",
-            "picture_rule",
-            "edge_arris_m",
-            "material_regions",
-            "uv_rule",
-            "saved_bindings",
-            "metric_artwork_attribute",
-            "metric_artwork_enabled_attribute",
-            "artwork_uv_layer",
-            "arris_segments",
-            "source_png_digests",
-            "artwork_bounds_xz_m",
-            "blue_fill_sample_uv",
-            "entry_variant"
-        ),
-        additionalProperties = sourceShape2
-    )
-    private val sourceShape19 = SourceShape.Numeric(kind = SourceNumericKind.INTEGER)
-    private val sourceShape20 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape19, minimumCount =
-        3L, maximumCount = 3L)
-    private val sourceShape21 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape19, 1L), SourcePrefixRun(sourceShape1, 1L)),
-        items = sourceShape2,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape22 = SourceShape.ArrayShape(
-        prefixItems = listOf(SourcePrefixRun(sourceShape1, 1L), SourcePrefixRun(sourceShape19, 1L)),
-        items = sourceShape2,
-        minimumCount = 2L,
-        maximumCount = 2L
-    )
-    private val sourceShape23 = SourceShape.ArrayShape(
-        prefixItems = listOf(
-            SourcePrefixRun(sourceShape21, 1L),
-            SourcePrefixRun(sourceShape22, 1L),
-            SourcePrefixRun(sourceShape21, 1L)
-        ),
-        items = sourceShape2,
-        minimumCount = 3L,
-        maximumCount = 3L
-    )
-    private val sourceShape24 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape1, minimumCount =
-        2L, maximumCount = 2L)
-    private val sourceShape25 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape9, minimumCount =
-        2L, maximumCount = 2L)
-    private val sourceShape26 = SourceShape.ArrayShape(prefixItems = listOf(), items = sourceShape24, minimumCount =
-        2L, maximumCount = 2L)
-    private val sourceShape27 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("width_m", sourceShape1),
-            SourceProperty("height_m", sourceShape1),
-            SourceProperty("bounds_local_xyz_m", sourceShape23),
-            SourceProperty("artwork_bounds_xz_m", sourceShape26),
-            SourceProperty("picture_rule", sourceShape6)
-        ),
-        required = setOf("width_m", "height_m", "bounds_local_xyz_m", "artwork_bounds_xz_m", "picture_rule"),
-        additionalProperties = sourceShape2
-    )
-    private val sourceShape28 = SourceShape.ObjectShape(
-        properties = listOf(
-            SourceProperty("width_m", sourceShape1),
-            SourceProperty("height_m", sourceShape1),
-            SourceProperty("thickness_m", sourceShape1),
-            SourceProperty("origin_xyz_m", sourceShape20),
-            SourceProperty("bounds_local_xyz_m", sourceShape23),
-            SourceProperty("artwork_domain_length_height_m", sourceShape24),
-            SourceProperty("front_surface_y_m", sourceShape1),
-            SourceProperty("picture_rule", sourceShape6),
-            SourceProperty("edge_arris_m", sourceShape1),
-            SourceProperty("material_regions", sourceShape8),
-            SourceProperty("uv_rule", sourceShape6),
-            SourceProperty("saved_bindings", sourceShape25),
-            SourceProperty("metric_artwork_attribute", sourceShape6),
-            SourceProperty("metric_artwork_enabled_attribute", sourceShape6),
-            SourceProperty("artwork_uv_layer", sourceShape6),
-            SourceProperty("arris_segments", sourceShape19),
-            SourceProperty("source_png_digests", sourceShape12),
-            SourceProperty("artwork_bounds_xz_m", sourceShape26),
-            SourceProperty("blue_fill_sample_uv", sourceShape24),
-            SourceProperty("entry_variant", sourceShape27),
-            SourceProperty("rear_variant", sourceShape27)
-        ),
-        required = setOf(
-            "width_m",
-            "height_m",
-            "thickness_m",
-            "origin_xyz_m",
-            "bounds_local_xyz_m",
-            "artwork_domain_length_height_m",
-            "front_surface_y_m",
-            "picture_rule",
-            "edge_arris_m",
-            "material_regions",
-            "uv_rule",
-            "saved_bindings",
-            "metric_artwork_attribute",
-            "metric_artwork_enabled_attribute",
-            "artwork_uv_layer",
-            "arris_segments",
-            "source_png_digests",
-            "artwork_bounds_xz_m",
-            "blue_fill_sample_uv",
-            "entry_variant",
-            "rear_variant"
-        ),
-        additionalProperties = sourceShape2
-    )
-    private val sourceShape29 = SourceShape.AnyOf(listOf(sourceShape18, sourceShape28))
+    internal val variantFields get() = variantType.schema
+    internal val regionFields get() = regionType.schema
+    internal val digestFields get() = digestType.schema
+    internal val bindingFields get() = bindingType.schema
+
+    val width = values.required("width_m", metres)
+    val height = values.required("height_m", metres)
+    val thickness = values.required("thickness_m", metres)
+    val origin = values.required("origin_xyz_m", ListType(metres, minimum = 3L, maximum = 3L))
+    val localBounds = values.required("bounds_local_xyz_m", bounds3)
+    val artBounds = values.required("artwork_bounds_xz_m", bounds2)
+    val artDomain = values.required("artwork_domain_length_height_m", lengthPair)
+    val front = values.required("front_surface_y_m", metres)
+    val blueSample = values.required("blue_fill_sample_uv", ListType(scalar, minimum = 2L, maximum = 2L))
+    val arris = values.required("edge_arris_m", metres)
+    val segments = values.required("arris_segments", IntegerType(1L))
+    val regions = values.required("material_regions", regionType)
+    val digests = values.required("source_png_digests", digestType)
+    val bindings = values.required("saved_bindings", ListType(bindingType, minimum = 2L, maximum = 2L))
+    val metric = values.required("metric_artwork_attribute", text)
+    val enabled = values.required("metric_artwork_enabled_attribute", text)
+    val uvLayer = values.required("artwork_uv_layer", text)
+    val entry = values.required("entry_variant", variantType)
+    val rear = values.required("rear_variant", variantType)
+
     init {
-        constrainSource(FieldPath.parse("/values"), sourceShape29)
-        fixed("schema_version", IntegerType(), 1L)
-        field("measurement_id", StringType())
-        fixed("component.id", StringType(), "tenali-court-wall-mural-panel")
-        fixed("component.version", StringType(), "1.0.0")
-        rejectUndeclaredAttributes()
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("picture_rule", "uv_rule")
+        constructionValues("values")
     }
 }

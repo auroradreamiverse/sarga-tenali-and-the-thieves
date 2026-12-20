@@ -1,0 +1,113 @@
+package artwork.thenali.assemblies.pillar
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.NumberType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+/** The root, original source collection records and ordered placements are selected from one measurement. */
+class PillarCompleteSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val bindingType = RecordType(PillarCompleteSource::class)
+    private val instanceType = RecordType(PillarCompleteInstance::class)
+
+    val name = values.required("name", StringType(1L))
+    val entity = values.required("entity_id", StringType(1L))
+    val bindings = values.required("input_bindings", ListType(bindingType, minimum = 3L, maximum = 3L))
+    val bindingKeys get() = bindingType.schema
+    val instances = values.required("instances", ListType(instanceType, minimum = 1L))
+    val instanceKeys get() = instanceType.schema
+    private val geometryType = RecordType(PillarCompleteGeometry::class)
+    val geometry = values.required("geometry", geometryType, captureWritable = false)
+    val geometryKeys get() = geometryType.schema
+
+    init {
+        // The colonnade approves the digest of the complete original construction record.
+        // Keep the reviewed envelope and reference calibration in that saved record.
+        values.required("reference_calibration", RecordType(PillarCompleteCalibration::class), captureWritable = false)
+        metadata("schema_version", "component", "measurement_id")
+        constructionValues("values")
+    }
+}
+
+/**
+ * Preserves the measured envelope, section ranges and contact planes with the saved assembly.
+ * The following assembly reads this exact construction record as provenance for the source scene.
+ */
+class PillarCompleteGeometry : ConfigurationSchema() {
+    val bounds = required("bounds_m", RecordType(PillarCompleteBounds::class))
+    val frame = required("frame", StringType(1L))
+    val instanceCount = required("instance_count", IntegerType())
+    val componentFamilyCount = required("component_family_count", IntegerType())
+    private val contactsType = RecordType(PillarCompleteContacts::class)
+    val contacts = required("contacts", contactsType)
+    val contactKeys get() = contactsType.schema
+    val lowerStoneRange = required("lower_stone_z_range_m", ListType(NumberType(), minimum = 2L, maximum = 2L))
+    val woodenShaftRange = required("wooden_shaft_z_range_m", ListType(NumberType(), minimum = 2L, maximum = 2L))
+    val upperStoneRange = required("upper_stone_z_range_m", ListType(NumberType(), minimum = 2L, maximum = 2L))
+    val boundsBasis = required("bounds_basis", StringType(1L))
+}
+
+/**
+ * Records the original full-pillar extent along the three axes of the floor-centred frame.
+ */
+class PillarCompleteBounds : ConfigurationSchema() {
+    val width = required("width", NumberType())
+    val depth = required("depth", NumberType())
+    val height = required("height", NumberType())
+}
+
+/**
+ * Records the floor and roof footprints and the vertical joins between the three saved sections.
+ */
+class PillarCompleteContacts : ConfigurationSchema() {
+    val floorHeight = required("floor_z_m", NumberType())
+    val floorWidth = required("floor_width_m", NumberType())
+    val floorDepth = required("floor_depth_m", NumberType())
+    val lowerStoneToShaft = required("lower_stone_to_shaft_z_m", NumberType())
+    val shaftToUpperStone = required("shaft_to_upper_stone_z_m", NumberType())
+    val roofHeight = required("roof_z_m", NumberType())
+    val roofWidth = required("roof_width_m", NumberType())
+    val roofDepth = required("roof_depth_m", NumberType())
+}
+
+/**
+ * Retains the reference image and the source notes that explain placement and assembly ownership.
+ */
+class PillarCompleteCalibration : ConfigurationSchema() {
+    val image = required("image", StringType(1L))
+    val placementAuthority = required("placement_authority", StringType(1L))
+    val ownership = required("ownership", StringType(1L))
+}
+
+/** Preserve the admitted producer and selected collection entity for each named input. */
+class PillarCompleteSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+
+    init {
+        metadata("measurement_id")
+    }
+}
+
+/** Store exactly one source occurrence with the source Blender translation, XYZ Euler angles and scale. */
+class PillarCompleteInstance : ConfigurationSchema() {
+    private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+
+    val id = required("id", StringType(1L))
+    val source = required("input_id", StringType(1L))
+    val position = required("position_xyz_m", ListType(LengthType(LengthUnit.METRE, precision), minimum = 3L, maximum = 3L))
+    val rotation = required("rotation_xyz_deg", ListType(AngleType(AngleUnit.DEGREE, precision), minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L))
+}

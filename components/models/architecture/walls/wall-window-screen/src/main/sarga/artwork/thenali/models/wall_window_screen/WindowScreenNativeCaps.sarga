@@ -1,0 +1,183 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiArguments
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptCleanupStage
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupKind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.Bevel
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelAffect
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelAmount
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelDistanceMode
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BevelLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanOperation
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.BooleanSolver
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import kotlin.math.PI
+
+internal data class ScreenCapTarget(val objectView: ArtworkObject, val painted: Boolean)
+
+/** Subtract the temporary sill and lintel cutters in source order while their live arris is present. */
+internal suspend fun BlenderArtwork.cutWindowLiner(
+    reveal: ArtworkObject,
+    cuts: List<ScreenRebateCut>,
+    segments: Long,
+) {
+    val shapes = cuts.map { it.nativeMesh() }
+    details.editOwnedGeometry(SpecList.of(reveal), OwnedNativeGeometryPlan.withMaterialSlots { builder, origin, meshes, coordinates ->
+        require(coordinates == NativeCoordinatePolicy.Metres)
+        val target = meshes.single()
+        for ((index, cut) in cuts.withIndex()) {
+            val mesh = builder.mesh(origin, NativeName(cut.name), shapes[index], coordinates)
+            val operand = builder.objectFromMesh(origin, cut.name, mesh)
+            builder.orientWindowCutter(origin, operand)
+            if (cut.arris != 0.0) {
+                val finish = Bevel(BevelAmount.Distance(Length.meters(cut.arris), BevelDistanceMode.Offset), segments,
+                    BevelAffect.Edges, BevelLimit.AngleLimit(Angle.radians(PI / 4.0)),
+                    null, null, null, null, null, null, null)
+                builder.bevel(origin, operand, "Owned measured arris", finish, coordinates, ModifierDisposition.KeepUnapplied)
+            }
+            builder.meshBoolean(origin, target, operand, cut.modifierName, BooleanOperation.Difference,
+                BooleanSolver.Exact, ModifierDisposition.Apply)
+            builder.dropWindowCutter(origin, operand, mesh)
+        }
+    })
+}
+
+/**
+ * The upper window's cap cutter is a temporary private mesh. Test each current
+ * target against the cutter on the native side because a preceding rebate may
+ * have reduced its bounds. Restore the original single material and blue
+ * FACE value before keeping the target's editable arris.
+ */
+internal suspend fun BlenderArtwork.applyWindowCapRebate(
+    source: WindowScreenFoundation,
+    cut: ScreenRebateCut,
+    candidates: List<ScreenCapTarget>,
+) {
+    if (candidates.isEmpty()) return
+    val geometry = cut.nativeMesh()
+    val bounds = cut.geometry.nativeBounds()
+    val accentName = measurements[source.fields.accentAttribute].value
+    val finish = measurements[source.fields.accentModes[source.variant]].value.value.toFloat().toDouble()
+    details.editOwnedGeometry(SpecList.inline(candidates.map { it.objectView }),
+        OwnedNativeGeometryPlan.withMaterialSlots { builder, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            val native = ScreenNativeVertices(builder, origin)
+            val mesh = builder.mesh(origin, NativeName(cut.name), geometry, coordinates)
+            val cutter = builder.objectFromMesh(origin, cut.name, mesh)
+            builder.orientWindowCutter(origin, cutter)
+            for ((index, target) in meshes.withIndex()) {
+                val data = native.read(target, "data")
+                val intersects = builder.overlapsWindowCap(origin, native, data, bounds)
+                builder.whenApi(origin, intersects) {
+                    val originalSlots = native.builtin(BlenderScriptApiBuiltin.List,
+                        BlenderScriptApiValue.Ref(native.read(data, "materials")))
+                    builder.meshBoolean(origin, target, cutter, cut.modifierName, BooleanOperation.Difference,
+                        BooleanSolver.Exact, ModifierDisposition.Apply)
+
+                    val result = native.read(target, "data")
+                    val polygons = native.read(result, "polygons")
+                    val faceCount = native.call(polygons, "__len__")
+                    builder.requireApi(origin, native.call(faceCount, "__gt__", BlenderScriptApiValue.Integer(0)),
+                        "A cap rebate consumed a window member outside its declared strict containment.")
+                    val slots = native.read(result, "materials")
+                    native.call(slots, "clear")
+                    builder.forEachApi(origin, originalSlots) { material ->
+                        native.call(slots, "append", BlenderScriptApiValue.Ref(material))
+                    }
+                    builder.forEachApi(origin, polygons) { polygon ->
+                        native.set(polygon, "material_index", BlenderScriptApiValue.Integer(0))
+                    }
+                    if (candidates[index].painted) {
+                        val attributes = native.read(result, "attributes")
+                        val finishChannel = native.call(attributes, "get", BlenderScriptApiValue.Text(accentName))
+                        builder.whenApi(origin, finishChannel) {
+                            builder.forEachApi(origin, native.read(finishChannel, "data")) { datum ->
+                                native.set(datum, "value", BlenderScriptApiValue.Decimal(finish))
+                            }
+                        }
+                    }
+                    native.call(result, "update")
+                }
+            }
+
+            builder.dropWindowCutter(origin, cutter, mesh)
+        })
+}
+
+private fun ScreenRebateCut.nativeMesh(): MeshData {
+    val space = CoordinateSpaceId("local")
+    return MeshData(geometry.vertices.map { Point3.meters(space, it.x, it.y, it.z) },
+        emptyList(), geometry.faces.map { Face(it, 0, FaceShade.Flat) }, emptyList(), emptyList())
+}
+
+private fun BlenderScriptPlan.Builder.orientWindowCutter(origin: BlenderScriptOrigin,
+    cutter: BlenderScriptRef<BlenderScriptValue.Object>) {
+    topologyCleanup(origin, cutter, listOf(BlenderScriptCleanupStage(TopologyCleanupKind.RecalculateExterior, null)))
+}
+
+private fun BlenderScriptPlan.Builder.dropWindowCutter(origin: BlenderScriptOrigin,
+    cutter: BlenderScriptRef<*>, mesh: BlenderScriptRef<*>) {
+    fun ids(kind: String) = readApi(origin, BlenderScriptApiTarget.Qualified(BlenderScriptApiModule.Bpy,
+        listOf(BlenderScriptApiName("data"), BlenderScriptApiName(kind))))
+    val objects = ids("objects")
+    callApi(origin, BlenderScriptApiTarget.Member(objects, BlenderScriptApiName("remove")),
+        BlenderScriptApiArguments(listOf(BlenderScriptApiValue.Ref(cutter)),
+            mapOf(BlenderScriptApiName("do_unlink") to BlenderScriptApiValue.Bool(true))))
+    val meshes = ids("meshes")
+    callApi(origin, BlenderScriptApiTarget.Member(meshes, BlenderScriptApiName("remove")),
+        BlenderScriptApiArguments(listOf(BlenderScriptApiValue.Ref(mesh))))
+}
+
+/** Evaluate the same six strict AABB comparisons against the actual stored vertex positions. */
+private fun BlenderScriptPlan.Builder.overlapsWindowCap(
+    origin: BlenderScriptOrigin,
+    native: ScreenNativeVertices,
+    data: BlenderScriptRef<*>,
+    bounds: ScreenNativeBounds,
+): BlenderScriptRef<*> {
+    val axes = listOf(Triple("x", bounds.min.x, bounds.max.x), Triple("y", bounds.min.y, bounds.max.y),
+        Triple("z", bounds.min.z, bounds.max.z))
+    val bits = native.builtin(BlenderScriptApiBuiltin.List, BlenderScriptApiValue.Sequence(BlenderScriptApiValue.Sequence.Kind.List,
+        List(6) { BlenderScriptApiValue.Bool(false) }))
+    forEachApi(origin, native.read(data, "vertices")) { vertex ->
+        val point = native.read(vertex, "co")
+        for ((index, axis) in axes.withIndex()) {
+            val (label, low, high) = axis
+            val coord = native.read(point, label)
+            whenApi(origin, native.number(coord, "__gt__", low)) {
+                writeApi(origin, native.item(bits, 2L * index), BlenderScriptApiValue.Bool(true))
+            }
+            whenApi(origin, native.number(coord, "__lt__", high)) {
+                writeApi(origin, native.item(bits, 2L * index + 1), BlenderScriptApiValue.Bool(true))
+            }
+        }
+    }
+
+    var hit = readApi(origin, native.item(bits, 0))
+    for (index in 1L..5L) {
+        hit = native.call(hit, "__and__", BlenderScriptApiValue.Ref(readApi(origin, native.item(bits, index))))
+    }
+    return hit
+}

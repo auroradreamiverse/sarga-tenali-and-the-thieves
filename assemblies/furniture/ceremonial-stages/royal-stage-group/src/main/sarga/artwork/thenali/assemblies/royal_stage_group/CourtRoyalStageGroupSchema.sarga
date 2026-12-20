@@ -1,0 +1,69 @@
+package artwork.thenali.assemblies.royal_stage_group
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+
+/** One static stage group preserves its three independent measurements and exact logical geometry counts. */
+class CourtRoyalStageGroupSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val variant = scope("values.variants.royal_stages")
+    private val counts = variant.scope("expected_geometry_counts")
+    private val sourceType = RecordType(RoyalStageSource::class)
+    private val occurrenceType = RecordType(RoyalStageOccurrence::class)
+
+    val sources = values.required("input_bindings", ListType(sourceType, minimum = 3L, maximum = 3L))
+    val sourceKeys get() = sourceType.schema
+    val occurrences = variant.required("instances", ListType(occurrenceType, minimum = 3L, maximum = 3L))
+    val occurrenceKeys get() = occurrenceType.schema
+    val expectedMeshes = counts.required("MESH", IntegerType(minimum = 0L))
+    val expectedCurves = counts.required("CURVE", IntegerType(minimum = 0L))
+    val tolerance = values.required("interface_tolerance_m", metres)
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata(
+            "actual_geometry_clearance_preflight", "design_reference", "frame", "future_prop_policy",
+            "public_gallery_strip_reservation", "stage_parent_scale", "stage_poses_xyz_yaw", "static_asset_policy",
+        )
+        constructionValues("values")
+    }
+}
+
+/** Identify the exact producer archive, native collection and reviewed parameter revision. */
+class RoyalStageSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val measurement = required("measurement_id", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+    val collection = required("collection_name", StringType(1L))
+    val relativeBlend = required("blend_path", StringType(1L))
+    val parameters = required("parameters_sha256", StringType(64L, 64L))
+
+    init {
+        metadata("source_sha256", "geometry_counts", "actual_local_bounds_xyz_m")
+    }
+}
+
+/** Place an original saved stage according to its declared court translation and Euler angles. */
+class RoyalStageOccurrence : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val translation = required("translation_xyz_m", ListType(metres, minimum = 3L, maximum = 3L))
+    val rotation = required("rotation_xyz_deg", ListType(AngleType(AngleUnit.DEGREE, precision), minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L))
+}

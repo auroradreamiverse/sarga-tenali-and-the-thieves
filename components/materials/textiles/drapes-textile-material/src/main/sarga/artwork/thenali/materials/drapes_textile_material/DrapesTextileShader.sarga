@@ -1,0 +1,179 @@
+package artwork.thenali.materials.drapes_textile_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDescriptor
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SheenSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkInputKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldDomain
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.AttributeOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ColourMixMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupInterface
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureOutputSlot
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.clamp
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.divide
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.blender.model.BlenderNodeGroupAsset
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeAddress
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SurfaceRecipe
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+
+private typealias DrapeScalar = ShaderFieldSpec<FiniteScalar>
+private typealias DrapeGroupPort = ArtworkInputKey<BlenderNodeGroupAsset, ArtworkTextureGroup>
+
+/** Carries the exact producer ports and the independently admitted native group identities. */
+internal data class DrapesTextureInputs(
+    val silk: DrapeGroupPort,
+    val silkAddress: NativeAddress,
+    val embroidery: DrapeGroupPort,
+    val embroideryAddress: NativeAddress,
+)
+
+internal val drapesTextureInterface = TextureGroupInterface(
+    listOf(TextureInputSlot(SocketId("coordinates"), SocketName("Coordinates (metres)"),
+        ShaderFieldOutput.ScalarVector, null, CoordinateSpaceId("uv"))),
+    listOf("reference_colour", "damask_mask", "gold_mask", "weave_height", "thread_height",
+        "relief_height", "colour_variation", "roughness_variation").map { name ->
+        val type = if (name == "reference_colour") ShaderFieldOutput.Colour else ShaderFieldOutput.Scalar
+        TextureOutputSlot(SocketId(name), SocketName(name), type)
+    },
+)
+
+/**
+ * Translates the original silk and gold equations into their native Blender node operations.
+ * Layout, mask, dye and height all use the original ordering and metre-based UV coordinates.
+ */
+internal fun drapesSurface(
+    appearance: BlenderArtwork.Appearance, fields: PreparedBlenderFields, values: Measurements,
+    schema: DrapesTextileMaterialSchema, inputs: DrapesTextureInputs, name: String,
+): SurfaceRecipe<MaterialDescriptor, MaterialDescriptor> {
+    val region = values[schema.geometryRegion].value
+    val ordinaryUv = CoordinateSpec.ScalarVectorInput(fields.coordinates(CoordinateSpec.UVDefault))
+    val embroideryUv = CoordinateSpec.ScalarVectorInput(fields.coordinates(
+        CoordinateSpec.UV(region.get(schema.regionFields.embroideryUv)),
+    ))
+    fun key(name: String) = TypedSocketKey(SocketId(name), SocketName(name), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+    fun group(
+        port: DrapeGroupPort, address: NativeAddress, name: String, coordinates: CoordinateSpec,
+        vararg sockets: TypedSocketKey<FiniteScalar>,
+    ) = fields.savedGroup(TextureGroupCallSpec(port, SourceGroupSelection(address), coordinates,
+        outputs = LargeSequence.inline(sockets.toList()), name = ArtistValues.literal("Actual saved $name")))
+
+    val variation = key("colour_variation")
+    val mask = key("gold_mask")
+    val damask = key("damask_mask")
+    val thread = key("thread_height")
+    val weave = key("weave_height")
+    val relief = key("relief_height")
+    val roughness = key("roughness_variation")
+
+    val scalar = ArtistValues::scalar
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
+    fun colour(components: LargeSequence<FiniteScalar>) =
+        ObservedRgbVector(components[0L].value, components[1L].value, components[2L].value).asLinearRGB()
+    fun pigment(source: LargeSequence<FiniteScalar>, gain: DrapeScalar) = fields.mixColour(
+        scalar(1.0), colour(source), fields.scalarToColour(gain), method = ColourMixMethod.NativeMultiplyRGB,
+    )
+    fun attribute(name: String) = fields.clamp(fields.attribute(AttributeFieldSpec(
+        ArtistValues.literal(name), ShaderFieldOutput.Scalar, AttributeFieldDomain.Geometry, AttributeOutput.Factor,
+    )))
+    fun bump(height: DrapeScalar) = appearance.bumpNormal(BumpSpec(
+        height, values[schema.normalStrength], length(1.0),
+        name = ArtistValues.literal("Exact saved physical drape cloth / thread height"),
+    ))
+
+    // The sample uses the named embroidery UV on the drape and the ordinary UV on plain gold thread.
+    val isGold = name == "gold_thread"
+    val embroidery = group(inputs.embroidery, inputs.embroideryAddress, "embroidery_pattern",
+        if (isGold) ordinaryUv else embroideryUv, variation, thread, relief, mask)
+    val goldGrain = fields.divide(fields.subtract(embroidery.output(variation), scalar(1.0)), values[schema.goldColourRange])
+    val goldGain = fields.add(scalar(1.0), fields.multiply(goldGrain, values[schema.goldFibreColour]))
+    val goldPigment = pigment(values[schema.goldColour].value, goldGain)
+    val goldFibreHeight = scalar(values[schema.goldFibreHeight].value.inMeters())
+    val shaderName = ArtistValues.literal("Measured drape $name")
+    val materialName = ArtistValues.literal(name)
+    val ior = values[schema.ior]
+    val subsurface = SubsurfaceSpec(scale = length(.05))
+
+    if (isGold) {
+        val height = fields.add(embroidery.output(thread), fields.multiply(goldGrain, goldFibreHeight))
+        return appearance.principled(
+            PrincipledSpec(materialName, fields.input(goldPigment), values[schema.goldMetallic],
+                values[schema.goldRoughness], ior, scalar(0.0), shaderName = shaderName, subsurface = subsurface),
+            bump(height),
+        )
+    }
+
+    // Only the annotated drape face receives the embroidery mask, with lined areas excluded.
+    val silk = group(inputs.silk, inputs.silkAddress, "silk_weave", ordinaryUv, variation, damask, weave, relief, roughness)
+    val lining = attribute(region.get(schema.regionFields.lining))
+    val embroidered = attribute(region.get(schema.regionFields.embroidery))
+    val raisedGeometry = attribute(region.get(schema.regionFields.geometric))
+    val goldMask = fields.multiply(embroidery.output(mask),
+        fields.multiply(embroidered, fields.subtract(scalar(1.0), lining)))
+    val silkGrain = fields.divide(fields.subtract(silk.output(variation), scalar(1.0)), values[schema.silkColourRange])
+    val silkDamask = fields.multiply(fields.subtract(silk.output(damask), scalar(.5)),
+        fields.subtract(scalar(1.0), lining))
+    val silkGain = fields.add(scalar(1.0),
+        fields.add(fields.multiply(silkGrain, values[schema.silkFibreColour]),
+            fields.multiply(silkDamask, values[schema.silkDamaskColour])))
+
+    // Preserve the measured dye, roughness, tint and sheen transitions at the same mask value.
+    val silkPigment = pigment(values[schema.silkColour].value, silkGain)
+    val base = fields.mixColour(goldMask, silkPigment, goldPigment)
+    val metallic = fields.multiply(goldMask, values[schema.goldMetallic])
+    val roughnessDelta = values[schema.goldRoughness].value.value - values[schema.silkRoughness].value.value
+    val finishRoughness = fields.add(
+        fields.add(values[schema.silkRoughness], fields.multiply(goldMask, scalar(roughnessDelta))),
+        fields.multiply(silk.output(roughness), values[schema.roughnessVariationWeight]),
+    )
+    val sheen = fields.multiply(fields.subtract(scalar(1.0), goldMask), values[schema.silkSheen])
+    val tint = fields.mixColour(goldMask, colour(values[schema.silkSpecularTint].value),
+        ObservedRgbVector(1.0, 1.0, 1.0).asLinearRGB())
+
+    // Physical height keeps the fine weave and thread while ignoring raised relief modelled in geometry.
+    val silkFibre = fields.multiply(silkGrain, scalar(values[schema.silkFibreHeight].value.inMeters()))
+    val silkHeight = fields.add(fields.multiply(silk.output(weave), values[schema.silkWeaveWeight]),
+        fields.add(fields.multiply(silk.output(relief), fields.subtract(scalar(1.0), lining)), silkFibre))
+    val goldHeight = fields.add(fields.add(embroidery.output(thread), fields.multiply(goldGrain, goldFibreHeight)),
+        fields.multiply(embroidery.output(relief), fields.subtract(scalar(1.0), raisedGeometry)))
+    val height = fields.add(fields.multiply(silkHeight, fields.subtract(scalar(1.0), goldMask)),
+        fields.multiply(goldHeight, goldMask))
+
+    return appearance.principled(
+        PrincipledSpec(materialName, fields.input(base), fields.input(metallic), fields.input(finishRoughness),
+            ior, scalar(0.0), shaderName = shaderName, subsurface = subsurface, specularTint = fields.input(tint),
+            sheen = SheenSpec(fields.input(sheen), colour(values[schema.silkSheenTint].value), values[schema.silkSheenRoughness])),
+        bump(height),
+    )
+}

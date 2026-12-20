@@ -1,0 +1,64 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexedName
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.ValueBinding
+
+/** Owned roles for the King’s two measured guardian instances and their temporary native pieces. */
+class RoyalStageGuardianRoles(
+    namespace: ValueBinding<String>,
+    componentId: String,
+    componentVersion: String,
+    register: (RoleFamily) -> RoleFamily,
+) {
+    class Guardian(
+        val body: RoleFamily, val volumes: RoleFamily,
+        val plinth: RoleFamily, val upperPlinth: RoleFamily,
+        val eyes: RoleFamily, val pupils: RoleFamily, val fangs: RoleFamily,
+        val firstCarvings: Map<String, RoleFamily>, val finalCarvings: Map<String, RoleFamily>,
+        val mane: RoleFamily, val thighCreases: RoleFamily, val crownCreases: RoleFamily,
+        val tail: RoleFamily, val collar: RoleFamily, val collarEdges: RoleFamily, val collarBeads: RoleFamily,
+        val charms: List<Charm>,
+    )
+
+    class Charm(val petals: RoleFamily, val centre: RoleFamily)
+
+    private val carvings = listOf(
+        "open_mouth", "left_eye_socket", "right_eye_socket", "left_nostril", "right_nostril",
+        "inner_ear_-1", "paw_toe_channel_-1_0", "paw_toe_channel_-1_1", "paw_toe_channel_-1_2",
+        "inner_ear_1", "paw_toe_channel_1_0", "paw_toe_channel_1_1", "paw_toe_channel_1_2",
+        "whisker_-1_0", "whisker_-1_1", "whisker_-1_2", "whisker_1_0", "whisker_1_1", "whisker_1_2",
+    )
+    private val lastCarvings = carvings.filterNot { it.startsWith("paw_toe_channel_") }
+
+    val instances = (0..1).map { instance ->
+        val prefix = "guardian_lion_0$instance"
+        fun member(suffix: String, data: String = "mesh") = register(roleFamily("$prefix.$suffix", constant(1L), indexBindings {
+            royalStageGeometryRole(namespace, componentId, componentVersion, constant("$prefix.$suffix"), "gilt", data)
+        }))
+        fun family(suffix: String, count: Long, digits: Long = 2L, curve: Boolean = false) =
+            register(roleFamily("$prefix.$suffix", constant(count), indexBindings {
+                val name = indexedName(constant("$prefix.$suffix"), indexValue(), minimumDigits = digits)
+                royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt", if (curve) "curve" else "mesh")
+            }))
+        val volumes = register(roleFamily("$prefix.anatomical-volumes", constant(33L), indexBindings {
+            val name = indexedName(constant("$prefix.anatomical_sculpture.volume_"), indexValue())
+            royalStageGeometryRole(namespace, componentId, componentVersion, name, "gilt")
+        }))
+        Guardian(
+            member("anatomical_sculpture", "volume_0.mesh"), volumes, member("plinth"), member("plinth_upper"),
+            family("eye_", 2L), family("pupil_", 2L), family("fang_", 2L),
+            carvings.associateWith { member("carve_$it") }, lastCarvings.associateWith { member("post_mane_$it") },
+            family("mane_lock_", 60L), family("thigh_crease_", 2L), family("crown_crease_", 4L),
+            member("curled_tail", "curve"), member("ceremonial_collar"),
+            family("ceremonial_collar.edge_", 2L, digits = 1L, curve = true),
+            family("ceremonial_collar.beaded_edge_", 2L, digits = 1L),
+            (0..2).map { charm ->
+                Charm(family("collar_charm_0$charm.petal_", 8L), member("collar_charm_0$charm.centre"))
+            },
+        )
+    }
+}

@@ -1,0 +1,351 @@
+package artwork.thenali.models.wall_frieze_register
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding))
+private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val nameType = StringType(1L)
+private val positiveCount = IntegerType(1L)
+private val nonnegative = IntegerType(0L)
+private val metrePair = ListType(metres, minimum = 2L, maximum = 2L)
+private val scalarPair = ListType(scalar, minimum = 2L, maximum = 2L)
+private val scalarTriplet = ListType(scalar, minimum = 3L, maximum = 3L)
+private val scalarQuad = ListType(scalar, minimum = 4L, maximum = 4L)
+private val pixelPair = ListType(positiveCount, minimum = 2L, maximum = 2L)
+private val pixelQuad = ListType(nonnegative, minimum = 4L, maximum = 4L)
+
+/** Local Y planes and convex relief depths in metres. */
+class FriezeDepths : ConfigurationSchema() {
+    val backgroundFront = required("background_front", metres)
+    val backgroundBack = required("background_back", metres)
+    val scallopFront = required("scallop_front", metres)
+    val scallopBack = required("scallop_back", metres)
+    val scallopCrown = required("red_crown_relief", metres)
+    val petalBase = required("petal_base", metres)
+    val petalRelief = required("petal_relief", metres)
+    val tubes = required("gold_tubes_front", metres)
+    val rings = required("medallion_rings_front", metres)
+    val tealEdge = required("teal_edge", metres)
+    val tealDome = required("teal_dome", metres)
+    val boss = required("boss_front", metres)
+    val border = required("border_front", metres)
+    val pendant = required("drop_front", metres)
+}
+
+/** Independent source sampling densities for tubes, curved panels, petals, and lathe details. */
+class FriezeTessellation : ConfigurationSchema() {
+    val circle = required("circle", positiveCount)
+    val tubeSides = required("tube_sides", positiveCount)
+    val curveSteps = required("curve_steps", positiveCount)
+    val petalRows = required("petal_radial_steps", positiveCount)
+    val petalColumns = required("petal_angular_steps", positiveCount)
+    val latheSides = required("lathe_segments", positiveCount)
+    val latheRows = required("lathe_profile_steps", positiveCount)
+}
+
+/** Bottom and height of a blue background band. */
+class FriezeBand : ConfigurationSchema() {
+    val bottom = required("z_min_m", metres)
+    val height = required("height_m", metres)
+}
+
+/** Height and physical radius of a continuous gold rail. */
+class FriezeRail : ConfigurationSchema() {
+    val z = required("z_m", metres)
+    val radius = required("radius_m", metres)
+}
+
+/** Horizontal location and vertical endpoints of a gold joint rail. */
+class FriezeVerticalRail : ConfigurationSchema() {
+    val x = required("u_m", metres)
+    val radius = required("radius_m", metres)
+    val range = required("z_range_m", metrePair)
+}
+
+/** Ordered bead row height, count, and radius. */
+class FriezeBeads : ConfigurationSchema() {
+    val z = required("z_m", metres)
+    val count = required("count", positiveCount)
+    val radius = required("radius_m", metres)
+}
+
+/** Endpoints and power of one of the rigid scallop boundaries. */
+class FriezeScallopBoundary : ConfigurationSchema() {
+    val start = required("start_x_m", metres)
+    val end = required("end_x_m", metres)
+    val centre = required("centre_z_m", metres)
+    val edge = required("end_z_m", metres)
+    val power = required("power", scalar)
+}
+
+/** Upper and lower curves, the two gilt rims and the lower underlip. */
+class FriezeScallop : ConfigurationSchema() {
+    private val boundaryType = RecordType(FriezeScallopBoundary::class)
+    internal val boundaryFields get() = boundaryType.schema
+
+    val upper = required("upper", boundaryType)
+    val lower = required("lower", boundaryType)
+    val rims = required("rim_radii_m", metrePair)
+    val lipDepth = required("lower_underlip_depth_m", metres)
+    val lipWidth = required("lower_underlip_width_m", metres)
+}
+
+/** Radius of a medallion ring and of its cross section. */
+class FriezeRing : ConfigurationSchema() {
+    val radius = required("radius_m", metres)
+    val tube = required("tube_radius_m", metres)
+}
+
+/** Bead count and radial dimensions of the rosette bead ring. */
+class FriezeRosetteBeads : ConfigurationSchema() {
+    val count = required("count", positiveCount)
+    val radial = required("radial_m", metres)
+    val radius = required("radius_m", metres)
+}
+
+/** Physical radii and ordered angular width stations of a closed medallion petal. */
+class FriezePetal : ConfigurationSchema() {
+    val root = required("root_radius_m", metres)
+    val tip = required("tip_radius_m", metres)
+    val edge = required("edge_tube_radius_m", metres)
+    val angle = required("angle_offset_radians", scalar)
+    val widths = required("radial_halfwidth_samples", ListType(scalarPair, minimum = 2L))
+
+    init { metadata("shoulder_radius_m", "root_half_angle_radians", "shoulder_half_angle_radians", "tip_half_angle_radians") }
+}
+
+/** Profile override and dimensions of one complete fluted drop. */
+class FriezePendant : ConfigurationSchema() {
+    val x = required("u_m", metres)
+    val top = required("top_z_m", metres)
+    val bottom = required("bottom_z_m", metres)
+    val radius = required("max_radius_m", metres)
+    val profile = optional("profile_override", ListType(scalarPair))
+
+    init { metadata("kind") }
+}
+
+/** Centre and two radii of a terminal ring and its boss. */
+class FriezeButton : ConfigurationSchema() {
+    val x = required("u_m", metres)
+    val z = required("z_m", metres)
+    val radius = required("radius_m", metres)
+    val boss = required("boss_radius_m", metres)
+}
+
+/** Boss placement and ordered bead heights of one small palmette. */
+class FriezeSmallPalmette : ConfigurationSchema() {
+    val x = required("u_m", metres)
+    val z = required("z_m", metres)
+    val height = required("height_m", metres)
+    val beads = required("bead_z_m", ListType(metres))
+
+    init { metadata("width_m") }
+}
+
+/** Source pixel outlines and depths of the central finial and its boss. */
+class FriezeFinial : ConfigurationSchema() {
+    val x = required("u_m", metres)
+    val z = required("z_m", metres)
+    val radius = required("centre_radius_m", metres)
+    val leaves = required("leaf_outlines_record_px", ListType(ListType(scalarPair, minimum = 3L)))
+    val depth = required("leaf_relief_m", metres)
+
+    init { metadata("leaf_lengths_m", "leaf_angles_rad", "leaf_width_m", "relief_m") }
+}
+
+/** Individually named metre-space leaf outlined at its own front and relief depths. */
+class FriezeLargeLeaf : ConfigurationSchema() {
+    val name = required("name", nameType)
+    val outline = required("outline_xz_m", ListType(metrePair, minimum = 3L))
+    val front = required("front_y_m", metres)
+    val edge = required("edge_relief_m", metres)
+    val crown = required("maximum_relief_m", metres)
+
+    init { metadata("source_landmark_record_px", "source_sha256") }
+}
+
+/** Mapping from native PNG sample indices through the source record into physical metres. */
+class FriezeSourceScale : ConfigurationSchema() {
+    val native = required("native_png_size_px", pixelPair)
+    val record = required("coordinate_record_size_px", pixelPair)
+    val frame = required("front_rectangle_px", scalarQuad)
+    val factor = required("metres_per_record_pixel", metres)
+
+    init { metadata("rule") }
+}
+
+/** Widths are supplied by the measured crop. These controls describe the relief and separator rows. */
+class FriezeBorder : ConfigurationSchema() {
+    val indices = required("large_lotus_indices", ListType(nonnegative))
+    val rows = required("centre_record_y_px", ListType(scalar))
+    val columns = required("bead_column_record_x_px", ListType(scalar))
+    val height = required("height_m", metres)
+    val beadRadius = required("bead_radius_m", metres)
+    val depth = required("relief_depth_m", metres)
+    val large = required("large_lobes", ListType(scalarTriplet))
+    val small = required("small_lobes", ListType(scalarTriplet))
+
+    init { metadata("source_rule", "centres_record_x_px", "width_m", "floral_texture_flag") }
+}
+
+/** Exact native crop, mutually ordered closed outlines, and foundation measurements. */
+class FriezeBorderProfile : ConfigurationSchema() {
+    val row = required("row", nonnegative)
+    val index = required("index", nonnegative)
+    val crop = required("source_crop_native_xyxy", pixelQuad)
+    val outlines = required("outline_parts_local_native_px", ListType(ListType(scalarPair, minimum = 3L), minimum = 1L))
+    val foundation = required("foundation_depth_m", metres)
+    val scale = required("physical_metres_per_native_pixel", metres)
+
+    init { metadata("outline_local_native_px", "source_sha256", "source_outline_area_pixels") }
+}
+
+/** The reference span, list of resized members, and translation of every other sculpture. */
+class FriezeWidthFit : ConfigurationSchema() {
+    val reference = required("reference_width_m", metres)
+    val spans = required("full_span_parts", ListType(nameType))
+    val ornamentOffset = required("ornament_translation_x_m", metres)
+}
+
+/** Length and unit count of one of the two published source products. */
+class FriezeVariant : ConfigurationSchema() {
+    val length = required("length_m", metres)
+    val count = required("unit_count", positiveCount)
+    val joints = optional("joint_planes_u_m", metrePair)
+
+    init { metadata("origin_u_m") }
+}
+
+/** The complete wall register and separately published single unit. */
+class FriezeVariants : ConfigurationSchema() {
+    private val variantType = RecordType(FriezeVariant::class)
+    internal val variantFields get() = variantType.schema
+
+    val register = required("frieze_register", variantType)
+    val unit = required("frieze_unit", variantType)
+}
+
+/** Exact declaration of the producer material and original entity for this component. */
+class FriezeSavedMaterial : ConfigurationSchema() {
+    val input = required("input_id", nameType)
+    val component = required("component_id", nameType)
+    val version = required("version", nameType)
+    val output = required("output_name", nameType)
+    val entity = required("entity_id", nameType)
+}
+
+/** Admit the original measured source document and retain descriptive fields for capture. */
+class FriezeMeasurements : ConfigurationSchema() {
+    private val values = scope("values")
+
+    private val depthsType = RecordType(FriezeDepths::class)
+    private val tessellationType = RecordType(FriezeTessellation::class)
+    private val bandsType = RecordType(FriezeBand::class)
+    private val railsType = RecordType(FriezeRail::class)
+    private val verticalType = RecordType(FriezeVerticalRail::class)
+    private val beadsType = RecordType(FriezeBeads::class)
+    private val scallopType = RecordType(FriezeScallop::class)
+    private val ringsType = RecordType(FriezeRing::class)
+    private val rosetteType = RecordType(FriezeRosetteBeads::class)
+    private val petalType = RecordType(FriezePetal::class)
+    private val pendantsType = RecordType(FriezePendant::class)
+    private val buttonsType = RecordType(FriezeButton::class)
+    private val smallPalmettesType = RecordType(FriezeSmallPalmette::class)
+    private val finialType = RecordType(FriezeFinial::class)
+    private val leavesType = RecordType(FriezeLargeLeaf::class)
+    private val sourceScaleType = RecordType(FriezeSourceScale::class)
+    private val borderType = RecordType(FriezeBorder::class)
+    private val borderProfilesType = RecordType(FriezeBorderProfile::class)
+    private val fitType = RecordType(FriezeWidthFit::class)
+    private val variantsType = RecordType(FriezeVariants::class)
+    private val bindingsType = RecordType(FriezeSavedMaterial::class)
+
+    internal val depthsFields get() = depthsType.schema
+    internal val tessellationFields get() = tessellationType.schema
+    internal val bandsFields get() = bandsType.schema
+    internal val railsFields get() = railsType.schema
+    internal val verticalFields get() = verticalType.schema
+    internal val beadsFields get() = beadsType.schema
+    internal val scallopFields get() = scallopType.schema
+    internal val ringsFields get() = ringsType.schema
+    internal val rosetteFields get() = rosetteType.schema
+    internal val petalFields get() = petalType.schema
+    internal val pendantsFields get() = pendantsType.schema
+    internal val buttonsFields get() = buttonsType.schema
+    internal val smallPalmettesFields get() = smallPalmettesType.schema
+    internal val finialFields get() = finialType.schema
+    internal val leavesFields get() = leavesType.schema
+    internal val sourceScaleFields get() = sourceScaleType.schema
+    internal val borderFields get() = borderType.schema
+    internal val borderProfilesFields get() = borderProfilesType.schema
+    internal val fitFields get() = fitType.schema
+    internal val variantsFields get() = variantsType.schema
+    internal val bindingsFields get() = bindingsType.schema
+
+    val length = values.required("length_m", metres)
+    val zRange = values.required("z_range_m", metrePair)
+    val medallionCount = values.required("medallion_count", positiveCount)
+    val pitch = values.required("repeat_pitch_m", metres)
+    val centres = values.required("centres_u_m", ListType(metres))
+    val medallionZ = values.required("medallion_centre_z_m", metres)
+    val petalCount = values.required("petal_count", positiveCount)
+    val tealDiameter = values.required("teal_inset_diameter_m", metres)
+    val bossDiameter = values.required("centre_gilt_boss_diameter_m", metres)
+    val fluteCount = values.required("pendant_flute_count", positiveCount)
+    val fluteAmplitude = values.required("pendant_flute_amplitude", scalar)
+    val pendantProfile = values.required("pendant_profile", ListType(scalarPair, minimum = 2L))
+    val finishAttribute = values.required("frieze_finish_attribute", nameType)
+    val finish = values.required("frieze_finish_mode", scalar)
+    val goldMaterial = values.required("gold_ground_material_input", nameType)
+    val goldFinish = values.required("gold_ground_finish_mode", scalar)
+    val phase = values.required("register_phase_offset_m", metres)
+    val phaseParts = values.required("register_phase_parts", ListType(nameType))
+    val unitPitch = values.optional("unit_output_repeat_pitch_m", metres)
+
+    val depths = values.required("depths_m", depthsType)
+    val tessellation = values.required("tessellation", tessellationType)
+    val bands = values.required("border_bands", ListType(bandsType))
+    val rails = values.required("border_rails", ListType(railsType))
+    val vertical = values.required("vertical_rails", ListType(verticalType))
+    val beads = values.required("bead_rows", ListType(beadsType))
+    val scallop = values.required("scallop_curves", scallopType)
+    val rings = values.required("medallion_rings", ListType(ringsType))
+    val rosette = values.required("medallion_beads", rosetteType)
+    val petal = values.required("petal_profile", petalType)
+    val pendants = values.required("pendants", ListType(pendantsType))
+    val buttons = values.required("terminal_buttons", ListType(buttonsType))
+    val smallPalmettes = values.required("small_palmettes", ListType(smallPalmettesType))
+    val finial = values.required("centre_finial", finialType)
+    val leaves = values.required("large_palmette_leaf_profiles", ListType(leavesType))
+    val sourceScale = values.required("source_profile", sourceScaleType)
+    val border = values.required("border_sculpture", borderType)
+    val borderProfiles = values.required("native_border_profiles", ListType(borderProfilesType))
+    val fit = values.required("unit_width_fit", fitType)
+    val variants = values.required("declared_variants", variantsType)
+    val bindings = values.required("saved_bindings", ListType(bindingsType, minimum = 5L, maximum = 5L))
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata(
+            "face_y_m", "back_y_m", "medallion_outer_diameter_m", "petal_radial_range_m", "petal_depth_m",
+            "gold_outer_rim_radius_m", "teal_dome_depth_m", "fixed_scallop_span_m", "scallop_endpoint_z_m",
+            "scallop_bottom_z_m", "scallop_panel_thickness_m", "nested_gold_rim_widths_m",
+            "fixed_terminal_bottom_z_m", "terminal_drop_height_m", "material_regions", "scallop_rule",
+            "ownership", "unit_reuse_rule", "scallop_source_fit", "source_pendant_profiles",
+            "small_palmette_lobes", "metric_artwork_attribute", "metric_artwork_enabled_attribute",
+            "floral_band_attribute", "source_png_digests",
+        )
+        constructionValues("values")
+    }
+}

@@ -1,0 +1,85 @@
+package artwork.thenali.models.wall_shell
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding))
+private val lengthPair = ListType(metres, minimum = 2L, maximum = 2L)
+private val section = ListType(lengthPair, minimum = 3L)
+private val text = StringType(1L)
+
+/** An authored rough through-opening and its stable reveal identity. */
+class WallShellOpening : ConfigurationSchema() {
+    val id = required("id", text)
+    val tier = required("variant", text)
+    val centre = required("u_centre_m", metres)
+    val size = required("rough_width_height_m", lengthPair)
+    val range = required("rough_z_range_m", lengthPair)
+
+    init {
+        metadata("centre_xyz_m")
+    }
+}
+
+/**
+ * Preserves all original shell measurements and groups the profiles by their
+ * native geometric purpose. Only the opening-index field is painted onto the
+ * civil masonry mesh by the original builder.
+ */
+class WallShellMeasurements : ConfigurationSchema() {
+    private val values = scope("values")
+    private val openingType = RecordType(WallShellOpening::class)
+    internal val openingFields get() = openingType.schema
+
+    val length = values.required("length_m", metres)
+    val height = values.required("height_m", metres)
+    val thickness = values.required("thickness_m", metres)
+    val openingCount = values.required("opening_count", IntegerType(1L))
+    val openings = values.required("openings", ListType(openingType, minimum = 1L))
+    val bayCount = values.required("bay_count", IntegerType(1L))
+    val centres = values.required("pilaster_centres_u_m", ListType(metres, minimum = 2L))
+    val coursePitch = values.required("stone_course_pitch_u_z_m", lengthPair)
+    val mortarJoint = values.required("course_joint_m", metres)
+    val mortarRecess = values.required("mortar_recess_depth_m", metres)
+    val endRebate = values.required("end_rebate_depth_m", metres)
+    val arris = values.required("edge_arris_m", metres)
+    val revealName = values.required("opening_reveal_attribute", text)
+
+    val plinthProfile = values.required("plinth_yz_profile_m", section)
+    val corniceProfile = values.required("cornice_yz_profile_m", section)
+    val bodyProfile = values.required("pilaster_body_yz_profile_m", section)
+    val capProfile = values.required("pilaster_cap_yz_profile_m", section)
+    val baseProfile = values.required("pilaster_base_yz_profile_m", section)
+    val panelProfile = values.required("pilaster_panel_yz_profile_m", section)
+    val bodyWidth = values.required("pilaster_width_m", metres)
+    val capWidth = values.required("pilaster_cap_width_m", metres)
+    val baseWidth = values.required("pilaster_base_width_m", metres)
+    val panelWidth = values.required("pilaster_panel_width_m", metres)
+    val sillProfile = values.required("tier_sill_yz_offsets_m", section)
+    val lintelProfile = values.required("tier_lintel_yz_offsets_m", section)
+    val corbelProfile = values.required("corbel_yz_offsets_m", section)
+    val corbelWidth = values.required("corbel_width_m", metres)
+
+    private val binding = values.scope("input_binding")
+    val materialInput = binding.required("input_id", text)
+    val materialComponent = binding.required("component_id", text)
+    val materialVersion = binding.required("version", text)
+    val materialOutput = binding.required("output_name", text)
+    val materialEntity = binding.required("entity_id", text)
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("bounds_local_xyz_m", "bay_pitch_m", "pilaster_inward_projection_m", "window_tier_rule",
+            "contact_planes", "entity_rule", "geometry_weld_tolerance_m", "stone_metric_attribute",
+            "stone_metric_enabled_attribute", "source_shell_png_sha256", "window_rebate_contract")
+        constructionValues("values")
+    }
+}

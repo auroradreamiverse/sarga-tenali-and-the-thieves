@@ -1,0 +1,286 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * A station in an ordered radial section. Its height can also be the
+ * normalized running coordinate when evaluating a radius ratio.
+ */
+internal data class LampSectionStation(val radius: Double, val height: Double)
+
+/**
+ * The vessel, optional standing boss and actual liquid share an exact wall
+ * profile. Annular liquid needs its seam welded and its two cap faces removed.
+ */
+internal data class LampVesselSections(
+    val outer: List<LampSectionStation>,
+    val inner: List<LampSectionStation>,
+    val liquid: List<LampSectionStation>,
+    val hub: List<LampSectionStation>?,
+    val oilBottom: Double,
+    val oilTop: Double,
+)
+
+/**
+ * Measured transform from the unit-radius spoon profile to one socket. The
+ * source evaluates the two horizontal stretch factors before rotating the rim.
+ */
+internal data class LampSocket(
+    val centre: Vec3,
+    val radial: Vec3,
+    val tangent: Vec3,
+    val length: Double,
+    val width: Double,
+    val depth: Double,
+    val rim: Double,
+    val profile: List<LampSectionStation>,
+)
+
+/**
+ * The tube radius belongs to the piece. The individual point ratios taper the
+ * charred tip. The points also carry the metre-UV axial reference.
+ */
+internal data class LampWickPoint(val centre: Vec3, val radiusRatio: Double)
+
+internal data class LampWickPiece(
+    val suffix: String,
+    val materialRegion: String,
+    val tubeRadius: Double,
+    val path: List<LampWickPoint>,
+    val arcLength: Double,
+    val strand: Int?,
+)
+
+/**
+ * Resolves the measured vessel profile and wick controls once, then computes
+ * the bowl, oil, spoon sockets and wick sections in the original order.
+ */
+internal class LampVessel(
+    measurements: Measurements,
+    schema: CourtLampMeasurements,
+    variant: ConfigurationRecord,
+    bowl: ConfigurationRecord,
+) {
+    private val controls = measurements[schema.geometryDetails].value
+    private val details = schema.geometryDetailsFields
+    private val resolution = measurements[schema.resolution].value
+    private val sampling = schema.resolutionFields
+    private val wick = variant.get(schema.variantFields.wickGeometry)
+    private val wickFields = schema.variantFields.wickFields
+
+    val rim = bowl.get(schema.variantFields.bowlFields.rimZM).inMeters()
+    val depth = bowl.get(schema.variantFields.bowlFields.depthM).inMeters()
+    val radius = bowl.get(schema.variantFields.bowlFields.bodyRadiusM).inMeters()
+    val wickCount = Math.toIntExact(bowl.get(schema.variantFields.bowlFields.wickCount))
+    val petalCount = Math.toIntExact(bowl.get(schema.variantFields.bowlFields.lotusPetalCount))
+    val wallThickness = controls.get(details.bowlWallThicknessM).inMeters()
+
+    private val sampledSection = measurements[schema.bowlOuterSampledSectionNormalizedRHeight].value.map {
+        LampSectionStation(it[0].value, it[1].value)
+    }
+    private val tipRatios = measurements[schema.charredTipRadiusProfileTRatio].value.map {
+        LampSectionStation(it[1].value, it[0].value)
+    }
+    private val oilOffset = measurements[schema.oilSurfaceBelowRimM].value.inMeters()
+    private val oilDepth = measurements[schema.oilVisibleDepthM].value.inMeters()
+    private val spoutSize = bowl.get(schema.variantFields.bowlFields.spoutLengthWidthDepthM).map { it.inMeters() }
+    private val spoutOverlap = bowl.get(schema.variantFields.bowlFields.spoutRootOverlapM).inMeters()
+    private val phase = when (val authored = variant.find(schema.variantFields.wickPhaseDeg)) {
+        Presence.Missing -> 0.0
+        is Presence.Present -> authored.value.inRadians()
+    }
+
+    val diameter = wick.get(wickFields.diameterM).inMeters()
+    val exposed = wick.get(wickFields.exposedLengthM).inMeters()
+    val seated = wick.get(wickFields.seatedLengthM).inMeters()
+    val charredLength = wick.get(wickFields.charredTipLengthM).inMeters()
+    val strandCount = Math.toIntExact(wick.get(wickFields.braidStrandCount))
+    val pitch = wick.get(wickFields.braidPitchM).inMeters()
+
+    /**
+     * Offset the measured outer wall along its actual local normal. The two
+     * boundary gradients are one-sided, matching the authored sampled section.
+     * Add the liquid wall overlap and close around either the hub or the axis.
+     */
+    fun sections(hubRadius: Double?): LampVesselSections {
+        // The source captures the outer rows as Mathutils Float32 pairs before the normal work.
+        val outer = sampledSection.map { source ->
+            LampSectionStation((source.radius * radius).lampNative(), (rim + source.height * depth).lampNative())
+        }
+        val inner = outer.mapIndexed { index, point ->
+            val left = outer[(index - 1).coerceAtLeast(0)]
+            val right = outer[(index + 1).coerceAtMost(outer.lastIndex)]
+            val divisor = if (index == 0 || index == outer.lastIndex) 1.0 else 2.0
+            val dr = (right.radius - left.radius) / divisor
+            val dz = (right.height - left.height) / divisor
+            val magnitude = sqrt(dr * dr + dz * dz)
+            require(magnitude > 0.0) { "A lamp bowl wall requires a nonzero section tangent." }
+
+            val cavityRadius = if (index == 0) 0.0 else (point.radius + (-dz / magnitude) * wallThickness).coerceAtLeast(0.0)
+            LampSectionStation(cavityRadius, point.height + (dr / magnitude) * wallThickness)
+        }
+
+        // Retain every source section inside the oil depth. Only its end rows are interpolated.
+        val oilTop = rim - oilOffset
+        val oilBottom = oilTop - oilDepth
+        val embed = controls.get(details.oilWallContactEmbedM).inMeters()
+        val oilWall = buildList {
+            add(LampSectionStation(lampRadiusAt(inner, oilBottom), oilBottom))
+            addAll(inner.filter { it.height > oilBottom && it.height < oilTop })
+            add(LampSectionStation(lampRadiusAt(inner, oilTop), oilTop))
+        }.map { it.copy(radius = it.radius + embed) }
+
+        if (hubRadius == null) {
+            val liquid = listOf(LampSectionStation(0.0, oilBottom)) + oilWall + LampSectionStation(0.0, oilTop)
+            return LampVesselSections(outer, inner, liquid, null, oilBottom, oilTop)
+        }
+
+        // The standing boss has its own measured flare. Its oil boundary runs in the reverse axial direction.
+        val hubRadii = controls.get(details.hubProfileRadiusFractions)
+        val hubHeights = controls.get(details.hubProfileHeightFractions)
+        require(hubRadii.count == hubHeights.count)
+        val lower = rim - depth - controls.get(details.hubBowlEmbedM).inMeters()
+        val upper = rim + controls.get(details.hubUpperOverlapM).inMeters()
+        val hub = hubRadii.zip(hubHeights).map { (r, z) ->
+            LampSectionStation(hubRadius * r.value, lower + (upper - lower) * z.value)
+        }
+        val inside = buildList {
+            add(LampSectionStation(lampRadiusAt(hub, oilTop) - embed, oilTop))
+            for (point in hub.asReversed()) {
+                if (point.height > oilBottom && point.height < oilTop) add(point.copy(radius = point.radius - embed))
+            }
+            add(LampSectionStation(lampRadiusAt(hub, oilBottom) - embed, oilBottom))
+        }
+
+        return LampVesselSections(outer, inner, oilWall + inside + oilWall.first(), hub, oilBottom, oilTop)
+    }
+
+    /**
+     * Generate one source spoon profile and the exact equally spaced socket
+     * centres. The shell's thickness remains physical at every bowl size.
+     */
+    fun sockets(): List<LampSocket> {
+        val (length, width, depth) = spoutSize
+        val samples = Math.toIntExact(resolution.get(sampling.spoutRadial))
+        val shell = controls.get(details.spoutShellThicknessM).inMeters()
+        val radialShell = shell / (minOf(length, width) / 2.0)
+
+        // The outer wall runs outwards and the inner wall returns to the centre.
+        val profile = buildList {
+            for (index in 0..samples) {
+                val t = index.toDouble() / samples
+                add(LampSectionStation(t, -depth + depth * t * t))
+            }
+            for (index in samples downTo 0) {
+                val t = index.toDouble() / samples
+                add(LampSectionStation((t - radialShell).coerceAtLeast(0.0), -depth + depth * t * t + shell))
+            }
+        }
+
+        return List(wickCount) { index ->
+            val angle = 2.0 * PI * index / wickCount + phase
+            val radial = Vec3(cos(angle), sin(angle), 0.0).lampNative()
+            val tangent = Vec3(-radial.y, radial.x, 0.0)
+            val centre = radial.lampNativeScale(radius - spoutOverlap + length / 2.0)
+            LampSocket(centre, radial, tangent, length, width, depth, rim, profile)
+        }
+    }
+
+    /**
+     * Solve the authored circular bend for its outward displacement. Each
+     * cotton strand traces a separate helix around that bend; the tip follows
+     * the unbraided axis and retains the measured taper and overlap.
+     */
+    fun wickPieces(socket: LampSocket): List<LampWickPiece> {
+        val total = seated + exposed
+        val outward = wick.get(wickFields.outwardBendM).inMeters()
+        var low = 0.00001
+        var high = 2.3
+        repeat(40) {
+            val angle = (low + high) / 2.0
+            if ((1.0 - cos(angle)) / angle < outward / total) low = angle else high = angle
+        }
+        val curveRadius = total / ((low + high) / 2.0)
+
+        // The wick starts inside the physical spoon shell and emerges at the original bend angle.
+        val shell = controls.get(details.spoutShellThicknessM).inMeters()
+        val embed = controls.get(details.wickSocketEmbedM).inMeters()
+        val start = (socket.centre + Vec3(0.0, 0.0, rim - socket.depth + shell - embed).lampNative()).lampNative()
+        val samples = Math.toIntExact(resolution.get(sampling.wickPathSamples))
+        val charStart = total - charredLength
+        val cottonEnd = charStart + controls.get(details.wickCharredOverlapM).inMeters()
+        val orbit = wick.get(wickFields.braidOrbitRadiusM).inMeters()
+        val cottonRadius = wick.get(wickFields.braidStrandRadiusM).inMeters()
+
+        fun piece(strand: Int?): LampWickPiece {
+            val from = if (strand == null) charStart else 0.0
+            val to = if (strand == null) total else cottonEnd
+            val path = List(samples + 1) { index ->
+                val along = from + (to - from) * index / samples
+                val angle = along / curveRadius
+                val base = (start + socket.radial.lampNativeScale(curveRadius * (1.0 - cos(angle)))).lampNative()
+                val point = (base + Vec3(0.0, 0.0, curveRadius * sin(angle)).lampNative()).lampNative()
+
+                if (strand == null) {
+                    LampWickPoint(point, lampRadiusAt(tipRatios, index.toDouble() / samples))
+                } else {
+                    val normal = (socket.radial.lampNativeScale(cos(angle)) - Vec3(0.0, 0.0, sin(angle)).lampNative()).lampNative()
+                    val phase = 2.0 * PI * along / pitch + 2.0 * PI * strand / strandCount
+                    val offset = (normal.lampNativeScale(cos(phase)) + socket.tangent.lampNativeScale(sin(phase))).lampNative()
+                    LampWickPoint((point + offset.lampNativeScale(orbit)).lampNative(), 1.0)
+                }
+            }
+
+            // Mathutils reports each segment length from Float32 coordinates before the Python sum.
+            val arc = path.zipWithNext().sumOf { (a, b) ->
+                val delta = (b.centre - a.centre).lampNative()
+                val x = delta.x.toFloat()
+                val y = delta.y.toFloat()
+                val z = delta.z.toFloat()
+                sqrt(x * x + y * y + z * z).toDouble()
+            }
+            return if (strand == null) {
+                LampWickPiece("charred_tip", "charred_tip", diameter / 2.0, path, arc, null)
+            } else {
+                LampWickPiece("cotton.strand.$strand", "cotton_wick", cottonRadius, path, arc, strand)
+            }
+        }
+
+        return List(strandCount) { piece(it) } + piece(null)
+    }
+}
+
+/**
+ * Interpolate in authored row order using the first bracketing interval. The
+ * first and last samples supply the original out-of-range values.
+ */
+internal fun lampRadiusAt(profile: List<LampSectionStation>, height: Double): Double {
+    for (index in 0 until profile.lastIndex) {
+        val a = profile[index]
+        val b = profile[index + 1]
+        if (a.height <= height && height <= b.height) {
+            return a.radius + (b.radius - a.radius) * (height - a.height) / (b.height - a.height)
+        }
+    }
+    return if (height < profile.first().height) profile.first().radius else profile.last().radius
+}
+
+internal fun Double.lampNative() = toFloat().toDouble()
+
+internal fun Vec3.lampNative() = Vec3.preservingSignedZero(x.lampNative(), y.lampNative(), z.lampNative())
+
+internal fun Vec3.lampNativeScale(factor: Double): Vec3 {
+    val nativeFactor = factor.toFloat()
+    return Vec3.preservingSignedZero(
+        (x.toFloat() * nativeFactor).toDouble(),
+        (y.toFloat() * nativeFactor).toDouble(),
+        (z.toFloat() * nativeFactor).toDouble(),
+    )
+}

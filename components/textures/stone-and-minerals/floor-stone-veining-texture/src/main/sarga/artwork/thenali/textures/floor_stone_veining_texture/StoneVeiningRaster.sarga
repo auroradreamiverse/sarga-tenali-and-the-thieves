@@ -1,0 +1,145 @@
+package artwork.thenali.textures.floor_stone_veining_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageRowOrder
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterColourDecodeMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterExtent
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+import kotlin.math.abs
+
+/** Applies the original logical-to-PNG affine and checks the authored parallelogram. */
+internal fun stoneVeiningCorners(
+    logical: List<Pair<Double, Double>>, affine: List<Double>,
+): List<Pair<Double, Double>> {
+    val quad = logical.map { (x, y) ->
+        (affine[0] * x + affine[1] * y + affine[2]) to (affine[3] * x + affine[4] * y + affine[5])
+    }
+    fun close(a: Double, b: Double) = abs(a - b) <= 1e-8 + 1e-5 * abs(b)
+    require(close(quad[1].first - quad[0].first, quad[2].first - quad[3].first) &&
+        close(quad[1].second - quad[0].second, quad[2].second - quad[3].second) &&
+        close(quad[3].first - quad[0].first, quad[2].first - quad[1].first) &&
+        close(quad[3].second - quad[0].second, quad[2].second - quad[1].second)) {
+        "Measured artwork quad must be affine."
+    }
+    return quad
+}
+
+/**
+ * Bakes the source-backed atlas. The original affine sampler and four-way edge blend operate
+ * on encoded source pixels. The Sarga sRGB control converts the finished field to linear RGB.
+ */
+internal fun bakeStoneVeining(
+    images: PreparedImages, source: RasterField<EncodedColour>, storage: OwnedBufferStore,
+    corners: List<Pair<Double, Double>>, width: Long, height: Long, spanX: Double, spanY: Double, seam: Double,
+): ImageRecipe {
+    require(width > 0 && height > 0 && spanX > 0.0 && spanY > 0.0)
+    val extent = RasterExtent(width, height)
+    val grid = ImageGridSpec.logical(extent, ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft)
+    val output = ImageGridSpec.logical(extent, ChannelLayout.RGBA, NumericPrecision.Binary32, PixelOrigin.TopLeft)
+    val crop = StoneVeiningCrop(source, corners)
+    return storage.capacity.reserve("resident", crop.bytes).use {
+        val raster = crop.read()
+        fun encoded(channel: Int) = images.fromScalarRows(grid, LargeSequence.borrowed(extent.pixelCount, storage::checkActive) { index ->
+            val u = ((index % width) + 0.5) / width
+            val v = 1.0 - ((index / width) + 0.5) / height
+            val wx = if (seam > 0.0) 0.5 * (1.0 - minOf(u, 1.0 - u) / (seam / spanX)).coerceIn(0.0, 1.0) else 0.0
+            val wy = if (seam > 0.0) 0.5 * (1.0 - minOf(v, 1.0 - v) / (seam / spanY)).coerceIn(0.0, 1.0) else 0.0
+
+            // The interior is the original sample. Only the measured seam has reflected terms.
+            fun sample(x: Double, y: Double, weight: Double): Double =
+                if (weight == 0.0) 0.0 else crop.sample(raster, x, y, channel) * weight
+
+            FiniteScalar(sample(u, v, (1.0 - wx) * (1.0 - wy)) +
+                sample(1.0 - u, v, wx * (1.0 - wy)) + sample(u, 1.0 - v, (1.0 - wx) * wy) +
+                sample(1.0 - u, 1.0 - v, wx * wy))
+        })
+        val linear = images.decodeColour(images.encodedColour(encoded(0), encoded(1), encoded(2)),
+            RasterColourDecodeMethod.PiecewiseSRGBToLinearV1)
+        fun channel(value: RasterChannel) = RasterChannelSource.Field(images.channel(linear, value))
+        images.nativeFloatRGBA(NativeFloatRGBASpec(
+            ChannelPackingSpec(channel(RasterChannel.R), channel(RasterChannel.G), channel(RasterChannel.B),
+                RasterChannelSource.Constant(ArtistValues.scalar(1.0)), ChannelEncoding.LinearRGB),
+            output, PixelMeaning.LinearColour, NativeImageUpdate.BeforePack, NativePackedImage.OpenExrFloat32ZipV1,
+            nativeColourSpace = ImageColourSpace.NonColor, rowOrder = NativeImageRowOrder.PreserveRasterRowsInNativeBuffer,
+            fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
+        ))
+    }
+}
+
+/**
+ * Copies the reachable PNG pixels once for the affine operation. Interpolation retains absolute
+ * PNG coordinates, so clamping, neighbours and fractional weights match the Python arrays.
+ */
+private class StoneVeiningCrop(private val source: RasterField<EncodedColour>, points: List<Pair<Double, Double>>) {
+    private val sourceSize = source.grid.shape
+    private val lastX = Math.toIntExact(sourceSize.width - 1)
+    private val lastY = Math.toIntExact(sourceSize.height - 1)
+    private val x = points[0].first
+    private val y = points[0].second
+    private val ux = points[1].first - x
+    private val uy = points[1].second - y
+    private val vx = points[3].first - x
+    private val vy = points[3].second - y
+
+    // Use the implied fourth corner, which is what the original sampling formula reads.
+    private val boundsX = listOf(x, x + ux, x + vx, x + ux + vx)
+    private val boundsY = listOf(y, y + uy, y + vy, y + uy + vy)
+    private val left = (boundsX.min() - 0.5).coerceIn(0.0, lastX.toDouble()).toInt()
+    private val right = minOf((boundsX.max() - 0.5).coerceIn(0.0, lastX.toDouble()).toInt() + 1, lastX)
+    private val top = (boundsY.min() - 0.5).coerceIn(0.0, lastY.toDouble()).toInt()
+    private val bottom = minOf((boundsY.max() - 0.5).coerceIn(0.0, lastY.toDouble()).toInt() + 1, lastY)
+    private val width = right - left + 1
+    private val words = Math.multiplyExact(Math.multiplyExact(width, bottom - top + 1), 3)
+    val bytes = Math.multiplyExact(words.toLong(), Float.SIZE_BYTES.toLong())
+
+    /** Copies only pixels sampled by the affine domain and its immediate bilinear neighbours. */
+    fun read(): FloatArray {
+        val values = FloatArray(words)
+        for (row in top..bottom) for (column in left..right) {
+            val value = source[row.toLong(), column.toLong()]
+            val index = ((row - top) * width + column - left) * 3
+            values[index] = value.red.value.toFloat()
+            values[index + 1] = value.green.value.toFloat()
+            values[index + 2] = value.blue.value.toFloat()
+        }
+        source.checkActive()
+        return values
+    }
+
+    /** Evaluates the original four-neighbour interpolation in its authored arithmetic order. */
+    fun sample(pixels: FloatArray, u: Double, v: Double, channel: Int): Double {
+        val sx = (x + u * ux + v * vx - 0.5).coerceIn(0.0, lastX.toDouble())
+        val sy = (y + u * uy + v * vy - 0.5).coerceIn(0.0, lastY.toDouble())
+        val x0 = sx.toInt()
+        val y0 = sy.toInt()
+        val x1 = minOf(x0 + 1, lastX)
+        val y1 = minOf(y0 + 1, lastY)
+        val wx = sx - x0
+        val wy = sy - y0
+        fun pixel(row: Int, column: Int) = pixels[((row - top) * width + column - left) * 3 + channel].toDouble()
+        val upper = pixel(y0, x0) * (1.0 - wx) + pixel(y0, x1) * wx
+        val lower = pixel(y1, x0) * (1.0 - wx) + pixel(y1, x1) * wx
+        return upper * (1.0 - wy) + lower * wy
+    }
+}

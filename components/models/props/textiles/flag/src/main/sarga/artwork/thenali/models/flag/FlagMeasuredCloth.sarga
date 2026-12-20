@@ -1,0 +1,214 @@
+package artwork.thenali.models.flag
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal val flagModelSpace = CoordinateSpaceId("local")
+
+/** The original rest dimensions, physical fold and depth controls of the flag shell. */
+internal data class FlagClothControls(
+    val width: Double, val length: Double, val top: Double, val thickness: Double,
+    val amplitude: Double, val wavelength: Double, val sag: Double,
+    val rowSamples: Int, val samplesPerPixel: Int, val relief: Double,
+    val frontAttribute: String, val liningAttribute: String, val geometryAttribute: String,
+)
+
+/**
+ * Resample the folded carrier at constant developed width, then displace both faces along its
+ * measured normals. The front uses the complete gold channel and the reverse uses only the
+ * permitted border channel of the same captured image. Image rows are in native bottom-up order.
+ */
+internal fun flagMeasuredCloth(
+    storage: OwnedBufferStore, controls: FlagClothControls, imageWidth: Int, imageHeight: Int,
+    sample: (Long, Int) -> Float,
+): MeshData {
+    val c = controls
+    require(c.width > 0.0 && c.length > 0.0 && c.thickness > 0.0 && c.wavelength > 0.0)
+    require(c.rowSamples >= 1 && c.samplesPerPixel >= 1 && c.relief >= 0.0)
+    require(imageWidth > 0 && imageHeight > 0)
+
+    val across = Math.multiplyExact(imageWidth, c.samplesPerPixel)
+    val down = Math.multiplyExact(imageHeight, c.samplesPerPixel)
+    val stride = Math.incrementExact(across)
+    val nodes = Math.multiplyExact(stride, Math.incrementExact(down))
+    val xyz = Math.multiplyExact(nodes, 3)
+    val coarse = Math.incrementExact(c.rowSamples)
+    val shellVertices = Math.multiplyExact(nodes, 2)
+    val planeFaces = across.toLong() * down
+    val boundarySize = Math.multiplyExact(Math.addExact(across, down), 2)
+    val faceCount = Math.addExact(2L * planeFaces, boundarySize.toLong())
+    val work = (xyz.toLong() + 4L * coarse + shellVertices) * Double.SIZE_BYTES + boundarySize.toLong() * Int.SIZE_BYTES
+
+    return storage.capacity.reserve("resident", work).use {
+        val carrier = DoubleArray(xyz)
+        val px = DoubleArray(coarse)
+        val py = DoubleArray(coarse)
+        val pz = DoubleArray(coarse)
+        val arc = DoubleArray(coarse)
+        val relief = DoubleArray(shellVertices)
+
+        // The source solves the compressed horizontal extent independently at every drop station.
+        for (row in 0..down) {
+            storage.checkActive()
+            val drop = c.length * row / down
+            val hanging = sin(PI * drop / c.length)
+            fun fold(extent: Double): Double {
+                for (i in 0..c.rowSamples) {
+                    val restX = if (i == c.rowSamples) c.width / 2.0 else i * (c.width / c.rowSamples) - c.width / 2.0
+                    val x = restX * extent / c.width
+                    val y = c.amplitude * sin(2.0 * PI * x / c.wavelength) * hanging
+                    val sag = cos(PI * x / extent)
+                    val z = c.top - drop - c.sag * (sag * sag) * hanging
+                    px[i] = x
+                    py[i] = y
+                    pz[i] = z
+                    if (i > 0) {
+                        val dx = x - px[i - 1]
+                        val dy = y - py[i - 1]
+                        val dz = z - pz[i - 1]
+                        arc[i] = arc[i - 1] + sqrt(dx * dx + dy * dy + dz * dz)
+                    }
+                }
+                return arc.last()
+            }
+
+            var low = c.width * .8
+            var high = c.width
+            repeat(24) {
+                val mid = (low + high) / 2.0
+                if (fold(mid) > c.width) high = mid else low = mid
+            }
+            fold((low + high) / 2.0)
+            var lo = 0
+            for (column in 0..across) {
+                val requested = if (column == across) c.width else column * (c.width / across)
+                while (lo < arc.lastIndex - 1 && arc[lo + 1] < requested) lo++
+                fun interpolate(values: DoubleArray): Double = when {
+                    requested <= arc.first() -> values.first()
+                    requested >= arc.last() -> values.last()
+                    requested == arc[lo] -> values[lo]
+                    requested == arc[lo + 1] -> values[lo + 1]
+                    else -> values[lo] + (values[lo + 1] - values[lo]) / (arc[lo + 1] - arc[lo]) * (requested - arc[lo])
+                }
+                val at = 3 * (row * stride + column)
+                carrier[at] = interpolate(px)
+                carrier[at + 1] = interpolate(py)
+                carrier[at + 2] = interpolate(pz)
+            }
+        }
+
+        /** Bilinear scalar interpolation at unsqueezed physical UVs, retaining original native row orientation. */
+        fun mask(u: Double, vertical: Double, channel: Int): Double {
+            val x = (u / c.width * imageWidth - .5).coerceIn(0.0, imageWidth - 1.0)
+            val y = (vertical / c.length * imageHeight - .5).coerceIn(0.0, imageHeight - 1.0)
+            val a = floor(x).toInt()
+            val b = floor(y).toInt()
+            val dx = x - a
+            val dy = y - b
+            val x1 = minOf(a + 1, imageWidth - 1)
+            val y1 = minOf(b + 1, imageHeight - 1)
+            fun read(row: Int, col: Int) = sample(row.toLong() * imageWidth + col, channel).toDouble()
+            return (1.0 - dy) * ((1.0 - dx) * read(b, a) + dx * read(b, x1)) +
+                dy * ((1.0 - dx) * read(y1, a) + dx * read(y1, x1))
+        }
+
+        for (row in 0..down) {
+            storage.checkActive()
+            val v = c.length * (1.0 - row.toDouble() / down)
+            for (col in 0..across) {
+                val u = c.width * col / across
+                val id = row * stride + col
+                relief[id] = mask(u, v, 0) * c.relief
+                relief[nodes + id] = mask(u, v, 2) * c.relief
+            }
+        }
+
+        fun point(row: Int, col: Int): Vec3 {
+            val i = 3 * (row * stride + col)
+            return Vec3(carrier[i], carrier[i + 1], carrier[i + 2])
+        }
+
+        fun position(index: Int): Vec3 {
+            val id = index % nodes
+            val j = id / stride
+            val i = id % stride
+            val dj = point(minOf(j + 1, down), i) - point(maxOf(j - 1, 0), i)
+            val di = point(j, minOf(i + 1, across)) - point(j, maxOf(i - 1, 0))
+            val normal = (dj / (if (j in 1 until down) 2.0 else 1.0))
+                .cross(di / (if (i in 1 until across) 2.0 else 1.0))
+            val magnitude = sqrt(normal.dot(normal))
+            require(normal.y < 0 && magnitude > 0.0) { "A flag carrier normal no longer faces its authored front." }
+            val sign = if (index < nodes) 1.0 else -1.0
+            return point(j, i) + (normal / magnitude) * (sign * (c.thickness / 2.0 + relief[index]))
+        }
+
+        val boundary = IntArray(boundarySize)
+        var at = 0
+        for (i in 0..across) boundary[at++] = i
+        for (j in 1..down) boundary[at++] = j * stride + across
+        for (i in across - 1 downTo 0) boundary[at++] = down * stride + i
+        for (j in down - 1 downTo 1) boundary[at++] = j * stride
+        require(at == boundarySize)
+
+        fun polygon(index: Long): List<Int> {
+            if (index < 2 * planeFaces) {
+                val side = (index / planeFaces).toInt()
+                val local = (index % planeFaces).toInt()
+                val first = side * nodes + local / across * stride + local % across
+                val corners = listOf(first, first + 1, first + stride + 1, first + stride)
+                return if (side == 0) listOf(first, first + stride, first + stride + 1, first + 1) else corners
+            }
+            val i = Math.toIntExact(index - 2 * planeFaces)
+            val first = boundary[i]
+            val last = boundary[(i + 1) % boundarySize]
+            return listOf(first, last, last + nodes, first + nodes)
+        }
+
+        val uvs = LargeSequence.borrowed(Math.multiplyExact(faceCount, 4L), storage::checkActive) { index ->
+            val corner = polygon(index / 4)[(index % 4).toInt()] % nodes
+            UV2(c.width * (corner % stride) / across, c.length * (1.0 - (corner / stride).toDouble() / down))
+        }
+        fun attribute(name: String, read: (Long) -> Double): TypedAttribute {
+            val native = NativeName(name)
+            return TypedAttribute(native, AttributeDomain.POINT,
+                AttributeValues.Scalars(LargeSequence.borrowed(shellVertices.toLong(), storage::checkActive, read)), native)
+        }
+
+        val pointAttributes = listOf(
+            attribute(c.frontAttribute) { index -> if (index < nodes) 1.0 else 0.0 },
+            attribute(c.liningAttribute) { 0.0 },
+            attribute(c.geometryAttribute) { 1.0 },
+            attribute("tenali.flag.actual_relief_m") { index -> relief[Math.toIntExact(index)] },
+        )
+        meshData(storage, flagModelSpace) {
+            vertices(shellVertices.toLong()) { index ->
+                val p = position(Math.toIntExact(index))
+                Point3(flagModelSpace, Length.meters(p.x), Length.meters(p.y), Length.meters(p.z))
+            }
+            edges(0L) { error("The flag shell uses only authored face loop edges.") }
+            faces(faceCount) { index -> Face(polygon(index), 0, FaceShade.Smooth) }
+            uvMaps(1L) { UVMap(NativeId("flag-rest-metres"), uvs, NativeName("metric UV metres")) }
+            attributes(pointAttributes.size.toLong()) { index -> pointAttributes[Math.toIntExact(index)] }
+        }
+    }
+}

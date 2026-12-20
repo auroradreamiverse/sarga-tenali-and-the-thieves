@@ -1,0 +1,211 @@
+package artwork.thenali.models.roof_longitudinal_beam
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.blender.assembly.authoring.bind
+import aurora.dreamiverse.sarga.libraries.blender.assembly.model.BeamEndStationsSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.rowBindings
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val text = StringType(1L)
+private val lengthPair = ListType(metres, minimum = 2L, maximum = 2L)
+private val lengthTriple = ListType(metres, minimum = 3L, maximum = 3L)
+private val pixels = scalar
+private val pixelPair = ListType(pixels, minimum = 2L, maximum = 2L)
+private val outlines = ListType(ListType(pixelPair, minimum = 3L), minimum = 1L)
+private val channels = ListType(ListType(pixelPair, minimum = 2L), minimum = 1L)
+
+/** One original span and its authored face UV alignment. Terminal spans also own a far-end capital. */
+class LongitudinalBeamVariant : ConfigurationSchema() {
+    val name = required("name", text)
+    val entity = required("entity_id", text)
+    val length = required("length_m", metres)
+    val bodyWidth = required("body_width_m", metres)
+    val outer = required("outer", BooleanType())
+    val endBlock = required("end_block", BooleanType())
+    val artworkWidth = required("artwork_width_m", metres)
+    val artworkHeight = required("artwork_height_m", metres)
+    val artworkY = required("artwork_centre_y_m", metres)
+    val artworkZ = required("artwork_centre_z_m", metres)
+
+    init { metadata("artwork_scale", "evaluated_bounds_xyz_m", "evaluated_dimensions_xyz_m", "connection_pitch_m") }
+}
+
+/** A stock layer carries its initial section width, ordered vertical endpoints, and optional fascia recess. */
+class LongitudinalBeamProfile : ConfigurationSchema() {
+    val height = required("z_range_m", lengthPair)
+    val width = required("section_width_m", metres)
+    val recess = defaulted("recess_m", metres, Length.meters(0.0))
+
+    init { metadata("name", "material") }
+}
+
+/** The saved material pin keeps producer and version independent of the native datablock name. */
+class LongitudinalMaterialProducer : ConfigurationSchema() {
+    val component = required("component", text)
+    val version = required("version", text)
+}
+
+/** The source declaration names the input and the exact native output of its saved producer. */
+class LongitudinalMaterialBinding : ConfigurationSchema() {
+    val input = required("id", text)
+    val output = required("source_output", text)
+    private val source = RecordType(LongitudinalMaterialProducer::class)
+    internal val sourceFields get() = source.schema
+    val producer = required("source", source)
+
+    init { metadata("data_kind", "multiplicity", "optional") }
+}
+
+/**
+ * Bind the original span partitioning, stock frames, source pixels and
+ * joint-carving controls without changing the project's measurement document.
+ */
+class LongitudinalBeamMeasurements : ConfigurationSchema() {
+    private val values = scope("values")
+    val sourcePath = values.required("source_path", text)
+    val sourceDigest = values.required("source_sha256", text)
+    val pigment = values.required("red_rail_pigment_uv", ListType(scalar, minimum = 2L, maximum = 2L))
+
+    private val variant = RecordType(LongitudinalBeamVariant::class)
+    private val profile = RecordType(LongitudinalBeamProfile::class)
+    private val material = RecordType(LongitudinalMaterialBinding::class)
+    internal val variantFields get() = variant.schema
+    internal val profileFields get() = profile.schema
+    internal val materialFields get() = material.schema
+    val variants = values.required("variants", ListType(variant, minimum = 8L, maximum = 8L))
+    val materials = values.required("material_bindings", ListType(material, minimum = 3L, maximum = 3L))
+
+    /** Bind the exact source numeric value at the far slot, alongside the literal near zero. */
+    val ends = rowBindings(variant) {
+        BeamEndStationsSpec.bind(fromRow(variantFields.length), fromRow(variantFields.endBlock), LengthUnit.METRE)
+    }
+
+    private val geometry = values.scope("geometry")
+    val profiles = geometry.required("profile", ListType(profile, minimum = 5L, maximum = 5L))
+    val outerWidths = geometry.required("outer_profile_widths_m", ListType(metres, minimum = 5L, maximum = 5L))
+    val fillet = geometry.required("moulding_fillet_radius_m", metres)
+
+    private val lap = geometry.scope("half_lap")
+    val lapHeight = lap.required("removed_z_range_m", lengthPair)
+    val lapStations = lap.required("notch_y_ranges_m", ListType(lengthPair, minimum = 2L, maximum = 2L))
+
+    private val fascia = geometry.scope("floral_fascia")
+    val beadDiameter = fascia.required("gold_bead_diameter_m", metres)
+    val beadPitch = fascia.required("selected_bead_centre_pitch_m", metres)
+    val beadEmbedding = fascia.required("bead_embed_m", metres)
+    val beadAxes = fascia.required("bead_axis_dimensions_m", lengthTriple)
+    val beadHeight = fascia.required("bead_row_z_m", metres)
+    val beadRailHeight = fascia.required("gold_moulding_rail_height_m", metres)
+    val beadRailDepth = fascia.required("gold_moulding_rail_normal_depth_m", metres)
+
+    private val joint = geometry.scope("joint_ornament")
+    val jointWidth = joint.required("width_m", metres)
+    val jointLength = joint.required("length_m", metres)
+    val jointHeight = joint.required("height_m", metres)
+    val jointRange = joint.required("z_range_m", lengthPair)
+    val jointStations = joint.required("backing_profile_x_y_z_m", ListType(lengthTriple, minimum = 2L))
+    val sourceRectangle = joint.required("source_face_rectangle_px", ListType(pixels, minimum = 4L, maximum = 4L))
+    val leafOutlines = joint.required("primary_leaf_outlines_px", outlines)
+    val leafVeins = joint.required("primary_leaf_veins_px", channels)
+    val curlOutlines = joint.required("lower_curl_outlines_px", outlines)
+    val curlVeins = joint.required("lower_curl_veins_px", channels)
+    val knobOutline = joint.required("knob_outline_px", ListType(pixelPair, minimum = 3L))
+    val knobChannels = joint.required("knob_channels_px", channels)
+    val tieCentre = joint.required("tie_center_px", pixelPair)
+    val tieSize = joint.required("selected_tie_dimensions_m", lengthTriple)
+    val frameTop = joint.required("frame_top_height_m", metres)
+    val frameBottom = joint.required("frame_bottom_z_m", metres)
+    val frameWidth = joint.required("frame_width_m", metres)
+    val braceWidth = joint.required("brace_width_m", metres)
+    val braceHeight = joint.required("brace_height_m", metres)
+    val shoulderHeight = joint.required("fold_shoulder_relief_m", metres)
+    val shoulderWidth = joint.required("fold_shoulder_width_m", metres)
+    val channelWidth = joint.required("leaf_channel_width_m", metres)
+    val channelDepth = joint.required("leaf_channel_depth_m", metres)
+    val chiselDepth = joint.required("surface_chisel_depth_m", metres)
+
+    private val projections = joint.scope("selected_relief_projection_by_part_m")
+    val primaryUpper = projections.required("primary_upper", metres)
+    val primaryLower = projections.required("primary_lower", metres)
+    val curlProjection = projections.required("lower_curl", metres)
+    val knobProjection = projections.required("knob", metres)
+
+    private val fit = joint.scope("runtime_fit_conventions")
+    val cutX = fit.required("cap_receiving_cut_x_range_m", lengthPair)
+    val cutY = fit.required("cap_receiving_cut_y_range_m", lengthPair)
+    val cutTop = fit.required("cap_receiving_cut_top_z_m", metres)
+    val capBodyLimit = fit.required("cap_zone_body_width_limit_m", metres)
+
+    private val generation = values.scope("generation")
+    val bevelSegments = generation.required("bevel_segments", IntegerType(1L))
+    val beadSegments = generation.required("bead_segments", IntegerType(3L))
+    val beadRings = generation.required("bead_rings", IntegerType(3L))
+    val reliefGrid = generation.required("leaf_grid_steps", IntegerType(2L))
+    val reliefBaseDepth = generation.required("carving_depth_base_m", metres)
+    val reliefEpsilon = generation.required("contour_merge_epsilon_m", metres)
+
+    private val underside = values.scope("underside_binding")
+    val fasciaInput = underside.required("material_input", text)
+    val fasciaWidth = underside.required("v_width_m", metres)
+    val backingInput = underside.required("joint_backing_material_input", text)
+
+    private val clearance = values.scope("joint_profile_clearance")
+    val capHalf = clearance.required("cap_half_extent_y_m", metres)
+    val carvedTop = clearance.required("carved_face_top_z_m", metres)
+    val upperReserve = clearance.required("upper_lap_end_reserve_y_m", metres)
+    val incomingPocket = clearance.required("incoming_header_pocket_enabled", BooleanType())
+
+    private val soffit = values.scope("soffit_carving")
+    val soffitWidth = soffit.required("field_width_m", metres)
+    val soffitLength = soffit.required("field_length_m", metres)
+    val soffitBack = soffit.required("back_plane_z_m", metres)
+    val soffitNormalOrigin = soffit.required("source_face_normal_origin_m", metres)
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("mapping_convention", "carving_convention", "source_profile_fit")
+        geometry.metadata(
+            "role", "local_frame", "length_m", "width_m", "depth_m", "height_m", "bounds_xyz_m", "body_width_m",
+            "body_height_m", "outer_rail_body_width_m", "end_edge_radius_m", "outer_profile_width_rule",
+            "material_regions", "measurement_variants", "geometry_ownership", "length_variants_m",
+        )
+        lap.metadata("nominal_clearance_m")
+        fascia.metadata(
+            "visible_height_m", "repeat_pitch_m", "flower_diameter_m", "vine_stroke_m", "painted_relief_m", "phase_m",
+            "gold_bead_pitch_m", "source_bead_pitch_px", "source_beam_cap_centres_px", "bead_fit_convention",
+            "artwork_fit_convention",
+        )
+        joint.metadata(
+            "shape", "leaf_lobe_count", "centre_leaf_height_m", "side_leaf_height_m", "leaf_tip_radius_m",
+            "relief_projection_m", "lower_curl_radius_m", "lower_curl_stroke_m", "edge_radius_m",
+            "normalized_outline_authority", "geometry_ownership", "local_y_extent_at_start_m", "tie_dimensions_m",
+            "brace_z_px", "front_back_carving_copies", "backing_profile_width_z_m", "storyboard_nominal_centre_leaf_height_m",
+            "source_traced_centre_leaf_height_m", "previous_straight_centre_vein_px", "frame_vertical_end_source_y_px",
+            "tie_source_bounds_px", "previous_backing_profile_x_y_z_m",
+        )
+        fit.metadata(
+            "tie_face_center_x_abs_m", "frame_half_length_m", "wood_face_thickness_m",
+            "gilt_moulding_width_includes_bead_envelope", "fascia_face_width_rule", "carving_backing_surface",
+            "leaf_contour_interpolation", "chisel_convention", "acceptance", "leaf_fold_convention", "contour_meshing",
+            "backing_all_axis_convention", "sculpt_layer_depth_convention", "previous_cap_zone_body_width_limit_m",
+            "cap_surface_separation_convention", "tie_source_fit", "lower_curl_channel_convention", "carved_face_axes",
+            "orthogonal_carving_reuse",
+        )
+        underside.metadata("u_axis", "v_axis", "surface", "source_reference", "source_sha256", "policy")
+        clearance.metadata("policy", "bounds_convention")
+        soffit.metadata("maximum_normal_projection_m", "terminal_orientation", "source_contours", "numeric_convention")
+        constructionValues("values")
+    }
+}

@@ -1,0 +1,183 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+
+/** A source polar silhouette point with its along-leaf and across-leaf fractions. */
+internal data class ScreenLeafOutline(val along: Double, val across: Double)
+
+/** One radial and depth station of the source's domed cast leaf. */
+internal data class ScreenLeafStation(val radius: Double, val relief: Double)
+
+/**
+ * Construct one closed leaf with the original asymmetric outline and independent
+ * ridge. Closures retain the same perimeter sample and centre order as the bpy layer.
+ */
+internal fun screenLeaf(
+    base: Vec3,
+    angle: Double,
+    length: Double,
+    width: Double,
+    relief: Double,
+    outline: List<ScreenLeafOutline>,
+    ridge: Double,
+    dome: List<ScreenLeafStation>,
+    backing: Double,
+): ScreenMesh {
+    require(outline.size >= 3 && dome.size >= 2)
+    val cosine = cos(angle)
+    val sine = sin(angle)
+    val boundary = outline.map { (along, across) ->
+        ScreenPoint(base.x + length * along * sine + width * across * cosine,
+            base.z + length * along * cosine - width * across * sine)
+    }
+    val centreX = base.x + length * ridge * sine
+    val centreZ = base.z + length * ridge * cosine
+    val count = boundary.size
+    val rings = dome.lastIndex
+    val vertices = buildList {
+        add(Vec3(centreX, base.y - relief, centreZ))
+        for ((radius, height) in dome.drop(1)) {
+            for ((x, z) in boundary) add(Vec3(centreX + (x - centreX) * radius, base.y - relief * height,
+                centreZ + (z - centreZ) * radius))
+        }
+        for ((x, z) in boundary) add(Vec3(x, base.y + backing, z))
+        add(Vec3(centreX, base.y + backing, centreZ))
+    }
+
+    val faces = buildList {
+        for (i in 0 until count) add(listOf(0, 1 + i, 1 + (i + 1) % count))
+        for (ring in 0 until rings - 1) for (i in 0 until count) {
+            val a = 1 + ring * count + i
+            val b = 1 + ring * count + (i + 1) % count
+            add(listOf(a, b, b + count, a + count))
+        }
+        val outer = 1 + (rings - 1) * count
+        val back = 1 + rings * count
+        for (i in 0 until count) {
+            val next = (i + 1) % count
+            add(listOf(outer + i, back + i, back + next, outer + next))
+            add(listOf(vertices.lastIndex, back + next, back + i))
+        }
+    }
+    return ScreenMesh(vertices, faces, List(faces.size) { true })
+}
+
+/** Create a closed rim around the rosette centre, in the source's X/Z polar order. */
+internal fun screenRosetteRim(centre: Vec3, major: Double, minor: Double, segments: Int, cross: Int): ScreenMesh {
+    require(segments >= 3 && cross >= 3)
+    val vertices = buildList {
+        for (i in 0 until segments) {
+            val a = 2.0 * PI * i / segments
+            for (j in 0 until cross) {
+                val b = 2.0 * PI * j / cross
+                val radius = major + minor * cos(b)
+                add(Vec3(centre.x + radius * sin(a), centre.y - minor * sin(b), centre.z + radius * cos(a)))
+            }
+        }
+    }
+    val faces = buildList {
+        for (i in 0 until segments) for (j in 0 until cross) {
+            val across = (j + 1) % cross
+            val next = (i + 1) % segments
+            add(listOf(i * cross + j, next * cross + j, next * cross + across, i * cross + across))
+        }
+    }
+    return ScreenMesh(vertices, faces, List(faces.size) { true })
+}
+
+/** Follow the original local X/Z tangents while keeping a circular gold stem and its two caps. */
+internal fun screenStem(path: List<Vec3>, radius: Double, segments: Int): ScreenMesh {
+    require(path.size >= 2 && segments >= 3)
+    val vertices = buildList {
+        for ((i, point) in path.withIndex()) {
+            val previous = path[maxOf(0, i - 1)]
+            val next = path[minOf(path.lastIndex, i + 1)]
+            val tx = next.x - previous.x
+            val tz = next.z - previous.z
+            val length = hypot(tx, tz)
+            require(length != 0.0) { "A source gold stem requires a nonzero section tangent." }
+            val nx = -tz / length
+            val nz = tx / length
+            for (j in 0 until segments) {
+                val angle = 2.0 * PI * j / segments
+                add(Vec3(point.x + radius * nx * cos(angle), point.y + radius * sin(angle),
+                    point.z + radius * nz * cos(angle)))
+            }
+        }
+    }
+    val faces = buildList {
+        for (i in 0 until path.lastIndex) for (j in 0 until segments) {
+            val across = (j + 1) % segments
+            add(listOf(i * segments + j, i * segments + across, (i + 1) * segments + across, (i + 1) * segments + j))
+        }
+        add((0 until segments).reversed().toList())
+        add((path.lastIndex * segments until path.size * segments).toList())
+    }
+    return ScreenMesh(vertices, faces, List(faces.size) { true })
+}
+
+/** The measured drop, front projection and horizontal overhang of one support tier. */
+internal data class ScreenPierStation(val drop: Double, val projection: Double, val overhang: Double)
+
+/** Preserve tier boundaries and skip only the source's zero-height horizontal setbacks. */
+internal fun screenPierTiers(
+    name: String,
+    x0: Double,
+    x1: Double,
+    front: Double,
+    top: Double,
+    bottom: Double,
+    sections: List<ScreenPierStation>,
+): List<Pair<String, ScreenMesh>> = buildList {
+    for ((index, adjacent) in sections.zipWithNext().withIndex()) {
+        val (upper, lower) = adjacent
+        if (lower.drop - upper.drop < 1e-8) continue
+        val vertices = listOf(upper, lower).flatMap { (drop, projection, overhang) ->
+            val z = top - (top - bottom) * drop
+            val left = x0 - overhang
+            val right = x1 + overhang
+            listOf(Vec3(left, front - projection, z), Vec3(right, front - projection, z),
+                Vec3(right, 0.0, z), Vec3(left, 0.0, z))
+        }
+        val faces = buildList {
+            add(listOf(3, 2, 1, 0))
+            add(listOf(4, 5, 6, 7))
+            for (i in 0..3) {
+                val next = (i + 1) % 4
+                add(listOf(i, next, next + 4, i + 4))
+            }
+        }
+        val label = if (index == 0) name else "${name}_section_$index"
+        add(label to ScreenMesh(vertices, faces))
+    }
+}
+
+/**
+ * Fit a complete ornament group into its authored X/Z envelope. The underlying
+ * sampled profile and relief in Y remain intact. Bounds come from coordinates
+ * already rounded by Blender at the initial mesh creation boundary.
+ */
+internal fun screenSculptureBounds(
+    parts: List<ScreenMesh>,
+    centre: ScreenPoint,
+    width: Double,
+    height: Double,
+): List<ScreenMesh> {
+    val positions = parts.flatMap { mesh -> mesh.vertices.map { point ->
+        Vec3(point.x.toFloat().toDouble(), point.y.toFloat().toDouble(), point.z.toFloat().toDouble())
+    } }
+    val left = positions.minOf { it.x }
+    val right = positions.maxOf { it.x }
+    val bottom = positions.minOf { it.z }
+    val top = positions.maxOf { it.z }
+    require(right > left && top > bottom)
+    return parts.map { part -> part.copy(vertices = part.vertices.map { point ->
+        val x = centre.x + (point.x.toFloat().toDouble() - (left + right) / 2.0) * width / (right - left)
+        val z = centre.z + (point.z.toFloat().toDouble() - (bottom + top) / 2.0) * height / (top - bottom)
+        Vec3(x.toFloat().toDouble(), point.y.toFloat().toDouble(), z.toFloat().toDouble())
+    }) }
+}

@@ -1,0 +1,138 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+
+/**
+ * Role selection has the same measured input as the build. Its constructors
+ * read values only. Native methods resolve artwork and stock from the live
+ * build so the role catalogue never needs an unowned collection or object.
+ */
+internal class ThroneConstructionAccess(
+    val measurements: Measurements,
+    private val currentStock: (() -> ThroneNativeStock)? = null,
+) {
+    val stock get() = requireNotNull(currentStock) { "Throne operations require the live build." }.invoke()
+    val art: BlenderArtwork get() = stock.artwork
+}
+
+/**
+ * Compose the stock and relief, then mount the anatomical figures and jewels
+ * in the source order. The same measured member expressions own role names
+ * and native authoring, including operands consumed during construction.
+ */
+internal class ThroneConstruction(
+    private val context: ThroneConstructionAccess,
+    private val schema: ThroneSchema,
+    frontImageDigest: String,
+) {
+    private val values = context.measurements
+    private val sampling = values[schema.sampling].value
+    private val samples = schema.sampleKeys
+    private val namespace = values[schema.namespace].value
+    private val frame = ThroneFrameStock(values, schema.frame)
+    private val feet = ThroneFootStock(context, schema.feet, sampling, samples)
+    private val arch = ThroneArchStock(context, schema.arch, schema.frame, sampling.get(samples.arch), namespace)
+    private val moulding = ThroneArchMoulding(context, arch, schema.moulding, sampling, samples)
+    private val arm = ThroneArmStock(context, schema.arm, sampling, samples)
+    private val ornament = ThroneOrnamentStock(context, sampling, samples, namespace)
+    private val acanthus = ThroneAcanthus(context, values[schema.apron.relief].value, schema.apron.reliefKeys)
+    private val apron = ThroneApronSideScrolls(context, acanthus, schema.apron, frame, sampling, samples)
+    private val corners = ThroneRearApronCorners(context, ornament, schema.rearCorners, schema.apron,
+        schema.rear, frame, sampling, samples)
+    private val casting = ThroneSourceCasting(context, schema.casting, schema.frame, schema.arm, frame, arch, frontImageDigest)
+    private val rear = ThroneRearOrnaments(context, ornament, schema.rear, schema.frame, frame, arch,
+        schema.arch, schema.moulding, namespace)
+    private val armTrim = ThroneArmOrnaments(context, ornament, schema.armTrim, schema.arm, schema.rear, namespace)
+
+    private val topology = ThroneAnatomyTriangulation(values[schema.anatomy.topology].value, schema.anatomy.keys)
+    private val volumes = ThroneLionVolumes(context, schema.lion, sampling, samples, frontImageDigest)
+    private val face = ThroneLionFace(context, schema.face, topology, sampling, samples)
+    private val oral = ThroneLionOral(context, schema.oral, sampling, samples)
+    private val mane = ThroneLionMane(context, schema.mane, sampling, samples)
+    private val pose = ThroneLionPose(context, schema.pose, topology)
+    private val rootFit = ThroneManeRootFit(context, schema.rootFit)
+    private val sculpture = ThroneLionSculpture(context, schema.lion, schema.face, schema.pose, schema.arm,
+        volumes, face, oral, mane, pose, rootFit, sampling, samples)
+
+    private val cradles = ThroneCrestCradles(context, ornament, schema.cradles, schema.rear)
+    private val mounts = ThroneJewelMounts(context, ornament, schema.mounts, schema.rear, schema.casting,
+        frame, sampling, samples, frontImageDigest)
+    private val crowns = ThroneCrownMounts(context, ornament, schema.mounts, schema.pose, schema.rear, sampling, samples)
+    private val bandMaterials = values[schema.arch.geometry].value.get(schema.arch.keys.bandMaterials)
+    private val rosetteMaterial = values[schema.moulding.geometry].value.get(schema.moulding.keys.centreMaterial)
+
+    private val mirrored = rear.rearArchSources(moulding)
+    private val structure = buildList {
+        addAll(frame.members().map { ThroneOrnamentMember(it.role, "gilt") })
+        addAll(memberRows(feet.members()) { "gilt" })
+        add(ThroneOrnamentMember(frame.seat().role, "velvet"))
+        addAll(memberRows(arch.members()) { name ->
+            when {
+                name.startsWith("arch.band.") -> bandMaterials[name.substringAfterLast('.').toLong()]
+                name.startsWith("upholstery.") -> "velvet"
+                name.startsWith("arch.pearl_border.") -> "pearl"
+                else -> "gilt"
+            }
+        })
+        addAll(memberRows(moulding.members()) { name -> if (name.endsWith(".centre")) rosetteMaterial else "gilt" })
+        addAll(memberRows(arm.members()) { name ->
+            if (name.endsWith("_bolster") || name.endsWith("_padding")) "velvet" else "gilt"
+        })
+        addAll(apron.members())
+        addAll(corners.members())
+        addAll(casting.members().map { ThroneOrnamentMember(it, "gilt") })
+        addAll(rear.members())
+        addAll(mirrored.map { it.copy(role = "rear.${it.role}", curve = false) })
+        addAll(armTrim.members())
+        addAll(sculpture.members())
+        addAll(cradles.members())
+    }
+    private val mountMembers = mounts.members()
+    val members = structure + mountMembers + crowns.members()
+
+    suspend fun build() {
+        val stock = context.stock
+
+        // Complete the measured frame and the editable upholstery before projecting carvings onto them.
+        for (box in frame.members()) stock.box(box)
+        feet.build()
+        stock.box(frame.seat(), "velvet")
+        arch.build()
+        moulding.build()
+        arm.build()
+
+        // Each carved element retains its original owning surface, finish and editable native representation.
+        apron.build()
+        corners.build()
+        casting.aprons()
+        rear.apronFlower(apron.lift)
+        casting.centreAndFiligree()
+        casting.arms()
+        rear.apronPearls()
+        rear.fan()
+        rear.centreLotus()
+        rear.reflectOuterArch(mirrored)
+        rear.outerLegs()
+        armTrim.build()
+
+        // The support rays use the completed structure and the two brow leaves at their placed positions.
+        val lions = sculpture.build()
+        cradles.build()
+        mounts.brows(lions)
+        val brows = mountMembers.filter { it.role.endsWith(".royal_brow_leaf") }
+        val supports = structure + brows
+        mounts.front(supports)
+        mounts.secondary(supports)
+        mounts.pendant()
+        crowns.build(lions)
+
+        // Stones follow their fitted bounds. Hair roots depend on the final posed head and no later transform.
+        ThroneGemCut(context.art, stock, schema.gemCut).build()
+        sculpture.finishFrontRoots(lions)
+        stock.finishSurfaces(members)
+    }
+
+    private fun memberRows(rows: List<Pair<String, Boolean>>, surface: (String) -> String) =
+        rows.map { (name, curve) -> ThroneOrnamentMember(name, surface(name), curve) }
+}

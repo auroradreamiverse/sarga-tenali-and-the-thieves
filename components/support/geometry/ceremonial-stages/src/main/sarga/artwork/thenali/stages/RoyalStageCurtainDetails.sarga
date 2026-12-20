@@ -1,0 +1,104 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.ClothTieResult
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.MeasuredFringeSpec
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClothGuideSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClothTieSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.SurfaceBraidSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.scalarVector3Binding
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+
+/**
+ * Selects the measured braid column with the source's ties-to-even rule.
+ * Sarga projects both closed strands onto the selected cloth's surface.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageClothBraid(
+    collection: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    cloth: ArtworkObject,
+    columns: Long,
+    index: Long,
+) {
+    val row = measurements.rows(schema.cornerDrapeProfiles)[index]
+    val normal = DescriptorRowAccess.value(measurements, row.binding(schema.drape.braidNormalSign))
+    val column = Math.rint(columns * measurements[schema.textileGeometryLongitudinalBraidUFraction].value.value).toLong()
+    val guide = textiles.guides(cloth, ClothGuideSpec(ArtistValues.literal(columns), measurements[schema.resolutionClothV],
+        ArtistValues.literal(column), normal))
+
+    val braid = SurfaceBraidSpec(
+        orbitRadius = measurements[schema.textileGeometryLongitudinalBraidOrbitRadiusM],
+        pitch = measurements[schema.textileGeometryLongitudinalBraidPitchM],
+        strandRadius = measurements[schema.textileGeometryLongitudinalBraidStrandRadiusM],
+        embed = measurements[schema.textileGeometryLongitudinalBraidEmbedM],
+        endInset = measurements[schema.textileGeometryLongitudinalBraidEndInsetM],
+        maximumSampleSpacing = measurements[schema.textileGeometryLongitudinalBraidMaximumSampleSpacingM],
+        lateralSampleSpacing = measurements[schema.textileGeometryLongitudinalBraidLateralSampleSpacingM],
+        projectionDistance = measurements[schema.textileGeometryLongitudinalBraidProjectionDistanceM],
+        minimumContactDepth = measurements[schema.textileGeometryLongitudinalBraidMinimumContactDepthM],
+        maximumContactDepth = measurements[schema.textileGeometryLongitudinalBraidMaximumContactDepthM],
+        supportSurfaceTolerance = measurements[schema.textileGeometryLongitudinalBraidSupportSurfaceToleranceM],
+        contactTolerance = measurements[schema.textileGeometryLongitudinalBraidContactSolveToleranceM],
+        minimumProjectionCosine = measurements[schema.textileGeometryLongitudinalBraidMinimumProjectionCosine],
+        contactIterations = measurements[schema.textileGeometryLongitudinalBraidContactSolveIterations],
+        sectionSegments = measurements[schema.textileGeometryLongitudinalBraidSectionSegments],
+    )
+    textiles.braid(cloth, guide, braid, role, collection, gilt)
+}
+
+/**
+ * Fits the closed rope to the evaluated waist section. The returned live
+ * path and knot locate the lead and tassel cords later in the build.
+ */
+internal suspend fun BlenderArtwork.buildRoyalStageClothTie(
+    collection: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    cloth: ArtworkObject,
+    index: Long,
+): ClothTieResult {
+    val row = measurements.rows(schema.cornerDrapeProfiles)[index]
+    val drape = schema.drape
+    val tie = ClothTieSpec(
+        height = DescriptorRowAccess.value(measurements, row.binding(drape.waistZM)),
+        radius = measurements[schema.textileGeometryTieRopeRadiusM],
+        embed = measurements[schema.textileGeometryTieBindingEmbedM],
+        minimumBendRadius = measurements[schema.textileGeometryTieBindingMinimumBendRadiusM],
+        sectionPlaneTolerance = measurements[schema.textileGeometryTieBindingSectionPlaneToleranceM],
+        axis = DescriptorRowAccess.value(measurements, scalarVector3Binding(row.binding(drape.axis))),
+        knotFraction = DescriptorRowAccess.value(measurements, row.binding(drape.tieKnotSpanFraction)),
+        frontSign = DescriptorRowAccess.value(measurements, row.binding(drape.tieFrontNormalSign)),
+        capSamples = measurements[schema.textileGeometryTieBindingCapSamples],
+        straightSamples = measurements[schema.textileGeometryTieBindingStraightSamples],
+        curveResolution = DescriptorRowAccess.value(measurements,
+            nativeIntegerBindingFromLong(from(schema.textileGeometryTieBindingCurveResolution))),
+    )
+    return textiles.tie(cloth, tie, role, collection, gilt)
+}
+
+/** Spaces the real fringe drops along the cloth's exact bottom row. */
+internal suspend fun BlenderArtwork.buildRoyalStageClothFringe(
+    collection: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    gilt: ArtworkMaterial,
+    schema: RoyalStageTextileFields,
+    cloth: ArtworkObject,
+    columns: Long,
+) {
+    val hem = textiles.hem(cloth, ArtistValues.literal(columns), measurements[schema.resolutionClothV])
+    val fringe = MeasuredFringeSpec(hem, measurements[schema.textileGeometryBottomFringePitchM],
+        measurements[schema.textileGeometryBottomFringeRadiusM], measurements[schema.textileGeometryBottomFringeDropM],
+        measurements[schema.textileGeometryBottomFringeSegments])
+    textiles.fringe(fringe).use { create(it.withMaterial(gilt), role, collection) }
+}

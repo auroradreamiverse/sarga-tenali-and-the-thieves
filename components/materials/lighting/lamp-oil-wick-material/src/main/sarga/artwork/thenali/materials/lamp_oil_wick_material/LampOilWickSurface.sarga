@@ -1,0 +1,121 @@
+package artwork.thenali.materials.lamp_oil_wick_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.AbsorptionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.DielectricSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.EmissionSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDescriptor
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledModes
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalTarget
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SourceGroupSelection
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SpecPatchBase
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ColourMixMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureGroupCallSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.PrincipledDistribution
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SubsurfaceMethod
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SurfaceRecipe
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.InverseLength
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+
+/**
+ * Builds the original unlit oil interface. The transmitted surface remains neutral and
+ * colour comes from a distinct Beer-Lambert absorption volume measured per metre.
+ */
+internal fun oilSurface(
+    appearance: BlenderArtwork.Appearance,
+    values: Measurements,
+    keys: LampMaterialSurface,
+    surface: ConfigurationRecord,
+): SurfaceRecipe<MaterialDescriptor, MaterialDescriptor> {
+    val scalar = ArtistValues::scalar
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val density = ArtistValues.literal(InverseLength.perMeter(surface.get(keys.density).value),
+        Types.inverseLength, registry, context)
+    val pigment = lampMaterialColour(surface.get(keys.colour))
+    val base = PrincipledSpec(ArtistValues.literal(surface.get(keys.name)), pigment, scalar(0.0),
+        scalar(surface.get(keys.roughness).value), scalar(surface.get(keys.ior).value),
+        scalar(surface.get(keys.transmission).value), shaderName = ArtistValues.literal("Unlit measured lamp oil"),
+        subsurface = SubsurfaceSpec(scale = ArtistValues.literal(Length.meters(0.05), Types.length, registry, context)),
+    )
+    return appearance.dielectric(DielectricSpec(base, AbsorptionSpec(lampMaterialColour(surface.get(keys.absorption)), density)))
+}
+
+/**
+ * Builds one original wick finish from the exact selected saved group. UVs remain in metres,
+ * and the same measured finish variation controls pigment and roughness while physical height
+ * is connected only to Bump. The original subsurface mode is selected explicitly for both wicks.
+ */
+internal fun wickSurface(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    keys: LampMaterialSurface,
+    surface: ConfigurationRecord,
+    texture: TextureInput,
+): SurfaceRecipe<MaterialDescriptor, MaterialDescriptor> {
+    val scalar = ArtistValues::scalar
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    val textureName = surface.get(keys.texture)
+    val height = TypedSocketKey(SocketId("height_m"), SocketName("height_m"), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+    val variation = TypedSocketKey(SocketId("roughness_modulation"), SocketName("roughness_modulation"),
+        ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)
+    val uvMetres = CoordinateSpec.ScalarVectorInput(fields.coordinates(CoordinateSpec.UVDefault))
+    val source = fields.savedGroup(TextureGroupCallSpec(texture.input, SourceGroupSelection(texture.group), uvMetres,
+        outputs = LargeSequence.of(variation, height), name = ArtistValues.literal("Actual saved $textureName"),
+    ))
+
+    // The source supplies a signed variation. The pigment uses half the measured peak-to-peak value.
+    val modulation = source.output(variation)
+    val gain = fields.add(scalar(1.0), fields.multiply(modulation, scalar(surface.get(keys.tonalVariation).value / 2.0)))
+    val measuredColour = lampMaterialColour(surface.get(keys.colour))
+    val pigment = fields.mixColour(scalar(1.0), measuredColour, fields.scalarToColour(gain),
+        method = ColourMixMethod.NativeMultiplyRGB)
+    val measuredRoughness = scalar(surface.get(keys.roughness).value)
+    val roughness = fields.add(measuredRoughness,
+        fields.multiply(modulation, scalar(surface.get(keys.roughnessVariation).value)))
+    val bump = appearance.bumpNormal(BumpSpec(source.output(height), scalar(surface.get(keys.strength).value),
+        ArtistValues.literal(Length.meters(1.0), Types.length, registry, context),
+        name = ArtistValues.literal("Real saved fibre / char depth in metres"),
+    ))
+
+    // Retain the authored values even when texture links drive the surface, and keep the original scattering algorithm.
+    val name = surface.get(keys.name)
+    val base = PrincipledSpec(ArtistValues.literal(name), fields.input(pigment, measuredColour), scalar(0.0),
+        fields.input(roughness, measuredRoughness), scalar(surface.get(keys.ior).value), scalar(surface.get(keys.transmission).value),
+        shaderName = ArtistValues.literal("Unlit measured lamp $name"),
+        subsurface = SubsurfaceSpec(weight = scalar(surface.get(keys.subsurface).value),
+            scale = ArtistValues.literal(surface.get(keys.subsurfaceScale), Types.length, registry, context)),
+        specularIorLevel = scalar(surface.get(keys.specular).value),
+        specularTint = lampMaterialColour(surface.get(keys.specularTint)),
+    )
+    val patch = PrincipledSpec.patch(SpecPatchBase.ExistingDeclared(base),
+        emission = EmissionSpec.patch(strength = ShaderValue.Literal(scalar(0.0))))
+    return appearance.principled(patch, PrincipledModes(PrincipledDistribution.MULTI_GGX, SubsurfaceMethod.RANDOM_WALK_LEGACY),
+        PrincipledNormalBinding(PrincipledNormalTarget.Normal, ShaderValue.Link(bump)))
+}

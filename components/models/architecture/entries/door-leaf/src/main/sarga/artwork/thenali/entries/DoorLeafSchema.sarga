@@ -1,0 +1,125 @@
+package artwork.thenali.entries
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+private val scalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+private val text = StringType(1L)
+private val pin = StringType(64L, 64L)
+private fun distances(size: Long) = ListType(metres, minimum = size, maximum = size)
+private fun scalars(size: Long) = ListType(scalar, minimum = size, maximum = size)
+
+/** The exact original producer and native material entity for one leaf surface. */
+class DoorLeafMaterialSource : ConfigurationSchema() {
+    val input = required("input_id", text)
+    val component = required("component_id", text)
+    val version = required("version", text)
+    val output = required("output_name", text)
+    val entity = required("entity_id", text)
+}
+
+/** The measured centre, petal count, relief and sampled outline for one authored flower. */
+class DoorLeafFlower : ConfigurationSchema() {
+    val name = required("name", text)
+    val kind = required("kind", text)
+    val centre = required("centre_uv", scalars(2L))
+    val radius = required("radius_m", metres)
+    val xScale = required("axis_x_multiplier", scalar)
+    val contour = required("contour_radii_m", distances(256L))
+    val petals = required("petals", IntegerType(3L))
+    val relief = required("relief_m", metres)
+}
+
+/** Negative samples denote absent carving cells in the measured gilt field. */
+class DoorLeafContour : ConfigurationSchema() {
+    val columns = required("column_count", IntegerType(1L))
+    val rows = required("row_count", IntegerType(1L))
+    val relief = required("front_relief_offsets_m", ListType(ListType(metres, minimum = 1L), minimum = 1L))
+}
+
+/** One independently measured leaf, including its handed cut, panel sections and reference rays. */
+class DoorLeafVariant : ConfigurationSchema() {
+    private val flowerType = RecordType(DoorLeafFlower::class)
+    private val contourType = RecordType(DoorLeafContour::class)
+    internal val flowerFields get() = flowerType.schema
+    internal val contourFields get() = contourType.schema
+
+    val size = required("width_height_depth_m", distances(3L))
+    val hingeType = distances(3L)
+    val hinge = required("hinge_origin_xyz_m", hingeType)
+    val xExtent = required("closed_extent_x_m", distances(2L))
+    val panels = required("panel_count", IntegerType(1L))
+    val hardwarePanel = required("hardware_mount_panel_index", IntegerType(0L))
+    val depthRange = required("back_to_front_depth_range_m", distances(2L))
+    val panelRecess = required("panel_recess_m", metres)
+    val edgeBevel = required("edge_bevel_m", metres)
+    val rebate = required("meeting_edge_rebate_width_depth_m", distances(2L))
+    val handedness = required("handed_direction", text)
+    val base = required("body_bottom_z_m", metres)
+    val rayOrigin = required("relief_reference_ray_origin_xyz_m", distances(3L))
+    val panelRects = required("panel_rects_uv", ListType(scalars(4L), minimum = 1L))
+    val ringWidth = required("panel_ring_width_m", metres)
+    val backRecess = required("back_recess_m", metres)
+    val flowers = required("flowers", ListType(flowerType, minimum = 1L))
+    val gilt = required("gilt_contours", contourType)
+
+    init {
+        metadata("boss_panel_indices", "panel_outer_margin_m", "panel_rail_m", "gilt_relief_height_m",
+            "boss_diameter_m", "corner_flower_diameter_m", "frame_hinge_inset_m", "meeting_clearance_m")
+    }
+}
+
+/** Preserves the original four-leaf measurement document and the common sculpture controls. */
+class DoorLeafSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val variants = values.scope("variants")
+    private val variantType = RecordType(DoorLeafVariant::class)
+    private val sourceType = RecordType(DoorLeafMaterialSource::class)
+    internal val variantFields get() = variantType.schema
+    internal val sourceFields get() = sourceType.schema
+
+    val mainLeft = variants.required("main_left", variantType)
+    val mainRight = variants.required("main_right", variantType)
+    val rearLeft = variants.required("rear_left", variantType)
+    val rearRight = variants.required("rear_right", variantType)
+    val materials = values.required("input_bindings", ListType(sourceType, minimum = 2L, maximum = 2L))
+    val sourceHash = values.required("source_png_sha256", pin)
+    val weld = values.required("geometry_weld_tolerance_m", metres)
+    val roundSegments = values.required("round_segments", IntegerType(3L))
+    val domeRings = values.required("dome_rings", IntegerType(1L))
+    val petalCross = values.required("petal_cross_segments", IntegerType(3L))
+    val petalPath = values.required("petal_path_segments", IntegerType(1L))
+    val arrisSegments = values.required("arris_segments", IntegerType(1L))
+    val tubeSegments = values.required("tube_segments", IntegerType(3L))
+    val giltEmbed = values.required("gilt_embed_m", metres)
+    val petalTip = values.required("petal_tip_fraction", scalar)
+    val petalExponent = values.required("petal_width_exponent", scalar)
+    val petalWidth = values.required("petal_width_fraction", scalar)
+    val bossInner = values.required("boss_inner_fraction", scalar)
+    val cornerInner = values.required("corner_inner_fraction", scalar)
+    val bossBead = values.required("boss_bead_fraction", scalar)
+    val subdivisions = values.required("flower_contour_subdivisions", IntegerType(0L))
+    val rayIterations = values.required("relief_depth_reconstruction_iterations", IntegerType(1L))
+    val contourInner = values.required("flower_contour_inner_fraction", scalar)
+    val bossCentre = values.required("boss_petal_centre_fraction", scalar)
+    val bossTangent = values.required("boss_petal_tangent_fraction", scalar)
+    val innerRim = values.required("boss_inner_rim_fraction", scalar)
+    val rimScallop = values.required("boss_rim_scallop_fraction", scalar)
+    val rimSamples = values.required("boss_rim_subdivisions", IntegerType(1L))
+
+    init {
+        metadata("schema_version", "measurement_id", "component")
+        values.metadata("leaf_fit_clearance_m", "panel_centre_rule", "back_face", "grain_direction",
+            "material_regions", "ownership", "source_authority")
+        constructionValues("values")
+    }
+}

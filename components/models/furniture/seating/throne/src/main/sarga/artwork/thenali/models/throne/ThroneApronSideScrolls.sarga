@@ -1,0 +1,250 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** A source leaf uses its parent spline ordinal, fractional station and winding sign. */
+class ThroneApronLeafStation : ConfigurationSchema() {
+    val path = required("path", IntegerType(0L))
+    val fraction = required("fraction", throneNumber)
+    val sign = required("sign", IntegerType(-1L, 1L))
+}
+
+/** Each lotus layer has an independent physical lift and rotational phase. */
+class ThroneApronLotusLayer : ConfigurationSchema() {
+    val scale = required("scale", throneNumber)
+    val lift = required("front_lift_m", throneMetres)
+    val phase = required("phase_deg", throneNumber)
+}
+
+/** The source scrolls seed the side apron mesh and distinguish its lotus from the rear rosettes. */
+class ThroneApronScrollGeometry : ConfigurationSchema() {
+    val pixelScale = required("source_pixel_to_m", throneMetres)
+    private val point = ListType(throneNumber, minimum = 2L, maximum = 2L)
+    val sourceCentre = required("source_centre_px", point)
+    val stemRadius = required("main_stem_radius_m", throneMetres)
+    val ribRadius = required("rib_radius_m", throneMetres)
+    val ribOffset = required("rib_offset_m", throneMetres)
+    val surfaceLift = required("front_lift_m", throneMetres)
+    val leafLength = required("leaf_length_m", throneMetres)
+    val leafWidth = required("leaf_width_m", throneMetres)
+    val leafDepth = required("leaf_depth_m", throneMetres)
+    val leafCurl = required("leaf_curl_m", throneMetres)
+    val paths = required("paths_px", ListType(ListType(point, minimum = 2L), minimum = 1L))
+    private val station = RecordType(ThroneApronLeafStation::class)
+    val stations = required("leaf_stations", ListType(station, minimum = 1L))
+    val stationKeys get() = station.schema
+    val lotusCentres = required("lotus_centres_x_m", ListType(throneMetres, minimum = 1L))
+    private val petal = ListType(throneNumber, minimum = 6L, maximum = 6L)
+    val petals = required("lotus_petal_specs", ListType(petal, minimum = 1L))
+    val lotusDepth = required("lotus_depth_m", throneMetres)
+    val lotusCurl = required("lotus_curl_m", throneMetres)
+    val rootOffset = required("lotus_root_offset_fraction", throneNumber)
+    private val lotusLayer = RecordType(ThroneApronLotusLayer::class)
+    val layers = required("lotus_layers", ListType(lotusLayer, minimum = 1L))
+    val layerKeys get() = lotusLayer.schema
+    val centreRadii = required("lotus_heart_radii_m", throneMetreTriple)
+    val veinRadius = required("petal_vein_radius_m", throneMetres)
+    val veinSamples = required("petal_vein_samples", IntegerType(2L))
+
+    val cornerRingRadius = required("corner_ring_radius_m", throneMetres)
+    val cornerRingTube = required("corner_ring_tube_m", throneMetres)
+    val cornerLeaves = required("corner_leaf_count", IntegerType(1L))
+    val cornerLeafLength = required("corner_leaf_length_m", throneMetres)
+    val cornerLeafWidth = required("corner_leaf_width_m", throneMetres)
+    val cornerX = required("corner_centre_x_m", throneMetres)
+    val cornerLeafRoot = required("corner_leaf_root_radius_m", throneMetres)
+    val cornerRingRatio = required("corner_ring_height_ratio", throneNumber)
+    val cornerLeafDepth = required("corner_leaf_depth_m", throneMetres)
+    val cornerLeafCurl = required("corner_leaf_curl_m", throneMetres)
+    private val lengths = ListType(throneMetres, minimum = 2L, maximum = 2L)
+    val cornerFlowerOffset = required("corner_flower_offsets_xz_m", ListType(lengths, minimum = 1L))
+    val cornerFlowerRadius = required("corner_flower_radius_m", throneMetres)
+    val pilasterSpacing = required("corner_pilaster_offsets_x_m", ListType(throneMetres, minimum = 1L))
+    val pilasterSection = required("corner_pilaster_width_depth_m", lengths)
+    val pilasterHeight = required("corner_pilaster_height_m", throneMetres)
+    val pilasterFluteRadius = required("corner_pilaster_flute_radius_m", throneMetres)
+    val pilasterFluteOffset = required("corner_pilaster_flute_offset_m", throneMetres)
+
+    init {
+        metadata("source_path", "side_panel_count", "arm_vine_width_m", "arm_vine_count",
+            "arm_vine_amplitude_m", "arm_vine_sample_step_m", "arm_vine_samples", "arm_vine_bottom_offset_m",
+            "arm_vine_stem_radius_m", "arm_leaf_length_m", "arm_leaf_width_m", "arm_leaf_depth_m", "arm_leaf_curl_m")
+    }
+}
+
+internal class ThroneApronScrollFields(values: SchemaScope, frame: ThroneFrameFields) {
+    private val type = RecordType(ThroneApronScrollGeometry::class)
+    val scroll = values.required("apron_scroll_geometry", type)
+    val keys get() = type.schema
+    private val acanthus = RecordType(ThroneAcanthusGeometry::class)
+    val relief = values.required("acanthus_relief_geometry", acanthus)
+    val reliefKeys get() = acanthus.schema
+    val shortening = frame.details.required("side_apron_shortening_m", throneMetres)
+    val apronZ = frame.details.required("apron_mid_z_m", throneMetres)
+}
+
+/**
+ * The side panels use a shortened copy of each original sketch spline.
+ * Carry its raised centre and two fine ribs through the same Catmull–Rom
+ * sampling, then form layered lotus leaves in the owning side's frame.
+ */
+internal class ThroneApronSideScrolls(
+    private val construction: ThroneConstructionAccess,
+    private val acanthus: ThroneAcanthus,
+    fields: ThroneApronScrollFields,
+    dimensions: ThroneFrameStock,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val source = values[fields.scroll].value
+    private val keys = fields.keys
+    private val frameWidth = dimensions.width
+    private val half = (dimensions.depth - values[fields.shortening].value.inMeters()) / 2.0
+    private val height = values[fields.apronZ].value.inMeters()
+    private val leafSamples = resolution.get(resolutionKeys.leafSamples)
+    private val leafAcross = resolution.get(resolutionKeys.leafAcross)
+    val lift = source.get(keys.surfaceLift).inMeters()
+    private val scrollCentre = source.get(keys.sourceCentre)
+    private val pixels = source.get(keys.pixelScale).inMeters()
+    private val leaf = ThronePetal(0.0, source.get(keys.leafLength).inMeters(), source.get(keys.leafWidth).inMeters(),
+        source.get(keys.leafDepth).inMeters(), source.get(keys.leafCurl).inMeters())
+
+    fun members(): List<ThroneOrnamentMember> = buildList {
+        val stationKeys = keys.stationKeys
+        for (face in listOf("left", "right")) {
+            for (mirror in listOf(-1, 1)) for ((index, row) in source.get(keys.paths).withIndex()) {
+                val path = guide(row.map { it[0L].value to it[1L].value }, mirror)
+                if (path.maxOf { abs(it.x) } > half - 0.03) continue
+                add(ThroneOrnamentMember("carving.apron.$face.stem.$mirror.$index", "gilt", curve = true))
+                for (rib in listOf(-1, 1)) add(ThroneOrnamentMember("carving.apron.$face.rib.$mirror.$index.$rib", "gilt", curve = true))
+                for ((ordinal, station) in source.get(keys.stations).withIndex()) {
+                    if (station.get(stationKeys.path) == index.toLong()) {
+                        add(ThroneOrnamentMember("carving.apron.$face.leaf.$mirror.$index.$ordinal", "gilt"))
+                    }
+                }
+            }
+
+            for (index in source.get(keys.lotusCentres).indices) {
+                val name = "carving.apron.$face.lotus.$index"
+                add(ThroneOrnamentMember("$name.heart", "gilt"))
+                for (layer in source.get(keys.layers).indices) for (petal in source.get(keys.petals).indices) {
+                    add(ThroneOrnamentMember("$name.$layer.$petal", "gilt"))
+                    add(ThroneOrnamentMember("$name.$layer.$petal.vein", "gilt", curve = true))
+                }
+            }
+        }
+    }
+
+    suspend fun build() {
+        for ((face, sign) in listOf("left" to -1, "right" to 1)) {
+            val prefix = "carving.apron.$face"
+            val parts = ArrayList<ArtworkObject>()
+            for (mirror in listOf(-1, 1)) for ((index, row) in source.get(keys.paths).withIndex()) {
+                DescriptorRowAccess.check(values)
+                val guide = guide(row.map { it[0L].value to it[1L].value }, mirror)
+                if (guide.maxOf { abs(it.x) } > half - 0.03) continue
+                val path = smoothThronePath(guide, 6)
+                parts.add(stock.tube("$prefix.stem.$mirror.$index", path, source.get(keys.stemRadius).inMeters(),
+                    cyclic = false, smooth = true))
+                val offset = source.get(keys.ribOffset).inMeters()
+                for (rib in listOf(-1, 1)) {
+                    val controls = path.map { it.plusNative(Vec3(0.0, -offset, rib * offset)) }
+                    parts.add(stock.tube("$prefix.rib.$mirror.$index.$rib", controls, source.get(keys.ribRadius).inMeters(),
+                        cyclic = false, smooth = true))
+                }
+
+                val k = keys.stationKeys
+                for ((ordinal, station) in source.get(keys.stations).withIndex()) {
+                    if (station.get(k.path) != index.toLong()) continue
+                    val at = Math.rint(station.get(k.fraction).value * path.lastIndex).toInt()
+                    val tangent = path[minOf(at + 1, path.lastIndex)].minusNative(path[maxOf(at - 1, 0)]).unitNative()
+                    val axis = Vec3(-tangent.z, 0.0, tangent.x).scaleNative(station.get(k.sign).toDouble())
+                    parts.add(acanthus.create("$prefix.leaf.$mirror.$index.$ordinal", path[at], axis, leaf))
+                }
+            }
+            parts.addAll(lotus(prefix))
+            stock.placeFrame(parts, Vec3(sign * (frameWidth / 2.0 + lift), 0.0, height), Vec3(0.0, sign.toDouble(), 0.0),
+                Vec3(sign.toDouble(), 0.0, 0.0))
+        }
+    }
+
+    /** Preserve each lotus layer's rotation, root offset and separate metric vein model. */
+    private suspend fun lotus(prefix: String): List<ArtworkObject> {
+        val parts = ArrayList<ArtworkObject>()
+        val radii = source.get(keys.centreRadii).let { Vec3(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters()) }
+        val root = source.get(keys.rootOffset).value
+        val samples = source.get(keys.veinSamples)
+        val veinRadius = source.get(keys.veinRadius).inMeters()
+        for ((flower, centre) in source.get(keys.lotusCentres).withIndex()) {
+            val x = centre.inMeters()
+            val name = "$prefix.lotus.$flower"
+            parts.add(stock.ellipsoid("$name.heart", Vec3(x, 0.0, 0.0), radii))
+            for ((layer, row) in source.get(keys.layers).withIndex()) {
+                val k = keys.layerKeys
+                val scale = row.get(k.scale).value
+                val phase = Math.toRadians(row.get(k.phase).value)
+                val lift = row.get(k.lift).inMeters()
+                val depth = source.get(keys.lotusDepth).inMeters() * scale
+                val curl = source.get(keys.lotusCurl).inMeters() * scale
+                for ((petal, spec) in source.get(keys.petals).withIndex()) {
+                    val dx = spec[0L].value
+                    val dz = spec[1L].value
+                    val ax = spec[2L].value
+                    val az = spec[3L].value
+                    val length = spec[4L].value * scale
+                    val width = spec[5L].value * scale
+                    val axis = Vec3(ax * cos(phase) - az * sin(phase), 0.0, ax * sin(phase) + az * cos(phase)).unitNative()
+                    val base = Vec3(x + dx * root, -lift, dz * root).storedNative()
+                    val role = "$name.$layer.$petal"
+                    parts.add(stock.leaf(role, base, axis, ThronePetal(0.0, length, width, depth, curl), leafSamples, leafAcross))
+                    val vein = (0L until samples).map { station ->
+                        val t = 0.06 + 0.87 * station / (samples - 1)
+                        base.plusNative(axis.scaleNative(length * t)).plusNative(Vec3(0.0, -curl * t * t - depth * sin(PI * t), 0.0))
+                    }
+                    parts.add(stock.tube("$role.vein", vein, veinRadius, cyclic = false, smooth = true))
+                }
+            }
+        }
+        return parts
+    }
+
+    private fun guide(pixelsIn: List<Pair<Double, Double>>, mirror: Int) = pixelsIn.map { (x, y) ->
+        val physical = mirror * (x - scrollCentre[0L].value) * pixels
+        Vec3(physical * 0.0 + mirror * (abs(physical) - 0.45), 0.0, (scrollCentre[1L].value - y) * pixels)
+    }
+}
+
+/** Uniform Catmull–Rom sampling with the duplicated source endpoints and Native Float32 vector operations. */
+internal fun smoothThronePath(points: List<Vec3>, samples: Int): List<Vec3> = buildList {
+    for (index in 0 until points.lastIndex) {
+        val p0 = points[maxOf(0, index - 1)].storedNative()
+        val p1 = points[index].storedNative()
+        val p2 = points[index + 1].storedNative()
+        val p3 = points[minOf(points.lastIndex, index + 2)].storedNative()
+        val tangent = p0.scaleNative(-1.0).plusNative(p2)
+        val curve = p0.scaleNative(2.0).minusNative(p1.scaleNative(5.0)).plusNative(p2.scaleNative(4.0)).minusNative(p3)
+        val cubic = p0.scaleNative(-1.0).plusNative(p1.scaleNative(3.0)).minusNative(p2.scaleNative(3.0)).plusNative(p3)
+        for (sample in 0 until samples) {
+            val t = sample.toDouble() / samples
+            val point = p1.scaleNative(2.0).plusNative(tangent.scaleNative(t))
+                .plusNative(curve.scaleNative(t).scaleNative(t)).plusNative(cubic.scaleNative(t).scaleNative(t).scaleNative(t))
+            add(point.scaleNative(0.5))
+        }
+    }
+    add(points.last().storedNative())
+}

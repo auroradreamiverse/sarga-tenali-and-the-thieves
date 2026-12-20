@@ -1,0 +1,269 @@
+package artwork.thenali.textures.floor_inlay_pattern_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.PixelCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.PixelPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVCoordinate
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.UVPoint2
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.core.registry.CreativeRegistry
+import aurora.dreamiverse.sarga.libraries.core.registry.ValueCodecContext
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.BoundaryRule
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HomographyMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HomographySpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSampleCentres
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSampleMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSamplingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFlagInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageRowOrder
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelSize2Input
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterColourDecodeMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterExtent
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterGaussianSigma
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterGaussianSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterMathProfiles
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterMeanMethod
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterMirrorBlendSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterMirrorWeight
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RegisteredPixelMapping
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.homography
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+
+/** Captures the source controls before the per-pixel loop. Length values use the original metres. */
+internal data class FloorInlayRasterControls(
+    val width: Long,
+    val height: Long,
+    val horizontal: Length,
+    val vertical: Length,
+    val logicalCorners: List<Pair<Double, Double>>,
+    val affine: List<Double>,
+    val guardPixels: Double,
+    val contrast: Double,
+    val goldMargin: Length,
+    val softeningPixels: Double,
+    val seam: Length,
+)
+
+/** Contains the original projection and coverage measurements alongside the two native image recipes. */
+internal data class FloorInlayImages(
+    val colour: ImageRecipe,
+    val blueStone: ImageRecipe,
+    val homography: List<List<Double>>,
+    val metresPerSourcePixel: Double,
+    val blueCoverage: FiniteScalar,
+)
+
+/**
+ * Ports the Python builder's guarded projective crop, periodic blue mask and seam blend.
+ * The source crop is read once within its checked lifetime. The native image recipes
+ * retain the finished Float32 buffers and do not borrow the temporary crop array.
+ */
+internal fun bakeFloorInlay(
+    images: PreparedImages,
+    pixels: RasterField<EncodedColour>,
+    controls: FloorInlayRasterControls,
+    registry: CreativeRegistry,
+    context: ValueCodecContext,
+    storage: OwnedBufferStore,
+): FloorInlayImages {
+    val (width, height) = controls
+    val area = Math.multiplyExact(width, height)
+    val span = controls.horizontal.inMeters()
+    val rise = controls.vertical.inMeters()
+
+    // The logical source sets the physical scale. The affine only changes the PNG sample lattice.
+    val logical = controls.logicalCorners
+    val logicalWidth = logical[1].first - logical[0].first
+    val logicalHeight = logical[3].second - logical[0].second
+    val metric = span / logicalWidth
+    require(kotlin.math.abs(metric - rise / logicalHeight) < 1e-9) {
+        "Floor inlay requires one isotropic source scale."
+    }
+    val affine = controls.affine
+    val mapped = logical.map { (x, y) ->
+        (affine[0] * x + affine[1] * y + affine[2]) to (affine[3] * x + affine[4] * y + affine[5])
+    }
+    val scalarGrid = ImageGridSpec.logical(RasterExtent(width, height), ChannelLayout.Scalar,
+        NumericPrecision.Binary64, PixelOrigin.TopLeft)
+    val projectionGrid = ImageGridSpec.logical(RasterExtent(width, height), ChannelLayout.RGB,
+        NumericPrecision.Binary64, PixelOrigin.TopLeft)
+    fun original(value: Double) = OriginalNumericValue.Floating(value)
+    val source = LargeSequence.inline(mapped.map { (x, y) ->
+        ArtistValues.literal(PixelPoint2(PixelCoordinate(original(x)), PixelCoordinate(original(y))),
+            Types.pixelPoint2, registry, context)
+    })
+    val target = LargeSequence.inline(listOf(0.0 to 0.0, 1.0 to 0.0, 1.0 to 1.0, 0.0 to 1.0).map { (u, v) ->
+        ArtistValues.literal(UVPoint2(UVCoordinate(original(u)), UVCoordinate(original(v))),
+            Types.uvPoint2, registry, context)
+    })
+    val projection = images.homography(HomographySpec(source, target, HomographyMethod.EightEquationDGESVV1,
+        ImageSamplingSpec(projectionGrid, ArtistValues.literal(ImageSampleMethod.Linear),
+            ArtistValues.literal(BoundaryRule.Clamp), ArtistValues.literal(ImageSampleCentres.HalfPixel),
+            RegisteredPixelMapping.Binary64GuardedProjectiveV1)))
+    val matrix = requireNotNull(projection.report).inverseMap.value.toList().map { row ->
+        row.toList().map { it.value }
+    }
+
+    // Python applies affine[0,0] to the guard on both axes, after subtracting one half pixel.
+    val guard = controls.guardPixels * affine[0]
+    val minX = mapped[0].first + guard - 0.5
+    val maxX = mapped[1].first - guard - 0.5
+    val minY = mapped[0].second + guard - 0.5
+    val maxY = mapped[3].second - guard - 0.5
+    require(minX <= maxX && minY <= maxY) { "The guarded artwork region is empty." }
+    val crop = FloorInlayCrop(minX, minY, maxX, maxY, pixels.grid.shape)
+    val goldMargin = controls.goldMargin.inMeters()
+    val opacity = RasterChannelSource.Constant(ArtistValues.scalar(1.0))
+    val outputGrid = ImageGridSpec.logical(RasterExtent(width, height), ChannelLayout.RGBA,
+        NumericPrecision.Binary32, PixelOrigin.TopLeft)
+
+    return storage.capacity.reserve("transient", crop.storageBytes).use {
+        val samples = crop.read(pixels)
+        fun scalarRaster(read: (Long) -> Double) = images.fromScalarRows(scalarGrid,
+            LargeSequence.borrowed(area, storage::checkActive) { index -> FiniteScalar(read(index)) })
+
+        val unitColumns = scalarRaster { index -> ((index % width) + 0.5) / width }
+        fun unitRow(index: Long) = ((index / width) + 0.5) / height
+
+        // Normalize the projective coordinates and interpolate the four original Float32 neighbours.
+        val projector = FloorInlayProjection(matrix, crop, samples, width, height)
+        val red = scalarRaster { projector.sample(it, 0) }
+        val green = scalarRaster { projector.sample(it, 1) }
+        val blue = scalarRaster { projector.sample(it, 2) }
+        val encoded = images.encodedColour(red, green, blue)
+
+        // Classify encoded blue minus red, clear the measured gold margins and soften periodically.
+        val mask = scalarRaster { index ->
+            val y = unitRow(index)
+            if (minOf(y, 1.0 - y) * rise < goldMargin) 0.0
+            else if (projector.sample(index, 2) - projector.sample(index, 0) > controls.contrast) 1.0
+            else 0.0
+        }
+        fun pixels(x: Double, y: Double) = PixelSize2Input(ArtistValues.scalar(x), ArtistValues.scalar(y))
+        val sigma = controls.softeningPixels
+        val filtered = images.gaussian(mask, RasterGaussianSpec(RasterGaussianSigma.SourcePixels(
+            pixels(sigma, sigma), pixels(logicalWidth, logicalHeight),
+        ), RasterMathProfiles.NumpyGaussianV1))
+        val clipped = scalarRaster { filtered[it / width, it % width].value.coerceIn(0.0, 1.0) }
+
+        // Blend opposite ends using the original decoded colour and the original clipped mask.
+        val widthControl = ArtistValues.literal(controls.horizontal, Types.length, registry, context)
+        val seamControl = ArtistValues.literal(controls.seam, Types.length, registry, context)
+        val linear = images.decodeColour(encoded, RasterColourDecodeMethod.PiecewiseSRGBToLinearV1)
+        val colour = images.mirrorBlend(RasterMirrorBlendSpec(linear, unitColumns, widthControl, seamControl,
+            RasterMirrorWeight.BroadcastRgb))
+        val blueStone = images.mirrorBlend(RasterMirrorBlendSpec(clipped, unitColumns, widthControl, seamControl))
+        val boundedBlue = scalarRaster { index ->
+            blueStone[index / width, index % width].value.also { require(it in 0.0..1.0) }
+        }
+        val coverage = FiniteScalar(images.mean(boundedBlue, RasterMeanMethod.NumpyFloat64MeanV1).value)
+
+        // Preserve the original native bottom-first assignment of the authored array as-is.
+        fun pack(channels: ChannelPackingSpec, meaning: PixelMeaning) =
+            images.nativeFloatRGBA(NativeFloatRGBASpec(channels, outputGrid, meaning, NativeImageUpdate.BeforePack,
+                NativePackedImage.OpenExrFloat32ZipV1, nativeColourSpace = ImageColourSpace.NonColor,
+                rowOrder = NativeImageRowOrder.PreserveRasterRowsInNativeBuffer,
+                fakeUser = NativeFlagInput.Set(ArtistValues.literal(true))))
+        fun linearChannel(channel: RasterChannel) = RasterChannelSource.Field(images.channel(colour, channel))
+        val grey = RasterChannelSource.Field(boundedBlue)
+        FloorInlayImages(
+            pack(ChannelPackingSpec(linearChannel(RasterChannel.R), linearChannel(RasterChannel.G),
+                linearChannel(RasterChannel.B), opacity, ChannelEncoding.LinearRGB), PixelMeaning.LinearColour),
+            pack(ChannelPackingSpec(grey, grey, grey, opacity, ChannelEncoding.RawScalar), PixelMeaning.MaskData),
+            matrix, metric, coverage,
+        )
+    }
+}
+
+/**
+ * Copies only the pixels reachable after the original clamp, including each upper neighbour.
+ * Coordinates stay in the absolute PNG lattice when weights are calculated.
+ */
+private class FloorInlayCrop(
+    val minX: Double, val minY: Double, val maxX: Double, val maxY: Double, extent: RasterExtent,
+) {
+    val left = minX.toInt()
+    val top = minY.toInt()
+    private val right = Math.addExact(maxX.toInt(), 1)
+    private val bottom = Math.addExact(maxY.toInt(), 1)
+    val width = Math.incrementExact(right - left)
+    private val height = Math.incrementExact(bottom - top)
+    private val words = Math.multiplyExact(Math.multiplyExact(width, height), 3)
+    val storageBytes = Math.multiplyExact(words.toLong(), Float.SIZE_BYTES.toLong())
+
+    init {
+        require(minX >= 0.0 && minY >= 0.0 && right < extent.width && bottom < extent.height) {
+            "The guarded floor inlay crop and its bilinear neighbours must fit the source PNG."
+        }
+    }
+
+    fun read(source: RasterField<EncodedColour>): FloatArray {
+        val values = FloatArray(words)
+        for (row in 0 until height) {
+            for (column in 0 until width) {
+                val rgb = source[top.toLong() + row, left.toLong() + column]
+                val index = 3 * (row * width + column)
+                values[index] = rgb.red.value.toFloat()
+                values[index + 1] = rgb.green.value.toFloat()
+                values[index + 2] = rgb.blue.value.toFloat()
+            }
+        }
+        return values
+    }
+}
+
+/**
+ * Applies the solved homography at pixel centres. The x and y weights are calculated before
+ * changing to crop-relative indices, preserving the original bilinear association.
+ */
+private class FloorInlayProjection(
+    private val matrix: List<List<Double>>,
+    private val crop: FloorInlayCrop,
+    private val pixels: FloatArray,
+    private val width: Long,
+    private val height: Long,
+) {
+    fun sample(index: Long, channel: Int): Double {
+        val u = ((index % width) + 0.5) / width
+        val v = 1.0 - ((index / width) + 0.5) / height
+        fun project(row: Int): Double {
+            val coefficients = matrix[row]
+            return coefficients[0] * u + coefficients[1] * v + coefficients[2]
+        }
+        val denominator = project(2)
+        require(denominator.isFinite() && denominator != 0.0) { "Floor inlay projection crosses its horizon." }
+        val x = (project(0) / denominator - 0.5).coerceIn(crop.minX, crop.maxX)
+        val y = (project(1) / denominator - 0.5).coerceIn(crop.minY, crop.maxY)
+        val ix = x.toInt()
+        val iy = y.toInt()
+        val xWeight = x - ix
+        val yWeight = y - iy
+        val start = 3 * ((iy - crop.top) * crop.width + ix - crop.left) + channel
+        val below = start + 3 * crop.width
+        val upper = pixels[start] * (1.0 - xWeight) + pixels[start + 3] * xWeight
+        val lower = pixels[below] * (1.0 - xWeight) + pixels[below + 3] * xWeight
+        return upper * (1.0 - yWeight) + lower * yWeight
+    }
+}

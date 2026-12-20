@@ -1,0 +1,302 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/** The four measured corner plaques, their independent relief scale and support dimensions. */
+internal fun WindowScreenDecoration.cornerPlaques() {
+    val corner = fields.cornerFields
+    val support = fields.cornerSupportFields
+    val scale = fields.cornerScaleFields
+    val records = values[fields.corners[variant]].value.associateBy { it.get(corner.label) }
+    val supports = values[fields.supports[variant]].value
+    val scales = values[fields.scales[variant]].value
+    val front = base.frameFront
+    val radius = detail.get(details.cornerRim).value
+    val arris = detail.get(details.arris).value
+    val petals = Math.toIntExact(values[fields.cornerPetals].value)
+    for (sx in listOf(-1, 1)) for (sz in listOf(-1, 1)) {
+        val label = "${sx}_$sz"
+        val measured = records.getValue(label)
+        val name = "corner_$label"
+        val (x, z) = measured.get(corner.position).screenPoint()
+        val (w, h) = measured.get(corner.size).screenPoint()
+        val (sw, sh) = supports.get(when (label) {
+            "-1_-1" -> support.lowLeft
+            "-1_1" -> support.highLeft
+            "1_-1" -> support.lowRight
+            else -> support.highRight
+        }).screenPoint()
+        box(name + "_stone_support", x - sw / 2.0, x + sw / 2.0, front, front + length(fields.cornerSupportDepth),
+            z - sh / 2.0, z + sh / 2.0, screenWallStone, frameArris)
+        box(name + "_blue_or_gold_face", x - w * 0.42, x + w * 0.42, front - blueThickness, front,
+            z - h * 0.42, z + h * 0.42, style.get(styleFields.cornerMaterial))
+
+        val rim = measured.metres(corner.rim)
+        val y = front - blueThickness - base.epsilon
+        for (edge in listOf(-1, 1)) {
+            val edgeX = x + edge * w * radius
+            box(name + "_rim_vertical_" + edge, edgeX - rim / 2.0, edgeX + rim / 2.0, y - rim, y,
+                z - h * radius, z + h * radius, screenGilt, rim * arris)
+            val edgeZ = z + edge * h * radius
+            box(name + "_rim_horizontal_" + edge, x - w * radius, x + w * radius, y - rim, y,
+                edgeZ - rim / 2.0, edgeZ + rim / 2.0, screenGilt, rim * arris)
+        }
+
+        val start = parts.size
+        rosette(name + "_flower", Vec3(x, y - rim, z), measured.metres(corner.flower), petals)
+        val (scaleX, scaleZ) = scales.get(when (label) {
+            "-1_-1" -> scale.lowLeft
+            "-1_1" -> scale.highLeft
+            "1_-1" -> scale.lowRight
+            else -> scale.highRight
+        }).scalarPoint()
+        mapNew(start) { part ->
+            part.copy(mesh = part.mesh.copy(vertices = part.mesh.vertices.map { vertex ->
+                val px = vertex.x.toFloat().toDouble()
+                val pz = vertex.z.toFloat().toDouble()
+                Vec3((x + (px - x) * scaleX).toFloat().toDouble(), vertex.y.toFloat().toDouble(),
+                    (z + (pz - z) * scaleZ).toFloat().toDouble())
+            }))
+        }
+    }
+
+    if (variant == ScreenVariant.Lower) midJambPlaques()
+    val rail = length(fields.railWidth)
+    val clearance = length(fields.railClear)
+    val projection = length(fields.railProjection)
+    val ends = length(fields.endClear)
+    for (side in listOf(-1, 1)) {
+        val selected = records.values.filter { it.get(corner.label).startsWith("${side}_") }
+        val left = selected.minOf { it.get(corner.position)[0].inMeters() - it.get(corner.size)[0].inMeters() / 2.0 } - clearance
+        val right = selected.maxOf { it.get(corner.position)[0].inMeters() + it.get(corner.size)[0].inMeters() / 2.0 } + clearance
+        val bottom = selected.minOf { it.get(corner.position)[1].inMeters() - it.get(corner.size)[1].inMeters() / 2.0 } - ends
+        val top = selected.maxOf { it.get(corner.position)[1].inMeters() + it.get(corner.size)[1].inMeters() / 2.0 } + ends
+
+        for ((edge, x) in listOf("left" to left, "right" to right)) {
+            box("inner_jamb_panel_${side}_$edge", x - rail / 2.0, x + rail / 2.0, front - projection, front,
+                bottom, top, screenWallStone, rail * arris)
+        }
+        for ((edge, z) in listOf("bottom" to bottom, "top" to top)) {
+            box("inner_jamb_panel_${side}_$edge", left - rail / 2.0, right + rail / 2.0, front - projection, front,
+                z - rail / 2.0, z + rail / 2.0, screenWallStone, rail * arris)
+        }
+    }
+}
+
+private fun WindowScreenDecoration.midJambPlaques() {
+    val front = base.frameFront
+    val y = front - blueThickness - base.epsilon
+    val rim = length(fields.plaqueRim) * detail.get(details.smallRim).value
+    val arris = rim * detail.get(details.arris).value
+    val jamb = fields.jambFields
+    val petals = Math.toIntExact(values[fields.jambPetals].value)
+    for ((side, field) in listOf(-1 to fields.leftJamb, 1 to fields.rightJamb)) {
+        val record = values[field].value
+        val (x, z) = record.get(jamb.position).screenPoint()
+        val (width, height) = record.get(jamb.size).screenPoint()
+        val size = (width + height) / 2.0
+        box("mid_jamb_$side", x - size / 2.0, x + size / 2.0, front - blueThickness, front,
+            z - size / 2.0, z + size / 2.0, screenBlue, frameArris)
+        rosette("mid_jamb_flower_$side", Vec3(x, y, z), length(fields.jambDiameter), petals)
+        for (edge in listOf(-1, 1)) {
+            val xx = x + edge * size / 2.0
+            box("mid_jamb_rim_v_${side}_$edge", xx - rim / 2.0, xx + rim / 2.0, y - rim, y,
+                z - size / 2.0, z + size / 2.0, screenGilt, arris)
+            val zz = z + edge * size / 2.0
+            box("mid_jamb_rim_h_${side}_$edge", x - size / 2.0, x + size / 2.0, y - rim, y,
+                zz - rim / 2.0, zz + rim / 2.0, screenGilt, arris)
+        }
+    }
+}
+
+internal data class ScreenBand(val name: String, val x0: Double, val x1: Double, val front: Double, val z0: Double, val z1: Double)
+
+/** Build one complete cast and painted band, keeping its source-specific edge treatments and motif sequence. */
+internal fun WindowScreenDecoration.band(initial: ScreenBand, clerestoryEnd: ScreenEndBand? = null) {
+    val upperEnd = variant == ScreenVariant.Upper && initial.name.startsWith("pilaster_bottom_band_")
+    val band = if (upperEnd) buildUpperEndFrame(initial) else initial
+    val (name, x0, x1, front, z0, z1) = band
+    val main = name == "top_floral_band" || name == "bottom_floral_band"
+    if (main) {
+        val extra = length(fields.bandExtra)
+        box(name + "_stone_carrier", x0, x1, front + blueThickness, length(fields.bandBack),
+            z0 - extra, z1 + extra, screenWallStone, frameArris)
+    }
+    box(name + "_blue_body", x0, x1, front, front + blueThickness, z0, z1, screenBlue, frameArris)
+
+    if (variant == ScreenVariant.Clerestory) {
+        for ((edge, value, z) in listOf(Triple("upper", fields.mouldingUpper, z1), Triple("lower", fields.mouldingLower, z0))) {
+            profile(name + "_" + edge + "_smooth_gold_moulding", x0, x1,
+                values[value].value.map { ScreenPoint(front + it[0].inMeters(), z + it[1].inMeters()) }, screenGilt)
+        }
+        if ("top" in name) beadRow(name + "_upper_beads", x0, x1, front - beadRadius, z1 + beadRadius, beadRadius)
+    } else {
+        beadRow(name + "_upper_beads", x0, x1, front - beadRadius, z1 + beadRadius, beadRadius)
+        beadRow(name + "_lower_beads", x0, x1, front - beadRadius, z0 - beadRadius, beadRadius)
+    }
+
+    if (variant == ScreenVariant.Lower && name == "bottom_floral_band") {
+        for (ornament in values[fields.lowerOrnaments].value) fitBandOrnament(name, front, ornament)
+        return
+    }
+    if (variant == ScreenVariant.Upper && main) {
+        val type = if (name == "top_floral_band") fields.upperTop else fields.upperBottom
+        for (ornament in values[type].value) fitBandOrnament(name, front, ornament)
+        return
+    }
+    if (variant == ScreenVariant.Clerestory && (name.startsWith("pilaster_top_band_") || name.startsWith("pilaster_bottom_band_"))) {
+        val end = requireNotNull(clerestoryEnd) { "A clerestory end band needs its measured ornament layout." }
+        for (ornament in end.ornaments) {
+            val start = parts.size
+            measured(name + "_" + ornament.name, Vec3(0.0, front - base.epsilon, 0.0),
+                detail.metres(details.reliefHeight), ornament.profile, ornament.profileFields)
+            fitNewSculpture(start, ornament.bounds, ornament.boundsFields)
+        }
+        if (name.startsWith("pilaster_bottom_band_")) {
+            for ((edge, x) in listOf("left" to x0, "right" to x1)) {
+                val left = if (edge == "left") x - end.frameWidth else x
+                val right = if (edge == "left") x else x + end.frameWidth
+                box(name + "_vertical_gold_frame_" + edge, left, right, front - end.frameProjection, front + base.epsilon,
+                    z0, z1, screenGilt, frameArris)
+            }
+        }
+        return
+    }
+    if (upperEnd) {
+        val start = parts.size
+        val input = values[if (name.endsWith("_-1")) fields.leftPanel else fields.rightPanel].value
+        val field = fields.upperPanelFields
+        val height = detail.metres(details.reliefHeight)
+        lotus(name + "_lotus_0", Vec3(0.0, front - base.epsilon, 0.0), height, height)
+        fitNewSculpture(start, input.get(field.bounds), field.boundsFields)
+        return
+    }
+
+    populateRegularBand(band, main)
+}
+
+/** A terminal clerestory ornament keeps its exact reviewed native profile and measured envelope. */
+internal data class ScreenEndOrnament(
+    val name: String,
+    val profile: ConfigurationRecord,
+    val profileFields: ScreenCarving,
+    val bounds: ConfigurationRecord,
+    val boundsFields: ScreenSculptureBounds,
+)
+
+/** Source profile list and edge frame of one clerestory end band. */
+internal data class ScreenEndBand(
+    val ornaments: List<ScreenEndOrnament>,
+    val frameWidth: Double,
+    val frameProjection: Double,
+)
+
+private fun WindowScreenDecoration.fitBandOrnament(name: String, front: Double, ornament: ConfigurationRecord) {
+    val item = fields.ornamentsFields
+    val label = name + "_" + ornament.get(item.name)
+    val origin = Vec3(0.0, front - base.epsilon, 0.0)
+    val height = detail.metres(details.reliefHeight)
+    val start = parts.size
+    when (ornament.get(item.kind)) {
+        "rosette" -> rosette(label, origin, length(fields.bandFlower), Math.toIntExact(values[fields.cornerPetals].value))
+        "palmette" -> lotus(label, origin, height, height)
+        else -> {
+            val profile = ornament.get(item.profile)
+            measured(label, origin, height, profile, item.profileFields)
+        }
+    }
+    fitNewSculpture(start, ornament.get(item.bounds), item.boundsFields)
+}
+
+private fun WindowScreenDecoration.populateRegularBand(band: ScreenBand, main: Boolean) {
+    val (name, left, right, front, bottom, top) = band
+    val counts = values[fields.counts[variant]].value
+    val keys = fields.countsFields
+    val count = Math.toIntExact(counts.get(when {
+        "side_band" in name -> keys.side
+        name.startsWith("pilaster_top_band") -> keys.top
+        name.startsWith("pilaster_bottom_band") -> keys.bottom
+        else -> keys.centre
+    }))
+    val pitch = (right - left) / count
+    val centreZ = (bottom + top) / 2.0
+    val y = front - base.epsilon
+    val layout = if (variant == ScreenVariant.Clerestory && main) {
+        val source = if (name == "top_floral_band") fields.middleTop else fields.middleBottom
+        values[source].value.toList()
+    } else null
+    val rows = if (layout.isNullOrEmpty()) null else layout
+    val layoutFields = fields.layoutFields
+    val items = rows?.size ?: count
+    val lotusFactors = detail.get(details.lotus)
+    for (index in 0 until items) {
+        checkActive()
+        val row = rows?.get(index)
+        val x = row?.metres(layoutFields.x) ?: (left + (index + 0.5) * pitch)
+        if (row != null) {
+            measured(name + "_lotus_" + index, Vec3(x, y, row.metres(layoutFields.z)), row.metres(layoutFields.height),
+                values[carvings.middleLotus].value, carvings.fields, layoutFields.overrideFields,
+                row.optionalField(layoutFields.overrideProfile), row.get(layoutFields.scale).value)
+        } else if (style.get(styleFields.bandStyle) == "rosette") {
+            rosette(name + "_flower_" + index, Vec3(x, y, centreZ),
+                length(fields.bandFlower), Math.toIntExact(values[fields.cornerPetals].value))
+        } else {
+            lotus(name + "_lotus_" + index, Vec3(x, y, bottom + (top - bottom) * lotusFactors[0].value),
+                pitch * lotusFactors[1].value, (top - bottom) * lotusFactors[2].value)
+        }
+
+        if (index >= items - 1) continue
+        val between = if (rows == null) x + pitch * 0.5 else (x + rows[index + 1].metres(layoutFields.x)) / 2.0
+        when (variant) {
+            ScreenVariant.Upper -> rosette(name + "_interstitial_rosette_" + index,
+                Vec3(between, y, centreZ), length(fields.intermediateDiameter),
+                Math.toIntExact(values[fields.intermediatePetals].value))
+            ScreenVariant.Lower -> {
+                val height = (top - bottom) * values[fields.lowerVineHeight].value.value
+                measured(name + "_branching_vine_" + index, Vec3(between, y, centreZ - height / 2.0), height,
+                    values[carvings.lowerVine].value, carvings.fields)
+            }
+            ScreenVariant.Clerestory -> {
+                val height = (top - bottom) * values[fields.middleDropletHeight].value.value
+                measured(name + "_droplet_interstitial_" + index, Vec3(between, y, centreZ - height / 2.0), height,
+                    values[carvings.middleDroplet].value, carvings.fields)
+            }
+        }
+    }
+}
+
+/** Build the upper window's end-panel stone backing and two nested gilded frames. */
+private fun WindowScreenDecoration.buildUpperEndFrame(original: ScreenBand): ScreenBand {
+    val (name, _, _, front) = original
+    val measured = values[if (name.endsWith("_-1")) fields.leftPanel else fields.rightPanel].value
+    val field = fields.upperPanelFields
+    val (outer0, outer1) = measured.get(field.outerX).screenPoint()
+    val (x0, x1) = measured.get(field.blueX).screenPoint()
+    val (z1, z0) = measured.get(field.blueZ).screenPoint()
+    val strip = measured.metres(field.strip)
+    val bottom = z0 - 2 * beadRadius - strip / 2.0
+    val top = z1 + 2 * beadRadius + strip / 2.0
+    val projection = measured.metres(field.projection)
+    box(name + "_stone_backing", outer0, outer1, front + blueThickness, length(fields.bandBack),
+        bottom, top, screenWallStone, frameArris)
+    for ((label, low, high) in listOf(Triple("left", outer0, x0), Triple("right", x1, outer1))) {
+        box(name + "_stone_frame_" + label, low, high, front - projection, front + blueThickness,
+            bottom, top, screenWallStone, frameArris)
+    }
+    val stripProjection = measured.metres(field.stripProjection)
+    for ((label, z) in listOf("bottom" to bottom + strip / 2.0, "top" to top - strip / 2.0)) {
+        val section = measured.get(field.section).map {
+            val (dy, dz) = it.scalarPoint()
+            ScreenPoint(front + dy * stripProjection, z + dz * strip)
+        }
+        profile(name + "_gold_frame_" + label, outer0, outer1, section, screenGilt)
+    }
+    val rail = measured.metres(field.rail)
+    val arris = rail * detail.get(details.arris).value
+    for ((label, x) in listOf("left" to x0, "right" to x1)) {
+        box(name + "_inner_gold_frame_" + label, x - rail / 2.0, x + rail / 2.0, front - projection - rail,
+            front - projection, z0, z1, screenGilt, arris)
+    }
+    return ScreenBand(name, x0, x1, front, z0, z1)
+}

@@ -1,0 +1,98 @@
+package artwork.thenali.textures.drapes_texture
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelEncoding
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelPackingSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGridSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageLogicalPath
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageRecipe
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeFloatRGBASpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativeImageUpdate
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NativePackedImage
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.NormalizationSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PercentileRangeSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PeriodicReliefSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelMeaning
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelOrigin
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.PixelScalarInput
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannelSource
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterField
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterHighpassSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterPercentileClip
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterSourceDetailProfiles
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterWindowSpec
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterZeroSpan
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.PreparedImages
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.nativeFloatRGBA
+
+/** Pixel grids retain the original PNG crop's top-first row order until Blender packs them. */
+internal fun drapesGrid(width: Long, height: Long) = ImageGridSpec(
+    ArtistValues.pixelExtent(ArtistValues.literal(width), ArtistValues.literal(height)),
+    ChannelLayout.Scalar, NumericPrecision.Binary64, PixelOrigin.TopLeft,
+)
+
+/**
+ * Translates the Python variant raster. The red channel is the periodic damask or the
+ * source's gold ratio, and green and blue share the original red-channel grain field.
+ */
+internal fun drapesRaster(
+    images: PreparedImages,
+    source: RasterField<EncodedColour>,
+    variant: ConfigurationRecord,
+    fields: DrapesVariant,
+    percentiles: LargeSequence<FiniteScalar>,
+    goldTransition: LargeSequence<FiniteScalar>,
+): ImageRecipe {
+    val roi = variant.get(fields.roi)
+    val width = roi[2L] - roi[0L]
+    val height = roi[3L] - roi[1L]
+    val crop = images.crop(source, RasterWindowSpec(
+        ArtistValues.literal(roi[0L]), ArtistValues.literal(roi[1L]),
+        ArtistValues.pixelExtent(ArtistValues.literal(width), ArtistValues.literal(height)),
+    ))
+
+    // Reuse the qualified NumPy boundary correction and percentile normalization for both weave scales.
+    val red = images.channel(crop, RasterChannel.R)
+    val profile = RasterSourceDetailProfiles.NumpyV1
+    val periodic = images.periodicRelief(PeriodicReliefSpec(red, profile))
+    val range = PercentileRangeSpec(ArtistValues.scalar(percentiles[0L].value), ArtistValues.scalar(percentiles[1L].value))
+    fun detail(sigma: Double) = images.normalize(
+        images.highpass(periodic, RasterHighpassSpec(PixelScalarInput(ArtistValues.scalar(sigma)), profile)),
+        NormalizationSpec.LinearPercentileSpanV1(range, RasterPercentileClip.ZeroToOne, RasterZeroSpan.Reject),
+    )
+    val grain = RasterChannelSource.Field(detail(variant.get(fields.grainSigma).value))
+
+    val motif = when (variant.get(fields.pattern)) {
+        "damask" -> RasterChannelSource.Field(detail(variant.get(fields.motifSigma).value))
+        "gold" -> {
+            val low = goldTransition[0L].value
+            val span = goldTransition[1L].value - low
+            require(span > 0.0)
+
+            // NumPy keeps the original Float32 PNG components through each operation in the ratio.
+            val mask = images.fromScalarRows(drapesGrid(width, height),
+                LargeSequence.borrowed(Math.multiplyExact(width, height), crop::checkActive) { index ->
+                    val pixel = crop[index / width, index % width]
+                    val ratio = pixel.green.value.toFloat() / maxOf(pixel.red.value.toFloat(), 0.001f)
+                    FiniteScalar(((ratio - low.toFloat()) / span.toFloat()).coerceIn(0.0f, 1.0f).toDouble())
+                })
+            RasterChannelSource.Field(mask)
+        }
+        else -> error("The drapes source declares an unknown pattern.")
+    }
+
+    // Pack the same RGBA field as the Python image, with an opaque fourth component.
+    return images.nativeFloatRGBA(NativeFloatRGBASpec(
+        ChannelPackingSpec(motif, grain, grain, RasterChannelSource.Constant(ArtistValues.scalar(1.0)), ChannelEncoding.RawScalar),
+        ImageGridSpec(red.grid.extent, ChannelLayout.RGBA, NumericPrecision.Binary32, red.grid.origin),
+        PixelMeaning.MaskData, NativeImageUpdate.PreserveSourceStage, NativePackedImage.OpenExrFloat32ZipV1,
+        ImageLogicalPath("packed/" + variant.get(fields.name) + "_owned_field.png"),
+    ))
+}

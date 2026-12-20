@@ -1,0 +1,355 @@
+package artwork.thenali.models.general_seating
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
+
+internal const val seatingWood = "dark_rosewood"
+internal const val seatingCloth = "crimson_cloth"
+internal const val seatingBrass = "antique_brass"
+private val xAxis = Vec3(1.0, 0.0, 0.0)
+private val yAxis = Vec3(0.0, 1.0, 0.0)
+private val zAxis = Vec3(0.0, 0.0, 1.0)
+private val origin = Vec3(0.0, 0.0, 0.0)
+
+internal data class SeatingGrainFrame(val axis: Vec3, val origin: Vec3)
+internal data class SeatingRakedMember(val base: Double, val referenceHeight: Double, val rake: Double, val lift: Double,
+    val sourceYScale: Double = 1.0)
+internal data class SeatingCushion(val centreZ: Double, val width: Double, val depth: Double, val crown: Double, val cuts: Long)
+internal data class SeatingTube(val points: List<Vec3>, val radius: Length)
+
+/** One prototype member with its source mesh or tube and the finish performed on that native geometry. */
+internal data class SeatingChairPart(
+    val name: String,
+    val region: String,
+    val mesh: SeatingMeshDraft? = null,
+    val tube: SeatingTube? = null,
+    val bevel: Double = 0.0,
+    val smooth: Boolean = false,
+    val originalUv: List<Pair<Double, Double>>? = null,
+    val raked: SeatingRakedMember? = null,
+    val grain: SeatingGrainFrame? = null,
+    val cushion: SeatingCushion? = null,
+    val floorContact: Boolean = false,
+    val rakedPadding: Boolean = false,
+    val lotus: Boolean = false,
+)
+
+/** The one complete internal chair, shared by every measured seating occurrence. */
+internal class GeneralSeatingChairLayout(values: Measurements, schema: GeneralSeatingSchema) {
+    private val source = values[schema.chairGeometry].value
+    private val fields = schema.chairGeometryFields
+    private val detail = values[schema.internalChair].value
+    private val chairFields = schema.internalChairFields
+    private val resolution = values[schema.resolution].value
+    private val samples = schema.resolutionFields
+    private val rake = tan(detail.get(chairFields.backRakeDeg).inRadians())
+    private val backBase = source.get(fields.backPlaneBaseYM).inMeters()
+    private val backZ = source.get(fields.backPlaneBaseZM).inMeters()
+    private val woodBevel = source.get(fields.woodEdgeBevelM).inMeters()
+    private val frameDepth = source.get(fields.backFrameDepthM).inMeters()
+    private val segments = Math.toIntExact(resolution.get(samples.smallSegments))
+    private val rings = Math.toIntExact(resolution.get(samples.smallRings))
+    val bevelSegments = resolution.get(samples.bevelSegments)
+    val tubeResolution = resolution.get(samples.curveResolution)
+
+    /** Source member creation order. Copy ordering uses the source's final name sort. */
+    fun parts(): List<SeatingChairPart> = buildList {
+        lowerFrame()
+        backrest()
+        arms()
+        cushion()
+        lotusOrnament()
+    }
+
+    /** Turned legs, joinery blocks, lengthwise aprons and the deck that supports the seat. */
+    private fun MutableList<SeatingChairPart>.lowerFrame() {
+        val legProfile = detail.get(chairFields.legRadiusZProfileM)
+        val sides = Math.toIntExact(resolution.get(samples.roundSegments))
+        val feet = detail.get(chairFields.feetCentresXyM)
+        feet.forEachIndexed { index, foot ->
+            val x = foot[0L].inMeters()
+            val y = foot[1L].inMeters()
+            val base = Vec3(x, y, 0.0)
+            val (mesh, uv) = lathe(base, legProfile, sides)
+            add(SeatingChairPart("leg.$index", seatingWood, mesh, smooth = true, originalUv = uv,
+                grain = SeatingGrainFrame(zAxis, base), floorContact = true))
+            add(box("corner.$index", Vec3(x, y, source.get(fields.cornerBlockCentreZM).inMeters()),
+                vector(source.get(fields.cornerBlockSizeXyzM))))
+        }
+        val (bottom, top) = pair(source.get(fields.apronZRangeM))
+        val middle = (bottom + top) / 2.0
+        val aprons = source.get(fields.frontRearApronYM)
+        val depth = source.get(fields.apronDepthM).inMeters()
+        aprons.forEachIndexed { index, value ->
+            val centre = Vec3(0.0, value.inMeters(), middle)
+            add(box("apron.$index", centre, Vec3(source.get(fields.apronXSpanM).inMeters(), depth, top - bottom),
+                grain = SeatingGrainFrame(xAxis, centre)))
+        }
+        source.get(fields.postCentresXM).forEachIndexed { index, value ->
+            val centre = Vec3(value.inMeters(), 0.0, middle)
+            add(box("side_apron.$index", centre, Vec3(depth, abs(aprons[1L].inMeters() - aprons[0L].inMeters()), top - bottom),
+                grain = SeatingGrainFrame(yAxis, centre)))
+        }
+        val deck = Vec3(0.0, 0.0, source.get(fields.seatDeckCentreZM).inMeters())
+        add(box("seat_deck", deck, vector(source.get(fields.seatDeckSizeXyzM)), grain = SeatingGrainFrame(xAxis, deck)))
+    }
+
+    /** Use the same raked plane for the posts, padded panels, crest and two native tube beads. */
+    private fun MutableList<SeatingChairPart>.backrest() {
+        val (bottom, top) = pair(source.get(fields.postBottomTopZM))
+        val axis = Vec3(0.0, -rake, 1.0)
+        val capRadius = source.get(fields.postCapRadiusM).inMeters()
+        for ((index, position) in source.get(fields.postCentresXM).withIndex()) {
+            val x = position.inMeters()
+            val grain = SeatingGrainFrame(axis, Vec3(x, planeY(bottom), bottom))
+            val size = Vec3(source.get(fields.postWidthM).inMeters(), source.get(fields.postDepthM).inMeters(), top - bottom)
+            add(box("back_post.$index", Vec3(x, 0.0, (bottom + top) / 2.0), size, grain = grain).copy(raked = raked(0.0)))
+            val z = source.get(fields.postCapCentreZM).inMeters()
+            add(ellipsoid("post_cap.$index", Vec3(x, planeY(z), z), Vec3(capRadius, capRadius, capRadius), seatingWood, grain))
+        }
+        val panel = vector(source.get(fields.backPanelWidthHeightDepthM))
+        val panelZ = source.get(fields.backPanelCentreZM).inMeters()
+        add(SeatingChairPart("back_panel", seatingWood, backPrism(rectangle(panel.x, panel.y, panelZ), panel.z), bevel = woodBevel,
+            raked = raked(0.0), grain = SeatingGrainFrame(xAxis, Vec3(0.0, planeY(panelZ), panelZ))))
+
+        val padding = vector(source.get(fields.paddingWidthHeightDepthM))
+        val padZ = source.get(fields.paddingCentreZM).inMeters()
+        for ((side, lift) in listOf("front" to fields.paddingFrontLiftM, "rear" to fields.paddingRearLiftM)) {
+            add(SeatingChairPart("back_padding.$side", seatingCloth, backPrism(rectangle(padding.x, padding.y, padZ), padding.z),
+                bevel = source.get(fields.paddingBevelM).inMeters(), raked = raked(source.get(lift).inMeters()), rakedPadding = true))
+        }
+
+        val crest = crestEdge()
+        val crestZ = source.get(fields.crestBaseZM).inMeters()
+        val grain = SeatingGrainFrame(xAxis, Vec3(0.0, planeY(crestZ), crestZ))
+        val contour = listOf(crest.first().first to crestZ) + crest + listOf(crest.last().first to crestZ)
+        add(SeatingChairPart("crest", seatingWood, backPrism(contour, frameDepth), bevel = source.get(fields.crestBevelM).inMeters(),
+            raked = raked(0.0), grain = grain))
+        for (side in listOf(-1, 1)) {
+            val points = crest.map { (x, z) -> Vec3(x, planeY(z) + side * (frameDepth / 2.0 - .0005), z - .002) }
+            add(SeatingChairPart("crest_bead.$side", seatingWood, tube = SeatingTube(points, source.get(fields.crestBeadRadiusM)), grain = grain))
+        }
+    }
+
+    /** Reproduce the measured wood supports and the front and lateral brass domes. */
+    private fun MutableList<SeatingChairPart>.arms() {
+        val (front, rear) = pair(source.get(fields.armYRangeM))
+        val (bottom, top) = pair(source.get(fields.armBottomTopZM))
+        val (start, end) = pair(source.get(fields.frontSupportZRangeM))
+        val (width, depth) = pair(source.get(fields.frontSupportWidthDepthM))
+        val supportY = source.get(fields.frontSupportCentreYM).inMeters()
+        val posts = source.get(fields.postCentresXM)
+        val brassRadius = detail.get(chairFields.brassFastenerDiameterM).inMeters() / 2.0
+        val brassRelief = detail.get(chairFields.brassFastenerReliefM).inMeters()
+        val sideX = source.get(fields.sideFastenerXMPerZ)
+        val sideY = source.get(fields.sideFastenerYMPerZ)
+        for ((index, position) in source.get(fields.armCentresXM).withIndex()) {
+            val x = position.inMeters()
+            val mid = (bottom + top) / 2.0
+            add(box("arm.$index", Vec3(x, (front + rear) / 2.0, mid),
+                Vec3(source.get(fields.armWidthM).inMeters(), rear - front, top - bottom), source.get(fields.armBevelM).inMeters(),
+                SeatingGrainFrame(yAxis, Vec3(x, front, mid))))
+            val post = posts[index].inMeters()
+            add(box("front_support.$index", Vec3(post, supportY, (start + end) / 2.0), Vec3(width, depth, end - start),
+                grain = SeatingGrainFrame(zAxis, Vec3(post, supportY, start))))
+            for ((fastener, z) in source.get(fields.frontFastenerZM).withIndex()) {
+                add(ellipsoid("brass.front.$index.$fastener", Vec3(post, source.get(fields.frontBrassYM).inMeters(), z.inMeters()),
+                    Vec3(brassRadius, brassRelief, brassRadius), seatingBrass))
+            }
+            for ((fastener, z) in source.get(fields.sideFastenerZM).withIndex()) {
+                val sign = if (index == 0) -1 else 1
+                add(ellipsoid("brass.side.$index.$fastener", Vec3(sign * sideX[fastener].inMeters(), sideY[fastener].inMeters(), z.inMeters()),
+                    Vec3(brassRelief, brassRadius, brassRadius), seatingBrass))
+            }
+        }
+    }
+
+    /** The cushion is beveled, then subdivided and crowned on the actual native surface. */
+    private fun MutableList<SeatingChairPart>.cushion() {
+        val (bottom, top) = pair(source.get(fields.seatBaseTopZM))
+        val (width, depth) = pair(source.get(fields.seatWidthDepthM))
+        val centreZ = (bottom + top) / 2.0
+        val mesh = seatingBox(Vec3(0.0, 0.0, centreZ), Vec3(width, depth, top - bottom))
+        add(SeatingChairPart("seat_cushion", seatingCloth, mesh, bevel = source.get(fields.seatCornerRadiusM).inMeters(),
+            cushion = SeatingCushion(centreZ, width, depth, source.get(fields.seatCrownM).inMeters(), source.get(fields.cushionSubdivideCuts))))
+    }
+
+    /** Mirror both petal sheets into the source's two physical backrest planes. */
+    private fun MutableList<SeatingChairPart>.lotusOrnament() {
+        val (x, z) = pair(source.get(fields.lotusCentreXZM))
+        val start = Vec3(x, 0.0, z).native32()
+        val root = source.get(fields.lotusRootEmbedM).inMeters()
+        val centreBead = source.get(fields.lotusCentreBeadRadiusM).inMeters()
+        val crestZ = source.get(fields.crestBaseZM).inMeters()
+        val grain = SeatingGrainFrame(xAxis, Vec3(0.0, planeY(crestZ), crestZ))
+        val detailFields = fields.lotusPetalFields
+        for (side in listOf(-1, 1)) {
+            for ((index, petal) in source.get(fields.lotusPetals).withIndex()) {
+                val (tipX, tipZ) = pair(petal.get(detailFields.tip))
+                val axis = (Vec3(tipX, 0.0, tipZ).native32() - start).native32()
+                val mesh = seatingLeaf(start, axis, petal.get(detailFields.width).inMeters(), source.get(fields.lotusDepthM).inMeters(),
+                    source.get(fields.lotusCurlM).inMeters(), Math.toIntExact(resolution.get(samples.leafLengthSamples)),
+                    Math.toIntExact(resolution.get(samples.leafWidthSamples)))
+                add(SeatingChairPart("lotus.$side.$index", seatingWood, mesh, smooth = true,
+                    raked = raked(side * (frameDepth / 2.0 - root), -side.toDouble()), grain = grain, lotus = true))
+            }
+            add(ellipsoid("lotus.$side.bead", Vec3(x, planeY(z) + side * frameDepth / 2.0, z),
+                Vec3(centreBead, centreBead / 2.0, centreBead), seatingWood, grain))
+        }
+    }
+
+    private fun planeY(z: Double) = backBase - rake * (z - backZ)
+    private fun raked(lift: Double, yScale: Double = 1.0) = SeatingRakedMember(backBase, backZ, rake, lift, yScale)
+
+    private fun box(name: String, centre: Vec3, size: Vec3, bevel: Double = woodBevel,
+        grain: SeatingGrainFrame = SeatingGrainFrame(zAxis, origin)) =
+        SeatingChairPart(name, seatingWood, seatingBox(centre, size), bevel = bevel, grain = grain)
+
+    private fun ellipsoid(name: String, centre: Vec3, size: Vec3, region: String, grain: SeatingGrainFrame? = null) =
+        SeatingChairPart(name, region, seatingEllipsoid(centre, size, segments, rings), smooth = true, grain = grain)
+
+    /** Sample each original cubic in order, retaining the final endpoint once. */
+    private fun crestEdge(): List<Pair<Double, Double>> {
+        val count = Math.toIntExact(resolution.get(samples.profileSamplesPerInterval))
+        val spans = source.get(fields.crestBezierSectionsXzM)
+        return buildList {
+            for (section in spans) {
+                val points = section.map { point -> Vec3(point[0L].inMeters(), 0.0, point[1L].inMeters()).native32() }
+                for (index in 0 until count) {
+                    val t = index.toDouble() / count
+                    val a = points[0].nativeScale((1.0 - t).pow(3))
+                    val b = points[1].nativeScale(3.0 * (1.0 - t).pow(2) * t)
+                    val c = points[2].nativeScale(3.0 * (1.0 - t) * t.pow(2))
+                    val d = points[3].nativeScale(t.pow(3))
+                    val point = (((a + b).native32() + c).native32() + d).native32()
+                    add(point.x to point.z)
+                }
+            }
+            val end = spans.last()[3L]
+            add(end[0L].inMeters() to end[1L].inMeters())
+        }
+    }
+
+    private fun pair(value: LargeSequence<Length>) = value[0L].inMeters() to value[1L].inMeters()
+    private fun vector(value: LargeSequence<Length>) = Vec3(value[0L].inMeters(), value[1L].inMeters(), value[2L].inMeters())
+    private fun rectangle(width: Double, height: Double, z: Double) = listOf(
+        -width / 2.0 to z - height / 2.0, width / 2.0 to z - height / 2.0,
+        width / 2.0 to z + height / 2.0, -width / 2.0 to z + height / 2.0,
+    )
+}
+
+/** The back profile's native vectors span X and Z, with their cross product along negative Y. */
+private fun backPrism(outline: List<Pair<Double, Double>>, depth: Double): SeatingMeshDraft {
+    val n = outline.size
+    val vertices = listOf(-depth / 2.0, depth / 2.0).flatMap { side -> outline.map { (x, z) -> Vec3(x, -side, z).native32() } }
+    val faces = listOf((0 until n).reversed().toList(), (n until 2 * n).toList()) + (0 until n).map { index ->
+        val next = (index + 1) % n
+        listOf(index, next, next + n, index + n)
+    }
+    return SeatingMeshDraft(vertices, faces)
+}
+
+/** The lathe retains the source's duplicated angular seam and physical circumferential UV. */
+private fun lathe(centre: Vec3, profile: LargeSequence<LargeSequence<Length>>, segments: Int): Pair<SeatingMeshDraft, List<Pair<Double, Double>>> {
+    val points = ArrayList<Vec3>()
+    val uv = ArrayList<Pair<Double, Double>>()
+    val source = centre.native32()
+    for (sample in profile) {
+        val radius = sample[0L].inMeters()
+        val z = sample[1L].inMeters()
+        for (index in 0..segments) {
+            val angle = (index.toDouble() / segments - .5) * 2.0 * PI
+            points += (source + Vec3(radius * cos(angle), radius * sin(angle), z).native32()).native32()
+            uv += angle * radius to z
+        }
+    }
+    val rowCount = Math.toIntExact(profile.count)
+    val stride = segments + 1
+    val faces = buildList {
+        for (row in 0 until rowCount - 1) for (index in 0 until segments) {
+            val a = row * stride + index
+            val b = a + stride
+            add(listOf(a, a + 1, b + 1, b))
+        }
+        add((0 until segments).reversed().toList())
+        val last = (rowCount - 1) * stride
+        add((last until last + segments).toList())
+    }
+    return SeatingMeshDraft(points, faces) to uv
+}
+
+/** Use one true pole per end and the closed, nonduplicated native ring topology. */
+private fun seatingEllipsoid(centre: Vec3, radii: Vec3, segments: Int, rings: Int): SeatingMeshDraft {
+    val source = centre.native32()
+    fun offset(x: Double, y: Double, z: Double) = (source + Vec3(x, y, z).native32()).native32()
+    val vertices = buildList {
+        add(offset(0.0, 0.0, radii.z))
+        for (row in 1 until rings) {
+            val phi = PI * row / rings
+            for (index in 0 until segments) {
+                val theta = 2.0 * PI * index / segments
+                add(offset(radii.x * sin(phi) * cos(theta), radii.y * sin(phi) * sin(theta), radii.z * cos(phi)))
+            }
+        }
+        add(offset(0.0, 0.0, -radii.z))
+    }
+    val faces = buildList {
+        for (index in 0 until segments) add(listOf(0, 1 + index, 1 + (index + 1) % segments))
+        for (row in 0 until rings - 2) for (index in 0 until segments) {
+            val a = 1 + row * segments + index
+            val b = 1 + row * segments + (index + 1) % segments
+            add(listOf(a, a + segments, b + segments, b))
+        }
+        val last = 1 + (rings - 2) * segments
+        for (index in 0 until segments) add(listOf(last + index, vertices.lastIndex, last + (index + 1) % segments))
+    }
+    return SeatingMeshDraft(vertices, faces)
+}
+
+/** Preserve the curled leaf's ordered paired grids and the two edge strips. */
+private fun seatingLeaf(start: Vec3, axis: Vec3, width: Double, depth: Double, curl: Double, samples: Int, across: Int): SeatingMeshDraft {
+    fun length(value: Vec3) = sqrt(value.dot(value)).toFloat().toDouble()
+    fun direction(value: Vec3) = (value * (1.0 / length(value))).native32()
+    val length = length(axis)
+    val u = direction(direction(axis))
+    val seed = if (abs(u.dot(yAxis * -1.0)) > .9) zAxis else yAxis * -1.0
+    val v = direction(u.cross(seed).native32())
+    val normal = direction(v.cross(u).native32())
+    val points = buildList {
+        for (side in listOf(1, -1)) for (j in 0..samples) {
+            val t = j.toDouble() / samples
+            val w = width * sin(PI * t).pow(.85)
+            for (index in 0..across) {
+                val s = -1.0 + 2.0 * index / across
+                val a = u.nativeScale(length * t)
+                val b = v.nativeScale(w * s / 2.0)
+                val c = normal.nativeScale(curl * t * t + side * depth * sin(PI * t) * (1.0 - .7 * abs(s)))
+                add((((start + a).native32() + b).native32() + c).native32())
+            }
+        }
+    }
+    val stride = across + 1
+    val layer = (samples + 1) * stride
+    val faces = buildList {
+        for (side in 0..1) for (row in 0 until samples) for (index in 0 until across) {
+            val a = side * layer + row * stride + index
+            val face = listOf(a, a + 1, a + stride + 1, a + stride)
+            add(if (side == 0) face else face.reversed())
+        }
+        for (row in 0 until samples) for (index in listOf(0, across)) {
+            val a = row * stride + index
+            val b = a + stride
+            add(listOf(a, b, b + layer, a + layer))
+        }
+    }
+    return SeatingMeshDraft(points, faces)
+}

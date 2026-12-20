@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "design_owner": "tenali-fruit-skin-textures@1.0.0",
+  "named_complete_measurement_set": "fruit_skin_fields_mottled_pumpkin",
+  "entry_point": "channels(selected_values, UV_metres.U, UV_metres.V, C)",
+  "complete_pure_source": "import numpy as np\nimport math\n\ndef field(u,z,W):\n F=np.zeros_like(u,dtype=float);du=np.zeros_like(u,dtype=float);dv=np.zeros_like(u,dtype=float);den=sum(w[3]for w in W)\n for ku,kv,phase,amp in W:\n  a=2*math.pi*(ku*u/.32+kv*z/.32)+phase;F+=amp*np.cos(a);du-=amp*np.sin(a)*2*math.pi*ku/.32;dv-=amp*np.sin(a)*2*math.pi*kv/.32\n return F/den,du/den,dv/den\n\nimport numpy as np\ndef W(v, k):\n    return [(x['ku'], x['kv'], x['phase_rad'], x['amplitude']) for x in v['literal_wave_coefficients'][k]]\n\ndef channels(v, u, z, C):\n    p, pu, pv = field(u, z, W(v, 'patch'))\n    f, fu, fv = field(u, z, W(v, 'micro'))\n    mix = np.clip(0.5 + 0.8 * p, 0, 1)\n    mask = np.zeros_like(u)\n    if v['accent_weight'] > 0:\n        mask = np.clip((p - (0.5 - v['accent_weight'])) / 0.25, 0, 1) * 0.65\n    if v['surface_mode'] == 'wax_bloom':\n        mask = np.clip(0.5 + f, 0, 1) * v['accent_weight']\n    if 'angular_pigment_contract' in v:\n        turn = np.zeros_like(u)\n        np.divide(u, C, out=turn, where=np.asarray(C) > 0)\n        theta = 2 * np.pi * turn\n        mask = np.zeros_like(u)\n        ac = v['angular_pigment_contract']\n        for i, width in enumerate(ac['sector_fraction_gold_widths']):\n            delta = np.arctan2(np.sin(theta - 2 * np.pi * i / 10), np.cos(theta - 2 * np.pi * i / 10))\n            fraction = width + ac['axial_width_variation_fraction'] * np.sin(2 * np.pi * z / ac['axial_width_period_m'] + i * 0.73)\n            halfwidth = np.pi / 10 * fraction\n            mottle=ac['edge_mottling'];M=mottle['axial_floor']+np.exp(-((z-mottle['axial_centre_V_m'])/mottle['axial_width_m'])**2);t = np.clip((halfwidth - np.abs(delta)+mottle['amplitude_rad']*M*(mottle['patch_weight']*p+mottle['mottle_weight']*field(u,z,W(v,'pigment_mottle'))[0])) / ac['edge_softness_radians'], 0, 1)\n            mask = np.maximum(mask, t * t * (3 - 2 * t))\n    base = np.array(v['palette_srgb']['dark']) * (1 - mix[..., None]) + np.array(v['palette_srgb']['light']) * mix[..., None]\n    colour = np.clip((base * (1 - mask[..., None]) + np.array(v['palette_srgb']['accent']) * mask[..., None]) * (1 + 0.045 * f[..., None]), 0, 1)\n    height = v['height_amplitude_m'] * (0.8 * f + 0.2 * p)\n    du = v['height_amplitude_m'] * (0.8 * fu + 0.2 * pu)\n    dv = v['height_amplitude_m'] * (0.8 * fv + 0.2 * pv)\n    normal = np.stack([-du, -dv, np.ones_like(du)], -1)\n    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)\n    rough = np.clip(v['roughness_base'] + v['roughness_variation'] * f, 0.08, 0.9)\n    return (colour, rough, normal, height)\n",
+  "source_SHA256": "4ae9eb46077606e7264f9c14b9b34ef3ed844667635bf5c0d80f07716b213993",
+  "scope": "Portable analytical Texture design for the single selected colour-field override; returns four genuine fields, no Material/geometry/runtimeSource access. Other28constructors remain their unchanged established arithmetic.",
+  "node_group_interface": {
+    "inputs": [
+      {
+        "id": "UV_metres",
+        "socket_type": "vector",
+        "units": "m",
+        "domain": "Actual Model metre chart U,V,0"
+      },
+      {
+        "id": "C",
+        "socket_type": "float",
+        "units": "m",
+        "domain": "Actual complete ring perimeter; C>=0. Used for selected angular pigment only, never to rescale physical microfields."
+      }
+    ],
+    "outputs": [
+      {
+        "id": "base_color",
+        "socket_type": "color",
+        "space": "sRGB recipe values converted once to linear node/packed-image values"
+      },
+      {
+        "id": "roughness",
+        "socket_type": "float",
+        "space": "linear scalar0..1"
+      },
+      {
+        "id": "normal",
+        "socket_type": "vector",
+        "space": "signed unit tangent vector; +Z is undeformed outward normal"
+      },
+      {
+        "id": "height",
+        "socket_type": "float",
+        "space": "signed local height in metres"
+      }
+    ],
+    "compatibility": "Same owning future FruitSkinTextureBuilder.build and fruit_skin:blender_node_group output. This per-selection exact interface is explicit; no alias to the separately documented Mango metric_uv spelling or implemented runtime claim."
+  },
+  "normal_height_boundary": "Analytic physical H/R/N remain unchanged; only pigment is refined. Consuming Material uses one coupled height->Bump route; Texture normal stays diagnostic.",
+  "no_runtime_Component_or_native_artifact": true
+}

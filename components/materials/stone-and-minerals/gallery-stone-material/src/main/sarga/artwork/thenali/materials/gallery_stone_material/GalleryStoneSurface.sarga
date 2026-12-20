@@ -1,0 +1,133 @@
+package artwork.thenali.materials.gallery_stone_material
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.BumpSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.CoatSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDescriptor
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalBinding
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledNormalTarget
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.PrincipledSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SpecPatchBase
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ColourMixMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.FieldSourceId
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NormalFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.NormalSpace
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ProjectionOccurrenceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ProjectionPlane
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderValue
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.SocketName
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarChannelSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarMethod
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarSourceSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TriplanarSpec
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedChannelKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TypedSocketKey
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.WeightDenominator
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.PreparedBlenderFields
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.add
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.mixColour
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.multiply
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.power
+import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.subtract
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ScalarMathOperation
+import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.SocketDirection
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
+import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SurfaceRecipe
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
+
+/**
+ * Composes the original native gallery stone. The two saved textures share an exact metre-space
+ * projection on each plane. Combined relief is weighted after adding the two heights on that plane,
+ * and the same final height drives both the surface and coat normals.
+ */
+internal fun galleryStoneSurface(
+    appearance: BlenderArtwork.Appearance,
+    fields: PreparedBlenderFields,
+    values: Measurements,
+    schema: GalleryStoneMaterialSchema,
+    surface: ConfigurationRecord,
+    objectMetres: CoordinateSpec.Input,
+    mineral: TextureInput,
+    veins: TextureInput,
+): SurfaceRecipe<MaterialDescriptor, MaterialDescriptor> {
+    val keys = schema.surfaceFields
+    val scalar = ArtistValues::scalar
+    val normal = appearance.normalField(NormalFieldSpec.Transform(NormalFieldSpec.Geometry(), NormalSpace.World, NormalSpace.Object))
+    val coordinate = TypedSocketKey(SocketId("coordinates"), SocketName("Coordinates (metres)"),
+        ShaderFieldOutput.MetricVector, SocketDirection.INPUT)
+    val mineralId = FieldSourceId("mineral_grain")
+    val veinsId = FieldSourceId("pale_veins")
+    val planes = ProjectionPlane.entries
+
+    /** Requests one occurrence of the exact source on each original plane, retaining its native name. */
+    fun source(id: FieldSourceId, texture: TextureInput) = TriplanarSourceSpec(id, texture, coordinate,
+        LargeSequence.inline(planes.map { plane -> ProjectionOccurrenceSpec(plane,
+            NativeId("${id.value}-${plane.name.lowercase()}"), ArtistValues.literal("Actual saved ${id.value} ${plane.name}")) }))
+
+    /** Selects an exact scalar source socket within the currently evaluated projection plane. */
+    fun projection(id: FieldSourceId, socket: String) = ShaderFieldSpec.ProjectionOutput(id,
+        TypedSocketKey(SocketId(socket), SocketName(socket), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT))
+
+    /** Pairs a projected expression with its result key without evaluating outside a plane. */
+    fun channel(name: String, value: ShaderFieldSpec<FiniteScalar>) =
+        TriplanarChannelSpec(TypedChannelKey(NativeId(name), ShaderFieldOutput.Scalar), value)
+
+    val cloud = channel("cloud", projection(veinsId, "cloud_mask"))
+    val white = channel("white", projection(veinsId, "vein_mask"))
+    val warm = channel("warm", projection(veinsId, "warm_vein_mask"))
+    val height = channel("height", ShaderFieldSpec.Arithmetic(NormalSpace.Object.coordinateSpace,
+        ScalarMathOperation.ADD, listOf(projection(mineralId, "height_m"), projection(veinsId, "height_m"))))
+    val rough = channel("rough", projection(mineralId, "roughness_modulation"))
+    val grain = channel("grain", projection(mineralId, "grain_mask"))
+    val projected = fields.triplanar(TriplanarSpec(objectMetres, normal,
+        scalar(surface.get(keys.sharpness).value), denominator = WeightDenominator.AtLeast(scalar(1e-8)),
+        planes = LargeSequence.inline(planes), sources = LargeSequence.of(source(mineralId, mineral), source(veinsId, veins)),
+        channels = LargeSequence.of(cloud, white, warm, height, rough, grain), method = TriplanarMethod.NativeWeightedTriplanarV1,
+    ))
+
+    // Preserve the cloud, warm filament and pale vein order before applying the signed mineral pigment variation.
+    val cloudColour = fields.named(fields.mixColour(projected.channel(cloud.key), galleryStoneColour(surface.get(keys.shadow)),
+        galleryStoneColour(surface.get(keys.light))), ArtistValues.literal("Owned pale mineral cloud palette"))
+    val warmWeight = fields.power(projected.channel(warm.key), scalar(surface.get(keys.warmPower).value))
+    val warmColour = fields.named(fields.mixColour(warmWeight, cloudColour, galleryStoneColour(surface.get(keys.warm))),
+        ArtistValues.literal("Preserved warm mineral filaments"))
+    val whiteWeight = fields.power(projected.channel(white.key), scalar(surface.get(keys.whitePower).value))
+    val veinedColour = fields.named(fields.mixColour(whiteWeight, warmColour, galleryStoneColour(surface.get(keys.pale))),
+        ArtistValues.literal("Preserved literal pale veins"))
+    val gain = fields.add(scalar(1.0), fields.multiply(fields.subtract(projected.channel(grain.key), scalar(0.5)),
+        scalar(surface.get(keys.mineralVariation).value)))
+    val colour = fields.mixColour(scalar(1.0), veinedColour, fields.scalarToColour(gain), method = ColourMixMethod.NativeMultiplyRGB)
+    val roughness = scalar(surface.get(keys.roughness).value)
+    val variedRoughness = fields.add(roughness,
+        fields.multiply(projected.channel(rough.key), scalar(surface.get(keys.roughnessVariation).value)))
+
+    // Attach one physically scaled Bump to both native normal sockets and preserve the original coat settings.
+    val context = DescriptorRowAccess.context(values)
+    val registry = requireNotNull(context.registry)
+    fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
+    val bump = appearance.bumpNormal(BumpSpec(projected.channel(height.key), scalar(surface.get(keys.strength).value), length(1.0)))
+    val base = PrincipledSpec(ArtistValues.literal(surface.get(keys.name)), fields.input(colour), scalar(0.0),
+        fields.input(variedRoughness, roughness), scalar(surface.get(keys.ior).value), scalar(0.0),
+        coat = CoatSpec(scalar(surface.get(keys.coatWeight).value), scalar(surface.get(keys.coatRoughness).value)),
+        shaderName = ArtistValues.literal("Measured gallery pale terrace stone"), subsurface = SubsurfaceSpec(scale = length(0.05)),
+    )
+    return appearance.principled(PrincipledSpec.patch(SpecPatchBase.ExistingDeclared(base)),
+        PrincipledNormalBinding(PrincipledNormalTarget.Normal, ShaderValue.Link(bump)),
+        PrincipledNormalBinding(PrincipledNormalTarget.CoatNormal, ShaderValue.Link(bump)),
+    )
+}

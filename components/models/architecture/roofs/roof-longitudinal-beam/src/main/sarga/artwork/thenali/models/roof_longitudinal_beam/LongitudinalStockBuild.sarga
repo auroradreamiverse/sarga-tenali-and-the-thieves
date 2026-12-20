@@ -1,0 +1,169 @@
+package artwork.thenali.models.roof_longitudinal_beam
+
+import aurora.dreamiverse.sarga.contracts.core.identity.model.InstanceId
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.AxisStoredBoxSpec
+import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
+import aurora.dreamiverse.sarga.libraries.blender.assembly.library.model.ReusableMeshPrototype
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+
+internal val longitudinalSides = listOf(-1, 1)
+private const val profilePartitions = 3L
+private const val spanPartitions = 3L
+private const val profileRoles = 5L * profilePartitions * spanPartitions
+
+/**
+ * Reserve roles by the original unfiltered height and span ordinals. Omitting
+ * the actual lap and capital volumes must never renumber the surviving stock.
+ */
+internal fun stockRoleFamily(name: String) = longitudinalRoleFamily("$name-stock", profileRoles + 8L) { index ->
+    val part = if (index < profileRoles) {
+        "profile_${index / (profilePartitions * spanPartitions)}_${index / spanPartitions % profilePartitions}_${index % spanPartitions}"
+    } else {
+        val edge = index - profileRoles
+        val side = longitudinalSides[(edge / 4L).toInt()]
+        when (val entry = edge % 4L) {
+            0L -> "fascia_edge_${side}_lower"
+            1L -> "fascia_edge_${side}_upper"
+            else -> "bead_edge_rail_${side}_${entry - 2L}"
+        }
+    }
+    roleRow(constant("${longitudinalEntity(name)}.$part"), constant(part), longitudinalMember(name, part), constant(part))
+}
+
+/**
+ * Each side retains the source bead ordinal and requests the same human-readable
+ * native name. Blender allocates the suffix as each shared-mesh occurrence is added.
+ */
+internal fun beadRoleFamily(name: String, side: Int, schema: LongitudinalBeamMeasurements) =
+    RoleFamily("$name-beads-$side", { values ->
+        val variant = values[schema.variants].value.single { it.get(schema.variantFields.name) == name }
+        val count = (variant.get(schema.variantFields.length).inMeters() / values[schema.beadPitch].value.inMeters()).toLong()
+        val seed = indexBindings { roleRow(constant("longitudinal-seed"), constant("longitudinal-seed")) }
+
+        DescriptorRowAccess.indexed(constant(count), seed)(values).mapIndexedValues { index, _ ->
+            val part = "bead_${side}_$index"
+            roleRow(constant("${longitudinalEntity(name)}.$part"), constant("Measured bead $index"),
+                longitudinalMember(name, part, "gilt"), dataName = constant(longitudinalBeadMeshName))
+        }
+    }, validateSchema = { DescriptorRowAccess.singletonCount(constant(1L), it) })
+
+/**
+ * Create the sawn profiles, slim fascia mouldings, integral bead rails and gilt
+ * beads in the same order as the bpy builder. The cuts, native storage transform
+ * and mesh sharing are owned by the registered Sarga operations.
+ */
+internal suspend fun BlenderArtwork.buildLongitudinalStock(
+    variant: LongitudinalVariant,
+    collection: OwnedCollectionRef,
+    schema: LongitudinalBeamMeasurements,
+    stock: LongitudinalStockControls,
+    roles: RoleFamily,
+    beadRoles: Map<Int, RoleFamily>,
+    materials: Map<String, ArtworkMaterial>,
+    bead: ReusableMeshPrototype,
+) {
+    val controls = measurements
+    val widths = stock.widths(variant)
+    val profileRows = controls[schema.profiles].value
+    val cornerRadius = controls[schema.fillet].value.inMeters()
+    val fascia = materials.getValue(controls[schema.fasciaInput].value)
+
+    // The lip recess and bead inlay consume timber widths before lap partitioning.
+    val beadAllowance = 2.0 * (controls[schema.beadDiameter].value.inMeters() -
+        controls[schema.beadEmbedding].value.inMeters())
+    for (profileIndex in 0L until profileRows.count) {
+        val profile = profileRows[profileIndex]
+        val width = widths[profileIndex].inMeters() - when (profileIndex) {
+            2L -> 2.0 * profile.get(schema.profileFields.recess).inMeters()
+            3L -> beadAllowance
+            else -> 0.0
+        }
+
+        for (part in joinery.jointedBeamRun(stock.run(variant, profile, Length.meters(width))).parts) {
+            val region = if (part.capWidthLimited || profileIndex == 0L || profileIndex >= 3L) "timber" else "paint_fascia"
+            val underside = profileIndex == 4L && !part.inCapZone
+            val index = profileIndex * profilePartitions * spanPartitions + part.heightIndex * spanPartitions + part.spanIndex
+            check(part.heightIndex < profilePartitions && part.spanIndex < spanPartitions)
+
+            val obj = solids.axisStoredBox(stock.box(part.bounds, stock.stockUv(variant, profileIndex, underside))).use {
+                val base = materials.getValue(region)
+                val recipe = if (underside) it.withMaterials(base, fascia) else it.withMaterial(base)
+                create(recipe, roles.at(controls, index), collection, longitudinalRegion(region))
+            }
+
+            if (cornerRadius != 0.0) {
+                details.bevel(obj, stock.bevel(cornerRadius))
+                details.weightedNormals(obj, stock.normals)
+            }
+        }
+    }
+
+    // Stop parallel trim and the entire bead footprint outside the reserved capitals.
+    val length = variant.length.inMeters()
+    val start = controls[schema.capHalf].value.inMeters()
+    val end = length - start
+    val fasciaHeights = profileRows[2L].get(schema.profileFields.height)
+    val beadHeights = profileRows[3L].get(schema.profileFields.height)
+    val railHeight = controls[schema.beadRailHeight].value.inMeters()
+    val railDepth = controls[schema.beadRailDepth].value.inMeters()
+    val beadPitch = controls[schema.beadPitch].value.inMeters()
+    val halfFootprint = controls[schema.beadAxes].value[1L].inMeters() / 2.0
+    val beadRadius = controls[schema.beadDiameter].value.inMeters() / 2.0
+    val beadZ = controls[schema.beadHeight].value.inMeters()
+    val gilt = materials.getValue("gilt")
+
+    for ((sideIndex, side) in longitudinalSides.withIndex()) {
+        val base = profileRoles + sideIndex * 4L
+        val fasciaX = side * (widths[2L].inMeters() / 2.0 - 0.003)
+        for (edge in 0L..1L) {
+            val z = fasciaHeights[edge].inMeters()
+            buildLongitudinalTrim(stock, stock.box(fasciaX - 0.003, fasciaX + 0.003, start, end, z - 0.003, z + 0.003),
+                roles, base + edge, collection, gilt, 0.002)
+        }
+
+        val railX = side * (widths[3L].inMeters() / 2.0 - railDepth / 2.0)
+        val railCentres = listOf(beadHeights[1L].inMeters() - railHeight / 2.0, beadHeights[0L].inMeters() + railHeight / 2.0)
+        for ((rail, z) in railCentres.withIndex()) {
+            val bounds = stock.box(railX - railDepth / 2.0, railX + railDepth / 2.0, start, end,
+                z - railHeight / 2.0, z + railHeight / 2.0)
+            buildLongitudinalTrim(stock, bounds, roles, base + 2L + rail, collection, gilt, minOf(cornerRadius, railDepth / 3.0))
+        }
+
+        val beadX = side * (widths[3L].inMeters() / 2.0 - beadRadius)
+        val family = beadRoles.getValue(side)
+        for (index in 0L until (length / beadPitch).toLong()) {
+            val y = (index + 0.5) * beadPitch
+            if (y - halfFootprint < start || y + halfFootprint > end) continue
+
+            val placement = PlacementSpec.TranslationOnly(stock.point(beadX, y, beadZ))
+            create(placements.place(bead, placement, InstanceId("bead-$side-$index")), family.at(controls, index), collection)
+        }
+    }
+}
+
+/** Keep the original editable bevel followed by weighted normals on the trim object. */
+private suspend fun BlenderArtwork.buildLongitudinalTrim(
+    stock: LongitudinalStockControls,
+    bounds: AxisStoredBoxSpec,
+    roles: RoleFamily,
+    index: Long,
+    collection: OwnedCollectionRef,
+    gilt: ArtworkMaterial,
+    radius: Double,
+) {
+    val obj = solids.axisStoredBox(bounds).use {
+        create(it.withMaterial(gilt), roles.at(measurements, index), collection, longitudinalRegion("gilt"))
+    }
+    if (radius != 0.0) {
+        details.bevel(obj, stock.bevel(radius))
+        details.weightedNormals(obj, stock.normals)
+    }
+}

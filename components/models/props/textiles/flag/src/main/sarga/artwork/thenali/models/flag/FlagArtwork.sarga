@@ -1,0 +1,133 @@
+package artwork.thenali.models.flag
+
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TriangleTangentUv
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.EdgeLimit
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.NativeSegmentsBevelSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
+import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Direction3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.math.BigInteger
+
+/**
+ * Draws the components of a single flag into its declared collection. Each curve becomes an
+ * independently owned Blender mesh. Gold members receive their final tangent chart after any
+ * geometry and modifier changes so UV lengths correspond to the actual triangles.
+ */
+internal class FlagArtwork(
+    private val art: BlenderArtwork,
+    private val schema: FlagSchema,
+    private val root: OwnedCollectionRef,
+    private val materials: Map<String, ArtworkMaterial>,
+    private val members: Map<String, RoleFamily>,
+) {
+    private val values = art.measurements
+    private val context = DescriptorRowAccess.context(values)
+    private val storage = requireNotNull(context.storage)
+    private val registry = requireNotNull(context.registry)
+    private val closed = ClosedMeshFinish(Length.meters(1e-8), Length.meters(1e-9), 1e-14)
+    private val gold = closed.copy(triangleUv = goldThreadChart())
+
+    /** Emit the cloth first, then construct the separate fittings in the original order. */
+    suspend fun compose(cloth: FlagClothArtwork) {
+        val shell = art.createMesh(cloth.mesh, flagModelSpace, member(FlagPart("cloth")), root,
+            listOf(materials.getValue(flagCrimson)), cloth.properties)
+        art.topology.finishClosed(shell, closed)
+
+        val fittings = FlagFittings(values, schema)
+        fittings.sleeve(::mesh, ::tube)
+        fittings.suspension(::mesh, ::tube)
+        fittings.ornaments(::mesh, ::tube)
+        fittings.hem(::mesh, ::tube)
+    }
+
+    /**
+     * Create one shell using the fitting's original material and attributes. The lower sewn band
+     * applies the source bevel and keep-sharp weighted normals before triangulation.
+     */
+    private suspend fun mesh(part: FlagPart, material: String, mesh: FlagFittingMesh, properties: FlagFittingProperties) {
+        val captured = mesh.capture(storage, properties.scalarAttributes)
+        val body = art.createMesh(captured, flagModelSpace, member(part), root,
+            listOf(materials.getValue(material)), metadata(properties))
+        val finish = finish(material)
+        val width = properties.bevel
+        if (width == null) {
+            art.topology.finishClosed(body, finish)
+        } else {
+            val beveled = art.details.bevel(body, NativeSegmentsBevelSpec(length(width), integer(3L),
+                limit = EdgeLimit.AngleDefault, disposition = ModifierDisposition.Apply,
+                name = ArtistValues.literal("Owned measured edge profile"), hardenNormals = ArtistValues.literal(true),
+            ))
+            art.topology.finishClosed(beveled.artwork, finish, NativeName("Preserve planar normal field"))
+        }
+    }
+
+    /** Evaluate the native POLY curve with its saved cap and resolution before closing the mesh. */
+    private suspend fun tube(part: FlagPart, material: String, tube: FlagTube, properties: FlagFittingProperties) {
+        val points = SpecList.inline(tube.points.map {
+            CurveTubePointSpec(ArtistValues.literal(Point3.meters(flagModelSpace, it.x, it.y, it.z),
+                Types.point3, registry, context))
+        })
+        val spec = CurveTubeSpec(points, length(tube.radius), ArtistValues.literal(tube.cyclic), integer(tube.resolution),
+            ArtistValues.literal(NativeTubeSpline.Poly))
+        art.createTubeMesh(spec, member(part), root, materials.getValue(material), finish(material), metadata(properties, tube))
+    }
+
+    private fun member(part: FlagPart) = members.getValue(part.family).at(values, part.ordinal)
+    private fun finish(material: String) = if (material == flagGold) gold else closed
+    private fun length(value: Double) = ArtistValues.literal(Length.meters(value), Types.length, registry, context)
+    private fun integer(value: Long) = ArtistValues.literal(
+        NativeIntegerAssignment(OriginalNumericValue.Integer(BigInteger.valueOf(value))), Types.nativeIntegerAssignment, registry, context,
+    )
+
+    /** Publish the source indices and physical cord measurements associated with each fitting. */
+    private fun metadata(selected: FlagFittingProperties, tube: FlagTube? = null): RoleProperties {
+        val result = buildList {
+            selected.suspension?.let { add(property("suspension_cord_index", NativeMetadataType.Integer, constant(it))) }
+            selected.fringe?.let { add(property("fringe_cord_index", NativeMetadataType.Integer, constant(it))) }
+            if (selected.sphericalFit) add(property("actual_spherical_finial_surface_fitted", NativeMetadataType.Boolean, constant(true)))
+            tube?.pitch?.let { add(property("physical_twist_pitch_m", NativeMetadataType.Scalar, constant(FiniteScalar(it)))) }
+            tube?.centrelineLength?.let {
+                add(property("actual_cord_centreline_length_m", NativeMetadataType.Scalar, constant(FiniteScalar(it))))
+            }
+        }
+        return roleProperties(*result.toTypedArray())
+    }
+
+    /** Keep the authored tangent basis and report Blender's actual stable, per-member origin. */
+    private fun goldThreadChart(): TriangleTangentUv {
+        val record = values[schema.threadUv].value
+        val keys = schema.uvFields
+        val primary = record.get(keys.primary)
+        val alternate = record.get(keys.alternate)
+        return TriangleTangentUv(
+            Direction3.of(Vec3(primary[0].value, primary[1].value, primary[2].value)),
+            Direction3.of(Vec3(alternate[0].value, alternate[1].value, alternate[2].value)),
+            record.get(keys.threshold).value, NativeName("Physical gold-thread metres"),
+            NativeName("actual_metric_triangle_uv"), NativeName("actual_metric_uv_origin_xyz_m"),
+        )
+    }
+}

@@ -1,10 +1,2 @@
-import aurora.dreamiverse.sarga.build.gradleplugin.dsl.TargetKind
-
-// Tentative SDK authoring; no build or native execution is claimed.
-plugins { id("aurora.dreamiverse.sarga") }
-
-sarga {
-    targets.register("components") {
-        kind.set(TargetKind.LIBRARY)
-    }
-}
+// The Royal Court pipeline captures these images directly through its project-file inputs.
+plugins { base }

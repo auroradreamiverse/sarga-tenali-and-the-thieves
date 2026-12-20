@@ -1,0 +1,205 @@
+package artwork.thenali.assemblies.pillar_colonnade
+
+/** Points one input port at the exact output of a saved predecessor. */
+internal data class ColonnadeInput(val port: String, val stage: String, val output: String)
+
+/** Declares a separately saved workspace bound to the original component measurements. */
+internal class ColonnadeStage(
+    val id: String,
+    module: String,
+    configuration: String,
+    vararg val inputs: ColonnadeInput,
+    packedArrays: List<String> = emptyList(),
+) {
+    val measurements = "$module/src/main/resources/measurement-sets/$configuration"
+    val files = packedArrays.associateWith { port -> "${measurements.removeSuffix(".json")}-$port.b64" }
+}
+
+private val reliefArrays = listOf("stone-height", "gold-top-height", "gold-bottom-height", "gold-cell-mask")
+
+/** Each predecessor runs in its owning module with that module’s Blender binding. */
+internal val scopedColonnadeTools = mapOf(
+    "tenali-wood-grain-texture" to "wood-grain-blender",
+    "tenali-wood-material" to "wood-material-blender",
+    "tenali-gold-scratch-texture" to "gold-scratch-texture-blender",
+    "tenali-stone-grain-texture" to "stone-grain-texture-blender",
+    "tenali-stone-vein-texture" to "stone-vein-texture-blender",
+    "tenali-gold-material" to "gold-material-blender",
+    "tenali-stone-material" to "stone-material-blender",
+    "tenali-court-pillar-shaft-core" to "shaft-core-blender",
+    "tenali-court-pillar-wood-pattern-sleeve" to "wood-pattern-sleeve-blender",
+    "tenali-court-pillar-shaft-bead-ring" to "shaft-bead-ring-blender",
+    "tenali-court-pillar-wooden-shaft" to "wooden-shaft-blender",
+    "tenali-court-pillar-stone-body" to "stone-body-blender",
+    "tenali-court-pillar-top-rim" to "top-rim-blender",
+    "tenali-court-pillar-bottom-rim" to "bottom-rim-blender",
+    "tenali-court-pillar-lower-elephant-tile" to "lower-elephant-tile-blender",
+    "tenali-court-pillar-lower-stone" to "lower-stone-blender",
+    "tenali-court-pillar-lion" to "lion-blender",
+    "tenali-court-pillar-lion-seat" to "lion-seat-blender",
+    "tenali-court-pillar-upper-elephant-tile" to "upper-elephant-tile-blender",
+    "tenali-court-pillar-upper-stone" to "upper-stone-blender",
+    "tenali-court-pillar" to "pillar-blender",
+)
+
+/**
+ * The four texture workspaces feed the materials, and the materials feed the
+ * individual pillar meshes. The three pillar sections reuse those saved meshes.
+ * The colonnade places the completed pillar collection without rebuilding it.
+ */
+internal val colonnadeStages = listOf(
+    ColonnadeStage(
+        "tenali-wood-grain-texture",
+        "components/textures/timber/wood-grain-texture",
+        "wood-grain-texture/surface-parameters/pillar_wood_grain.json",
+    ),
+    ColonnadeStage(
+        "tenali-gold-scratch-texture",
+        "components/textures/metals/gold-scratch-texture",
+        "gold-scratch-texture/surface-parameters/pillar_gold_scratches.json",
+    ),
+    ColonnadeStage(
+        "tenali-stone-grain-texture",
+        "components/textures/stone-and-minerals/stone-grain-texture",
+        "stone-grain-texture/surface-parameters/pillar_stone_grain.json",
+    ),
+    ColonnadeStage(
+        "tenali-stone-vein-texture",
+        "components/textures/stone-and-minerals/stone-vein-texture",
+        "stone-vein-texture/surface-parameters/pillar_stone_veins.json",
+    ),
+
+    ColonnadeStage(
+        "tenali-wood-material",
+        "components/materials/timber/wood-material",
+        "wood-material/surface-parameters/pillar_polished_wood.json",
+        ColonnadeInput("wood_grain", "tenali-wood-grain-texture", "texture"),
+    ),
+    ColonnadeStage(
+        "tenali-gold-material",
+        "components/materials/metals/gold-material",
+        "gold-material/surface-parameters/pillar_polished_gold.json",
+        ColonnadeInput("gold_scratches", "tenali-gold-scratch-texture", "texture"),
+    ),
+    ColonnadeStage(
+        "tenali-stone-material",
+        "components/materials/stone-and-minerals/stone-material",
+        "stone-material/surface-parameters/pillar_pale_stone.json",
+        ColonnadeInput("stone_grain", "tenali-stone-grain-texture", "texture"),
+        ColonnadeInput("stone_veins", "tenali-stone-vein-texture", "texture"),
+    ),
+
+    ColonnadeStage(
+        "tenali-court-pillar-bottom-rim",
+        "components/models/architecture/pillars/pillar-bottom-rim",
+        "pillar-bottom-rim/construction/pillar_bottom_band.json",
+        ColonnadeInput("stone", "tenali-stone-material", "material"),
+        ColonnadeInput("gold", "tenali-gold-material", "material"),
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-lion",
+        "components/models/architecture/pillars/pillar-lion",
+        "pillar-lion/construction/pillar_lion.json",
+        ColonnadeInput("gold", "tenali-gold-material", "material"),
+        packedArrays = listOf("normalized-vertices", "triangle-indices", "front-depth", "carving-displacement"),
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-lion-seat",
+        "components/models/architecture/pillars/pillar-lion-seat",
+        "pillar-lion-seat/construction/pillar_lion_seat.json",
+        ColonnadeInput("stone", "tenali-stone-material", "material"),
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-lower-elephant-tile",
+        "components/models/architecture/pillars/pillar-lower-elephant-tile",
+        "pillar-lower-elephant-tile/construction/pillar_middle_relief.json",
+        ColonnadeInput("stone", "tenali-stone-material", "material"),
+        ColonnadeInput("gold", "tenali-gold-material", "material"),
+        packedArrays = reliefArrays,
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-shaft-bead-ring",
+        "components/models/architecture/pillars/pillar-shaft-bead-ring",
+        "pillar-shaft-bead-ring/construction/pillar_shaft_bead_ring.json",
+        ColonnadeInput("wood", "tenali-wood-material", "material"),
+        ColonnadeInput("gold", "tenali-gold-material", "material"),
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-shaft-core",
+        "components/models/architecture/pillars/pillar-shaft-core",
+        "pillar-shaft-core/construction/pillar_shaft_core.json",
+        ColonnadeInput("wood", "tenali-wood-material", "material"),
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-stone-body",
+        "components/models/architecture/pillars/pillar-stone-body",
+        "pillar-stone-body/construction/pillar_stone_body.json",
+        ColonnadeInput("stone", "tenali-stone-material", "material"),
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-top-rim",
+        "components/models/architecture/pillars/pillar-top-rim",
+        "pillar-top-rim/construction/pillar_top_band.json",
+        ColonnadeInput("stone", "tenali-stone-material", "material"),
+        ColonnadeInput("gold", "tenali-gold-material", "material"),
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-upper-elephant-tile",
+        "components/models/architecture/pillars/pillar-upper-elephant-tile",
+        "pillar-upper-elephant-tile/construction/pillar_upper_middle_relief.json",
+        ColonnadeInput("stone", "tenali-stone-material", "material"),
+        ColonnadeInput("gold", "tenali-gold-material", "material"),
+        packedArrays = reliefArrays,
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-wood-pattern-sleeve",
+        "components/models/architecture/pillars/pillar-wood-pattern-sleeve",
+        "pillar-wood-pattern-sleeve/construction/pillar_wood_pattern_sleeve.json",
+        ColonnadeInput("wood", "tenali-wood-material", "material"),
+    ),
+
+    ColonnadeStage(
+        "tenali-court-pillar-lower-stone",
+        "assemblies/architecture/pillars/pillar-lower-stone",
+        "pillar-lower-stone/construction/pillar_lower_stone.json",
+        ColonnadeInput("stone_body", "tenali-court-pillar-stone-body", "stone_body"),
+        ColonnadeInput("top_band", "tenali-court-pillar-top-rim", "top_band"),
+        ColonnadeInput("bottom_band", "tenali-court-pillar-bottom-rim", "bottom_band"),
+        ColonnadeInput("middle_relief", "tenali-court-pillar-lower-elephant-tile", "middle_relief"),
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-upper-stone",
+        "assemblies/architecture/pillars/pillar-upper-stone",
+        "pillar-upper-stone/construction/pillar_upper_stone.json",
+        ColonnadeInput("stone_body", "tenali-court-pillar-stone-body", "stone_body"),
+        ColonnadeInput("top_band", "tenali-court-pillar-top-rim", "top_band"),
+        ColonnadeInput("bottom_band", "tenali-court-pillar-bottom-rim", "bottom_band"),
+        ColonnadeInput("lion_seat", "tenali-court-pillar-lion-seat", "lion_seat"),
+        ColonnadeInput("lion", "tenali-court-pillar-lion", "lion"),
+        ColonnadeInput("upper_middle_relief", "tenali-court-pillar-upper-elephant-tile", "upper_middle_relief"),
+    ),
+    ColonnadeStage(
+        "tenali-court-pillar-wooden-shaft",
+        "assemblies/architecture/pillars/pillar-wooden-shaft",
+        "pillar-wooden-shaft/construction/pillar_wooden_shaft.json",
+        ColonnadeInput("shaft_core", "tenali-court-pillar-shaft-core", "shaft_core"),
+        ColonnadeInput("wood_pattern_sleeve", "tenali-court-pillar-wood-pattern-sleeve", "wood_pattern_sleeve"),
+        ColonnadeInput("shaft_bead_ring", "tenali-court-pillar-shaft-bead-ring", "shaft_bead_ring"),
+    ),
+
+    ColonnadeStage(
+        "tenali-court-pillar",
+        "assemblies/architecture/pillars/pillar",
+        "pillar/construction/pillar_complete_pillar.json",
+        ColonnadeInput("lower_stone", "tenali-court-pillar-lower-stone", "lower_stone"),
+        ColonnadeInput("wooden_shaft", "tenali-court-pillar-wooden-shaft", "wooden_shaft"),
+        ColonnadeInput("upper_stone", "tenali-court-pillar-upper-stone", "upper_stone"),
+    ),
+
+    ColonnadeStage(
+        "tenali-court-pillar-colonnade",
+        "assemblies/architecture/pillars/pillar-colonnade",
+        "pillar-colonnade/construction/court_assembly_colonnade.json",
+        ColonnadeInput("pillar", "tenali-court-pillar", "complete_pillar"),
+    ),
+)

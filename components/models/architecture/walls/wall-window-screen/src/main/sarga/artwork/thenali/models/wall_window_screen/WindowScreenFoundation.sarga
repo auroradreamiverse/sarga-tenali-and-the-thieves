@@ -1,0 +1,356 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.BooleanType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+internal val screenMetres = LengthType(LengthUnit.METRE, PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding))
+internal val screenScalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+internal val screenText = StringType(1L)
+internal val screenCount = IntegerType(1L)
+internal val screenPair = ListType(screenMetres, minimum = 2L, maximum = 2L)
+internal val screenPolyline = ListType(screenPair, minimum = 2L)
+
+internal fun LargeSequence<Length>.screenPoint() = ScreenPoint(this[0].inMeters(), this[1].inMeters())
+internal fun ConfigurationRecord.metres(field: SchemaField<Length>) = get(field).inMeters()
+
+/** A temporary owned negative solid consumed by the exact difference. */
+internal data class ScreenRebateCut(
+    val name: String,
+    val modifierName: String,
+    val geometry: ScreenMesh,
+    val arris: Double,
+)
+
+/** The original output order and the three keys used by the measured document. */
+internal enum class ScreenVariant(val key: String) {
+    Lower("lower"),
+    Clerestory("clerestory"),
+    Upper("upper"),
+}
+
+/** Select a typed field by the published window variant. */
+internal class ScreenVariantFields<T : Any>(scope: SchemaScope, type: SchemaType<T>, optional: Boolean = false) {
+    private val fields = ScreenVariant.entries.associateWith {
+        if (optional) scope.optional(it.key, type) else scope.required(it.key, type)
+    }
+
+    operator fun get(variant: ScreenVariant): SchemaField<T> = fields.getValue(variant)
+}
+
+/** The authored clear opening, exterior frame, centre and number of open screen cells. */
+class ScreenOpening : ConfigurationSchema() {
+    val clear = required("clear_width_height_m", screenPair)
+    val frame = required("frame_outer_width_height_m", screenPair)
+    val centreZ = required("centre_z_m", screenMetres)
+    val cells = required("screen_columns_rows", ListType(screenCount, minimum = 2L, maximum = 2L))
+
+    init { metadata("rough_width_height_m", "clear_bottom_top_z_m", "rough_bottom_top_z_m") }
+}
+
+/** Cross section, offset and sampling for the exact stone-bar union operands. */
+class ScreenBarProfile : ConfigurationSchema() {
+    val y = required("y_range_m", screenPair)
+    val size = required("bar_width_height_m", screenPair)
+    val crossbarOffset = required("crossbar_front_offset_m", screenMetres)
+    val radius = required("corner_radius_m", screenMetres)
+    val cornerSegments = required("corner_segments", screenCount)
+}
+
+/** The measured bulge and shading of the casing span leaving one section. */
+class ScreenCasingSpan : ConfigurationSchema() {
+    val samples = required("samples", screenCount)
+    val bulge = required("normal_bulge_m", screenMetres)
+    val smooth = required("smooth", BooleanType())
+}
+
+/** Four authored corners and a depth for each explicit casing section. */
+class ScreenCasingSection : ConfigurationSchema() {
+    private val spanType = RecordType(ScreenCasingSpan::class)
+    internal val spanFields get() = spanType.schema
+
+    val corners = required("corners_x_z_m", ListType(screenPair, minimum = 4L, maximum = 4L))
+    val y = required("y_m", screenMetres)
+    val span = required("curve_to_next", spanType)
+
+    init { metadata("label", "bounds_x_z_m", "source_native_corners_xy_px") }
+}
+
+/** A named original member family moves as a single sculptural profile. */
+class ScreenNamedProfiles : ConfigurationSchema() {
+    val name = required("name", screenText)
+    val prefixes = required("prefixes", ListType(screenText, minimum = 1L))
+}
+
+/** Relative movement of the two authored side treatments. */
+class ScreenSides : ConfigurationSchema() {
+    val left = required("-1", screenMetres)
+    val right = required("1", screenMetres)
+}
+
+/** The source opening fit and its explicit exceptions for the carved profile groups. */
+class ScreenCivilFit : ConfigurationSchema() {
+    private val groupsType = RecordType(ScreenNamedProfiles::class)
+    private val sideType = RecordType(ScreenSides::class)
+    internal val groupFields get() = groupsType.schema
+    internal val sideFields get() = sideType.schema
+
+    val scale = required("scale", screenScalar)
+    val offset = required("origin_offset_m", screenMetres)
+    val verticalScale = required("vertical_scale", screenScalar)
+    val verticalOffset = required("vertical_origin_offset_m", screenMetres)
+    val sculptureScale = required("local_sculpture_scale", screenScalar)
+    val referenceWidth = required("reference_rough_width_m", screenMetres)
+    val actualWidth = required("actual_rough_width_m", screenMetres)
+    val actualHeight = required("actual_rough_height_m", screenMetres)
+    val groups = required("detail_groups", ListType(groupsType))
+    val topAnchors = required("top_anchored_profile_prefixes", ListType(screenText))
+    val parallax = required("front_alignment_x_per_y", screenScalar)
+    val casingUpper = required("casing_upper_shift_m", screenMetres)
+    val casingLower = required("casing_lower_shift_m", screenMetres)
+    val casingSpread = required("casing_side_spread_m", screenMetres)
+    val innerSpread = required("inner_side_panel_spread_m", sideType)
+    val cornerOutset = required("corner_profile_outset_m", sideType)
+    val pierRecess = required("pier_inner_edge_recess_m", sideType)
+}
+
+/** The two profile cutters for the measured sill and lintel rebates. */
+class ScreenStructuralRebates : ConfigurationSchema() {
+    val sill = required("sill_yz_offsets_m", screenPolyline)
+    val lintel = required("lintel_yz_offsets_m", screenPolyline)
+    val arris = required("source_arris_m", screenMetres)
+    val clearance = required("clearance_m", screenMetres)
+
+    init { metadata("source_component_id", "source_version", "source_measurement_id") }
+}
+
+/** The native upper-window cap contact surface and its exact active intervals. */
+class ScreenCapRebate : ConfigurationSchema() {
+    val intervals = required("local_x_intervals_m", ListType(screenPair, minimum = 1L))
+    val profile = required("global_yz_profile_m", screenPolyline)
+    val clearance = required("clearance_m", screenMetres)
+
+    init { metadata("source_component_id", "source_version", "source_measurement_id") }
+}
+
+/** One selected material must match its exact saved producer, output and native entity. */
+class ScreenMaterialBinding : ConfigurationSchema() {
+    val input = required("input_id", screenText)
+    val component = required("component_id", screenText)
+    val version = required("version", screenText)
+    val output = required("output_name", screenText)
+    val entity = required("entity_id", screenText)
+}
+
+/**
+ * Bind common structure once, and let the component admit the measured ornaments
+ * separately into the same owned document. No raw material or profile lookups are
+ * needed for the screen openings, grille, casing or native rebate controls.
+ */
+internal class WindowScreenFoundationFields(values: SchemaScope) {
+    private val openingType = RecordType(ScreenOpening::class)
+    private val fitType = RecordType(ScreenCivilFit::class)
+    private val barsType = RecordType(ScreenBarProfile::class)
+    private val casingType = RecordType(ScreenCasingSection::class)
+    private val rebatesType = RecordType(ScreenStructuralRebates::class)
+    private val capType = RecordType(ScreenCapRebate::class)
+    private val bindingType = RecordType(ScreenMaterialBinding::class)
+
+    val openingFields get() = openingType.schema
+    val fitFields get() = fitType.schema
+    val barsFields get() = barsType.schema
+    val casingFields get() = casingType.schema
+    val rebatesFields get() = rebatesType.schema
+    val capFields get() = capType.schema
+    val bindingFields get() = bindingType.schema
+
+    val openings = ScreenVariantFields(values.scope("variants"), openingType)
+    val fits = ScreenVariantFields(values.scope("overview_horizontal_fit"), fitType)
+    val bars = ScreenVariantFields(values.scope("variant_screen_profiles"), barsType)
+    val casings = ScreenVariantFields(values.scope("measured_casing_rings"), ListType(casingType, minimum = 3L), optional = true)
+    val jambs = ScreenVariantFields(values.scope("variant_jamb_profiles"), screenPolyline)
+    val outerSizes = ScreenVariantFields(values.scope("casing_outer_width_height_m"), screenPair)
+    val jambWidths = ScreenVariantFields(values.scope("jamb_front_detail_width_m"), screenMetres)
+    val jambHeights = ScreenVariantFields(values.scope("jamb_front_detail_height_m"), screenMetres)
+    val jambCentresX = ScreenVariantFields(values.scope("jamb_front_detail_centre_x_m"), screenMetres)
+    val jambCentresZ = ScreenVariantFields(values.scope("jamb_front_detail_centre_z_m"), screenMetres)
+    val bodyCentres = ScreenVariantFields(values.scope("dressed_body_centre_x_m"), screenMetres)
+    val casingCentres = ScreenVariantFields(values.scope("variant_outer_casing_centre_z_m"), screenMetres)
+    val frameFronts = ScreenVariantFields(values.scope("variant_frame_front_y_m"), screenMetres)
+    val mountOffsets = ScreenVariantFields(values.scope("mount_fit_z_offset_m"), screenMetres)
+    val clearCentres = ScreenVariantFields(values.scope("clear_centre_x_z_m"), screenPair)
+    val grilleCentres = ScreenVariantFields(values.scope("screen_panel_centre_x_z_m"), screenPair)
+    val grilleSizes = ScreenVariantFields(values.scope("screen_panel_width_height_m"), screenPair)
+    val accentModes = ScreenVariantFields(values.scope("sculpted_accent_modes"), screenScalar)
+    val shell = values.required("shell_projection_contact_yz_profile_m", screenPolyline)
+    val rebates = values.required("structural_contact_profiles", rebatesType)
+    val upperCap = values.required("pilaster_cap_contact", capType)
+    val revealClearance = values.required("rear_inner_reveal_clearance_m", screenMetres)
+    val frameArris = values.required("frame_edge_arris_m", screenMetres)
+    val arrisSegments = values.required("arris_segments", screenCount)
+    val standoff = values.required("structural_front_standoff_m", screenMetres)
+    val epsilon = values.required("surface_contact_epsilon_m", screenMetres)
+    val overhang = values.required("cornice_overhang_m", screenMetres)
+    val accentAttribute = values.required("sculpted_accent_attribute", screenText)
+    val bindings = values.required("saved_bindings", ListType(bindingType, minimum = 4L, maximum = 4L))
+}
+
+/** Read the original opening and frame owner once for the current variant. */
+internal class WindowScreenFoundation(
+    val values: Measurements,
+    val fields: WindowScreenFoundationFields,
+    val variant: ScreenVariant,
+) {
+    private val opening = values[fields.openings[variant]].value
+    private val civil = values[fields.fits[variant]].value
+    private val civilFields = fields.fitFields
+    val clear = opening.get(fields.openingFields.clear).screenPoint()
+    val frame = opening.get(fields.openingFields.frame).screenPoint()
+    val globalCentreZ = opening.metres(fields.openingFields.centreZ)
+    val rough = ScreenPoint(civil.metres(civilFields.referenceWidth), civil.metres(civilFields.actualHeight))
+    val actualRough = ScreenPoint(civil.metres(civilFields.actualWidth), civil.metres(civilFields.actualHeight))
+    val clearCentre = values[fields.clearCentres[variant]].value.screenPoint()
+    val grilleCentre = values[fields.grilleCentres[variant]].value.screenPoint()
+    val frameFront = values[fields.frameFronts[variant]].value.inMeters()
+    val bodyCentre = values[fields.bodyCentres[variant]].value.inMeters()
+    val epsilon = values[fields.epsilon].value.inMeters()
+    val frontStandoff = values[fields.standoff].value.inMeters()
+    val mountOffset = values[fields.mountOffsets[variant]].value.inMeters()
+    val parallax = civil.get(civilFields.parallax).value
+
+    /** Build the source casing and liner separately from the decoration attached to them. */
+    fun casing(): ScreenMesh {
+        val sections = values.valueOr(fields.casings[variant], null)
+        if (sections != null) {
+            val casing = fields.casingFields
+            val span = casing.spanFields
+            return screenMeasuredRing(sections.map { row ->
+                val samples = row.get(casing.span)
+                MeasuredScreenRing(row.get(casing.corners).map { it.screenPoint() }, row.metres(casing.y),
+                    Math.toIntExact(samples.get(span.samples)), samples.metres(span.bulge), samples.get(span.smooth))
+            })
+        }
+
+        val jamb = values[fields.jambs[variant]].value.map { it.screenPoint() }
+        val outer = values[fields.outerSizes[variant]].value.screenPoint()
+        val outerX = (outer.x - clear.x) / 2.0
+        val outerZ = (outer.z - clear.z) / 2.0
+        val frontWidth = values[fields.jambWidths[variant]].value.inMeters()
+        val frontHeight = values[fields.jambHeights[variant]].value.inMeters()
+        val innerReference = jamb[jamb.lastIndex - 1].x
+        val outside = jamb.last().x
+        val profile = jamb.map { (offset, y) ->
+            if (offset < outside) ScreenRingOffset(offset / innerReference * frontWidth, offset / innerReference * frontHeight, y)
+            else ScreenRingOffset(outerX, outerZ, y)
+        } + ScreenRingOffset(outerX, outerZ, 0.0)
+        val front = ScreenPoint(values[fields.jambCentresX[variant]].value.inMeters(), values[fields.jambCentresZ[variant]].value.inMeters())
+        val exterior = ScreenPoint(bodyCentre, values[fields.casingCentres[variant]].value.inMeters())
+        return screenMouldedRing(clear.x, clear.z, profile, clearCentre, front, exterior,
+            frameFront, values[fields.revealClearance].value.inMeters(), casing = true)
+    }
+
+    /** Preserve the four sections of the rough aperture before the native sill and lintel differences. */
+    fun reveal(): ScreenMesh {
+        val inset = (rough.x - clear.x) / 2.0
+        val vertical = (rough.z - clear.z) / 2.0
+        val front = values[fields.bars[variant]].value.get(fields.barsFields.y)[0].inMeters()
+        val profile = listOf(ScreenRingOffset(0.0, 0.0, 0.0), ScreenRingOffset(inset, vertical, 0.0),
+            ScreenRingOffset(inset, vertical, front), ScreenRingOffset(0.0, 0.0, front))
+        return screenMouldedRing(clear.x, clear.z, profile, clearCentre, null, ScreenPoint(0.0, 0.0), frameFront,
+            values[fields.revealClearance].value.inMeters(), casing = false)
+    }
+
+    /** Return the original collection operand order and source grille opening counts. */
+    fun grille(): ScreenGrille {
+        val size = values[fields.grilleSizes[variant]].value.screenPoint()
+        val cells = opening.get(fields.openingFields.cells)
+        val row = values[fields.bars[variant]].value
+        val bar = fields.barsFields
+        val span = row.get(bar.y).screenPoint()
+        val thickness = row.get(bar.size).screenPoint()
+        return ScreenGrille(size.x, size.z, grilleCentre, clear.x, clear.z, clearCentre,
+            Math.toIntExact(cells[0]), Math.toIntExact(cells[1]), span.x, span.z, thickness.x, thickness.z,
+            row.metres(bar.crossbarOffset), row.metres(bar.radius), Math.toIntExact(row.get(bar.cornerSegments)))
+    }
+
+    /** Build the two measured liner rebates in the order they affect the rough aperture reveal. */
+    fun linerRebates(): List<ScreenRebateCut> {
+        val source = values[fields.rebates].value
+        val rebate = fields.rebatesFields
+        val epsilon = source.metres(rebate.clearance)
+        val arris = source.metres(rebate.arris)
+        val halfSpan = frame.x / 2.0 + values[fields.overhang].value.inMeters()
+        return listOf("sill" to rebate.sill, "lintel" to rebate.lintel).mapIndexed { index, (label, field) ->
+            val baseZ = if (index == 0) -rough.z / 2.0 else rough.z / 2.0
+            val points = source.get(field).map {
+                val (y, z) = it.screenPoint()
+                ScreenPoint(if (y < 0.0) y - epsilon else epsilon, baseZ + z)
+            }
+            ScreenRebateCut("temporary_contact_$label", "Measured $label back rebate",
+                screenProfileX(-halfSpan, halfSpan, points), arris)
+        }
+    }
+
+    /** The upper window alone intersects the structural pilaster caps after its civil fit. */
+    fun capRebates(): List<ScreenRebateCut> {
+        if (variant != ScreenVariant.Upper) return emptyList()
+        val source = values[fields.upperCap].value
+        val cap = fields.capFields
+        val epsilon = source.metres(cap.clearance)
+        val points = source.get(cap.profile).map {
+            val (y, z) = it.screenPoint()
+            ScreenPoint(if (y < 0.0) y - epsilon else epsilon, z - globalCentreZ)
+        }
+        return source.get(cap.intervals).mapIndexed { index, interval ->
+            val (left, right) = interval.screenPoint()
+            ScreenRebateCut("temporary_pilaster_cap_contact_$index", "Measured structural pilaster-cap back rebate",
+                screenProfileX(left - epsilon, right + epsilon, points), 0.0)
+        }
+    }
+
+    /** Freeze the exact numeric controls shared by the authored and Boolean-produced geometry. */
+    fun horizontalFit(): ScreenHorizontalFit {
+        fun offsets(field: SchemaField<ConfigurationRecord>): List<ScreenSideOffset> {
+            val record = civil.get(field)
+            val sides = civilFields.sideFields
+            return listOf(ScreenSideOffset(-1, record.metres(sides.left)), ScreenSideOffset(1, record.metres(sides.right)))
+        }
+        val groups = civil.get(civilFields.groups).map { group ->
+            ScreenDetailGroup(group.get(civilFields.groupFields.name), group.get(civilFields.groupFields.prefixes).toList())
+        }
+        return ScreenHorizontalFit(rough.x, actualRough.x, civil.get(civilFields.scale).value, civil.metres(civilFields.offset),
+            civil.get(civilFields.verticalScale).value, civil.metres(civilFields.verticalOffset),
+            civil.metres(civilFields.casingUpper), civil.metres(civilFields.casingLower), civil.metres(civilFields.casingSpread),
+            civil.get(civilFields.sculptureScale).value, groups, civil.get(civilFields.topAnchors).toList(),
+            offsets(civilFields.cornerOutset), offsets(civilFields.innerSpread), offsets(civilFields.pierRecess))
+    }
+
+    fun shellProfile() = values[fields.shell].value.map { pair -> ScreenContactPoint(pair[0].inMeters(), pair[1].inMeters()) }
+
+    /** Freeze the civil fit controls and structural profiles before moving any piece. */
+    fun fit(rootEntity: String): WindowScreenFit {
+        val cap = if (variant == ScreenVariant.Upper) {
+            val row = values[fields.upperCap].value
+            val interval = row.get(fields.capFields.intervals).map { ScreenContactInterval(it[0].inMeters(), it[1].inMeters()) }
+            val profile = row.get(fields.capFields.profile).map { ScreenContactPoint(it[0].inMeters(), it[1].inMeters()) }
+            ScreenCapContact(interval, profile)
+        } else null
+        return WindowScreenFit(rootEntity, horizontalFit(), grilleCentre.x, bodyCentre, globalCentreZ, epsilon, shellProfile(), cap)
+    }
+}

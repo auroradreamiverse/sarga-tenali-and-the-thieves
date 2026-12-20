@@ -1,0 +1,99 @@
+package artwork.thenali.models.wall_shell
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import kotlin.math.abs
+
+/** One untransformed named mesh, expressed directly in wall-local metres. */
+internal data class WallProfile(
+    val name: String, val left: Double, val right: Double, val section: List<ShellStation>,
+)
+
+internal fun wallOpenings(values: Measurements, schema: WallShellMeasurements): List<ShellOpening> {
+    val fields = schema.openingFields
+    val openings = values.rows(schema.openings).map { row ->
+        val source = row.values
+        val size = source[fields.size]
+        val range = source[fields.range]
+        val low = range[0L].inMeters()
+        val high = range[1L].inMeters()
+        require(abs(high - low - size[1L].inMeters()) < 1e-6) { "Wall opening height differs from its stored rough span." }
+        ShellOpening(source[fields.id], source[fields.tier], source[fields.centre].inMeters(), size[0L].inMeters(), low, high)
+    }
+    require(openings.size.toLong() == values[schema.openingCount].value)
+    return openings
+}
+
+/** Continuous spans, four parts per pilaster, then tier ledges and bay corbels in the bpy order. */
+internal fun wallProfiles(
+    values: Measurements, schema: WallShellMeasurements, openings: List<ShellOpening>,
+): List<WallProfile> = buildList {
+    fun section(points: LargeSequence<LargeSequence<Length>>) =
+        points.map { ShellStation(it[0L].inMeters(), it[1L].inMeters()) }
+
+    val length = values[schema.length].value.inMeters()
+    val centres = values[schema.centres].value.map(Length::inMeters)
+    val bays = Math.toIntExact(values[schema.bayCount].value)
+    require(centres.size == Math.incrementExact(bays))
+
+    // Plinth and cornice are closed in the section plane and stop at the independent base and cap widths.
+    val plinth = section(values[schema.plinthProfile].value)
+    val cornice = section(values[schema.corniceProfile].value)
+    val continuous = listOf(
+        Triple("plinth", plinth + listOf(ShellStation(0.0, plinth.last().z), ShellStation(0.0, 0.0)),
+            values[schema.baseWidth].value.inMeters()),
+        Triple("cornice", cornice + ShellStation(0.0, cornice.first().z), values[schema.capWidth].value.inMeters()),
+    )
+    for ((name, shape, width) in continuous) {
+        val cuts = centres.map { centre ->
+            maxOf(0.0, centre - width / 2.0) to minOf(length, centre + width / 2.0)
+        }.sortedWith(compareBy({ it.first }, { it.second }))
+        var previous = 0.0
+        for ((index, cut) in cuts.withIndex()) {
+            if (cut.first > previous) {
+                val suffix = if (index == 0) "terminal_start" else "segment_${index - 1}"
+                add(WallProfile("continuous_${name}_$suffix", previous, cut.first, shape))
+            }
+            previous = maxOf(previous, cut.second)
+        }
+        if (previous < length) add(WallProfile("continuous_${name}_terminal_finish", previous, length, shape))
+    }
+
+    // Each pilaster contributes its own unit-transform body, base, cap and inset panel mesh.
+    val pilasterParts = listOf(
+        Triple("body", values[schema.bodyWidth].value.inMeters(), section(values[schema.bodyProfile].value)),
+        Triple("base", values[schema.baseWidth].value.inMeters(), section(values[schema.baseProfile].value)),
+        Triple("cap", values[schema.capWidth].value.inMeters(), section(values[schema.capProfile].value)),
+        Triple("panel", values[schema.panelWidth].value.inMeters(), section(values[schema.panelProfile].value)),
+    )
+    for ((index, centre) in centres.withIndex()) {
+        val prefix = "pilaster_${index.toString().padStart(2, '0')}"
+        for ((name, width, shape) in pilasterParts) {
+            add(WallProfile("${prefix}_$name", maxOf(0.0, centre - width / 2.0), minOf(length, centre + width / 2.0), shape))
+        }
+    }
+
+    // The first sorted opening establishes the tier elevation. Corbels only bridge adjacent openings in a bay.
+    val sill = section(values[schema.sillProfile].value)
+    val lintel = section(values[schema.lintelProfile].value)
+    val corbel = section(values[schema.corbelProfile].value)
+    val corbelWidth = values[schema.corbelWidth].value.inMeters()
+    fun atHeight(section: List<ShellStation>, base: Double) = section.map { ShellStation(it.y, base + it.z) }
+    for ((tier, members) in openings.groupBy { it.tier }.toSortedMap()) {
+        val ordered = members.sortedBy { it.centre }
+        val level = ordered.first()
+        add(WallProfile("${tier}_sill", 0.0, length, atHeight(sill, level.low)))
+        add(WallProfile("${tier}_lintel", 0.0, length, atHeight(lintel, level.high)))
+        val perBay = ordered.size / bays
+        val upper = atHeight(corbel, level.high)
+        for (bay in 0 until bays) {
+            val group = ordered.subList(bay * perBay, (bay + 1) * perBay)
+            val prefix = "${tier}_bay_${bay.toString().padStart(2, '0')}_corbel"
+            for ((index, pair) in group.zipWithNext().withIndex()) {
+                val centre = midpoint(pair.first.centre, pair.second.centre)
+                add(WallProfile("${prefix}_$index", centre - corbelWidth / 2.0, centre + corbelWidth / 2.0, upper))
+            }
+        }
+    }
+}

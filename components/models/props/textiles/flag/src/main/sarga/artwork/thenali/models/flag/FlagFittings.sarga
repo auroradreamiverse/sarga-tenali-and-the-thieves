@@ -1,0 +1,225 @@
+package artwork.thenali.models.flag
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+
+/**
+ * One declared flag member. The family identifies its authored role and reserves the actual
+ * indexed name. The ordinal is zero for singleton fittings and the source index for repetitions.
+ */
+internal data class FlagPart(val family: String, val ordinal: Long = 0)
+
+/** Source controls for the optional applied edge finish and the native identifying properties. */
+internal data class FlagFittingProperties(
+    val bevel: Double? = null,
+    val scalarAttributes: Map<String, Double> = emptyMap(),
+    val suspension: Long? = null,
+    val fringe: Long? = null,
+    val sphericalFit: Boolean = false,
+)
+
+/** The native curve inputs used for cord strands, the sleeve seam and the rod engraving. */
+internal data class FlagTube(
+    val points: List<Vec3>, val radius: Double, val cyclic: Boolean, val resolution: Long,
+    val pitch: Double? = null, val centrelineLength: Double? = null,
+)
+
+/**
+ * Walk the fittings in the order of the proven bpy builder. Geometry is produced one member at a
+ * time so an emitted cord or ornament can release its construction data before the next member.
+ */
+internal class FlagFittings(private val values: Measurements, private val schema: FlagSchema) {
+    private val cloth = values[schema.cloth].value
+    private val c = schema.clothFields
+    private val hardware = values[schema.hardware].value
+    private val h = schema.hardwareFields
+    private val resolution = values[schema.resolution].value
+    private val r = schema.resolutionFields
+    private val fringe = values[schema.fringe].value
+    private val f = schema.fringeFields
+    private val width = values[schema.width].value.inMeters()
+    private val length = values[schema.length].value.inMeters()
+    private val top = values[schema.top].value.inMeters()
+    private val rodZ = values[schema.rodHeight].value.inMeters()
+    private val rodLength = values[schema.rodLength].value.inMeters()
+    private val rodRadius = values[schema.rodDiameter].value.inMeters() / 2.0
+    private val finialRadius = values[schema.finialDiameter].value.inMeters() / 2.0
+    private val roundSegments = Math.toIntExact(resolution.get(r.round))
+    private val smallSegments = Math.toIntExact(resolution.get(r.small))
+    private val smallRings = Math.toIntExact(resolution.get(r.rings))
+    private val curveResolution = resolution.get(r.curve)
+    private val axialSpacing = resolution.get(r.ropeSpacing).inMeters()
+    private val xAxis = Vec3(1.0, 0.0, 0.0)
+    private val yAxis = Vec3(0.0, 1.0, 0.0)
+    private val zAxis = Vec3(0.0, 0.0, 1.0)
+
+    /**
+     * The sleeve encloses the rod independently of the measured cloth. The joining flap stays in
+     * the crimson slot, with the original lining flag set on all its points.
+     */
+    suspend fun sleeve(
+        mesh: suspend (FlagPart, String, FlagFittingMesh, FlagFittingProperties) -> Unit,
+        tube: suspend (FlagPart, String, FlagTube, FlagFittingProperties) -> Unit,
+    ) {
+        val outer = cloth.get(c.sleeveOuter).inMeters()
+        val inner = cloth.get(c.sleeveInner).inMeters()
+        mesh(FlagPart("sleeve"), flagGold,
+            flagSleeve(width, length, rodZ, outer, inner, Math.toIntExact(cloth.get(c.sleeveSegments))),
+            FlagFittingProperties())
+
+        val overlap = cloth.get(c.sleeveOverlap).inMeters()
+        val high = rodZ - outer + overlap
+        val low = top - overlap
+        val region = values[schema.regions].value
+        val keys = schema.regionFields
+        val lining = mapOf(
+            region.get(keys.front) to region.get(keys.rearValue).value,
+            region.get(keys.lining) to region.get(keys.liningValue).value,
+            region.get(keys.geometry) to region.get(keys.missing).value,
+        )
+        val depth = values[schema.thickness].value.inMeters() + cloth.get(c.flapThickness).inMeters()
+        mesh(FlagPart("flap"), flagCrimson,
+            flagBox(Vec3(0.0, 0.0, (high + low) / 2.0), Vec3(width, depth, high - low)),
+            FlagFittingProperties(scalarAttributes = lining))
+
+        val seam = listOf(Vec3(-width / 2.0, -.002, top - .001), Vec3(width / 2.0, -.002, top - .001))
+        tube(FlagPart("seam"), flagGold, FlagTube(seam, fringe.get(f.seam).inMeters(), false, curveResolution),
+            FlagFittingProperties())
+    }
+
+    /** Build the horizontal rod, its four collars, and each separately indexed suspension. */
+    suspend fun suspension(
+        mesh: suspend (FlagPart, String, FlagFittingMesh, FlagFittingProperties) -> Unit,
+        tube: suspend (FlagPart, String, FlagTube, FlagFittingProperties) -> Unit,
+    ) {
+        val origin = Vec3(0.0, 0.0, 0.0)
+        val empty = FlagFittingProperties()
+        mesh(FlagPart("rod"), flagBrass, flagLathe(origin, rodRadius, -rodLength / 2.0, rodLength / 2.0, roundSegments, rodZ), empty)
+        val collars = hardware.get(h.collarPositions)
+        val collarHalf = hardware.get(h.collarWidth).inMeters() / 2.0
+        for (index in 0L until collars.count) {
+            val x = collars[index].inMeters()
+            require(String.format(Locale.ROOT, "%+.3f", x) == flagCollarNames[Math.toIntExact(index)]) {
+                "The saved rod collar needs its original declared native name."
+            }
+            mesh(FlagPart("collar-$index"), flagBrass, flagLathe(origin, hardware.get(h.collarRadius).inMeters(),
+                x - collarHalf, x + collarHalf, roundSegments, rodZ), empty)
+        }
+
+        val positions = values[schema.suspension].value
+        for (index in 0L until positions.count) {
+            val x = positions[index].inMeters()
+            mesh(FlagPart("stem", index), flagBrass, flagLathe(Vec3(x, 0.0, 0.0), hardware.get(h.stemRadius).inMeters(),
+                hardware.get(h.stemBottom).inMeters(), hardware.get(h.stemTop).inMeters(), smallSegments), empty)
+            val size = hardware.get(h.ceilingPlate)
+            mesh(FlagPart("plate", index), flagBrass, flagBox(Vec3(x, 0.0, hardware.get(h.ceilingCentre).inMeters()),
+                Vec3(size[0].inMeters(), size[1].inMeters(), size[2].inMeters())), empty)
+            mesh(FlagPart("roof", index), flagBrass, torus(Vec3(x, 0.0, hardware.get(h.roofCentre).inMeters()),
+                hardware.get(h.roofEyelet).inMeters(), hardware.get(h.roofWire).inMeters(), xAxis, zAxis), empty)
+
+            val pitch = hardware.get(h.cordPitch).inMeters()
+            for (side in 0..1) {
+                val strand = flagStrand(x, 0.0, hardware.get(h.cordTop).inMeters(), hardware.get(h.cordBottom).inMeters(),
+                    hardware.get(h.cordOrbit).inMeters(), pitch, axialSpacing, side)
+                tube(FlagPart("suspension-$side", index), flagGold,
+                    FlagTube(strand.points, hardware.get(h.cordStrand).inMeters(), false, curveResolution, pitch, strand.centrelineLength),
+                    FlagFittingProperties(suspension = index))
+            }
+
+            mesh(FlagPart("lower", index), flagBrass, torus(Vec3(x, 0.0, hardware.get(h.lowerCentre).inMeters()),
+                hardware.get(h.lowerEyelet).inMeters(), hardware.get(h.lowerWire).inMeters(), xAxis, zAxis), empty)
+            val wrap = hardware.get(h.wrapRadius).inMeters()
+            mesh(FlagPart("wrap", index), flagGold, torus(Vec3(x, 0.0, rodZ),
+                cloth.get(c.sleeveOuter).inMeters() + wrap / 2.0, wrap, yAxis, zAxis), empty)
+        }
+    }
+
+    /** Fit the repeating lozenges to the rod and seat the rosettes into both spherical finials. */
+    suspend fun ornaments(
+        mesh: suspend (FlagPart, String, FlagFittingMesh, FlagFittingProperties) -> Unit,
+        tube: suspend (FlagPart, String, FlagTube, FlagFittingProperties) -> Unit,
+    ) {
+        val empty = FlagFittingProperties()
+        val usable = 2.0 * abs(hardware.get(h.collarPositions)[1].inMeters())
+        val count = Math.rint(rodLength / hardware.get(h.diamondPitch).inMeters()).toLong()
+        require(count == flagDiamondCount) { "The saved rod requires its declared diamond inventory." }
+        val half = usable / count * .45
+        val stroke = hardware.get(h.diamondStroke).inMeters()
+        for (index in 0L until count) {
+            val x = -usable / 2.0 + (index + .5) * usable / count
+            val path = flagDiamondPath(x, rodZ, half, hardware.get(h.diamondHeight).inMeters(), rodRadius, stroke,
+                hardware.get(h.diamondEmbed).inMeters(), Math.toIntExact(hardware.get(h.diamondSamples)))
+            tube(FlagPart("diamond", index), flagBrass, FlagTube(path, stroke, true, curveResolution), empty)
+            mesh(FlagPart("diamond-bead", index), flagBrass,
+                flagEllipsoid(Vec3(x, hardware.get(h.diamondFront).inMeters() - .002, rodZ),
+                    Vec3(.006, .004, .006), smallSegments, smallRings), empty)
+        }
+
+        val front = hardware.get(h.finialFront).inMeters()
+        val band = hardware.get(h.equator).inMeters()
+        for (side in listOf("-1", "+1")) {
+            val key = if (side == "-1") "negative" else "positive"
+            val x = side.toInt() * rodLength / 2.0
+            val centre = Vec3(x, 0.0, rodZ)
+            mesh(FlagPart("finial-$key"), flagBrass, flagEllipsoid(centre, uniform(finialRadius), roundSegments, smallRings), empty)
+            mesh(FlagPart("equator-$key"), flagBrass, torus(centre, finialRadius - band, band, xAxis, zAxis), empty)
+
+            val count = hardware.get(h.petals)
+            for (index in 0L until count) {
+                val petal = flagFinialPetal(x, rodZ, finialRadius, front, 2.0 * PI * index / count,
+                    hardware.get(h.petalRoot).inMeters(), hardware.get(h.petalLength).inMeters(),
+                    hardware.get(h.petalWidth).inMeters(), hardware.get(h.petalRelief).inMeters(),
+                    hardware.get(h.petalEmbed).inMeters(), Math.toIntExact(resolution.get(r.leafLength)),
+                    Math.toIntExact(resolution.get(r.leafWidth)))
+                mesh(FlagPart("rosette-$key", index), flagBrass, petal, FlagFittingProperties(sphericalFit = true))
+            }
+            mesh(FlagPart("centre-$key"), flagBrass, flagEllipsoid(Vec3(x, front - .009, rodZ),
+                uniform(hardware.get(h.centreBead).inMeters()), smallSegments, smallRings), empty)
+        }
+    }
+
+    /** Place both strands and both knots of every independently indexed fringe cord. */
+    suspend fun hem(
+        mesh: suspend (FlagPart, String, FlagFittingMesh, FlagFittingProperties) -> Unit,
+        tube: suspend (FlagPart, String, FlagTube, FlagFittingProperties) -> Unit,
+    ) {
+        val bottom = top - length
+        val height = fringe.get(f.hemHeight).inMeters()
+        mesh(FlagPart("hem"), flagGold,
+            flagBox(Vec3(0.0, 0.0, bottom + height / 2.0), Vec3(width, fringe.get(f.hemDepth).inMeters(), height)),
+            FlagFittingProperties(bevel = fringe.get(f.hemBevel).inMeters()))
+
+        val count = values[schema.fringeCount].value
+        val root = fringe.get(f.rootRadius).inMeters()
+        val knot = fringe.get(f.endRadius).inMeters()
+        val end = bottom - values[schema.fringeLength].value.inMeters() + knot
+        val lateral = values[schema.knotDiameter].value.inMeters() / 2.0
+        val pitch = fringe.get(f.pitch).inMeters()
+        for (index in 0L until count) {
+            val x = -width / 2.0 + (index + .5) * width / count
+            val properties = FlagFittingProperties(fringe = index)
+            for (side in 0..1) {
+                val strand = flagStrand(x, 0.0, bottom + fringe.get(f.rootEmbed).inMeters(), end,
+                    fringe.get(f.orbit).inMeters(), pitch, axialSpacing, side)
+                tube(FlagPart("fringe-$side", index), flagGold,
+                    FlagTube(strand.points, fringe.get(f.strand).inMeters(), false, curveResolution, pitch, strand.centrelineLength),
+                    properties)
+            }
+            mesh(FlagPart("root-knot", index), flagGold, flagEllipsoid(Vec3(x, 0.0, bottom + root / 2.0),
+                Vec3(lateral, lateral, root), smallSegments, smallRings), properties)
+            mesh(FlagPart("end-knot", index), flagGold, flagEllipsoid(Vec3(x, 0.0, end),
+                Vec3(lateral, lateral, knot), smallSegments, smallRings), properties)
+        }
+    }
+
+    private fun torus(centre: Vec3, major: Double, minor: Double, u: Vec3, v: Vec3) =
+        flagTorus(centre, major, minor, u, v, Math.toIntExact(resolution.get(r.torusMajor)),
+            Math.toIntExact(resolution.get(r.torusMinor)))
+
+    private fun uniform(radius: Double) = Vec3(radius, radius, radius)
+}
+
+internal const val flagDiamondCount = 33L

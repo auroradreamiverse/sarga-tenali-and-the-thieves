@@ -1,0 +1,92 @@
+package artwork.thenali.entries
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+/**
+ * Subdivide the closed petal and dome meshes before measuring their projected edge outline.
+ * The original selects every edge, enables grid fill and leaves displacement at zero. Triangles
+ * and quads therefore receive their regular face grids. A cap with more than four corners keeps
+ * one face with additional boundary vertices.
+ */
+internal fun LeafMesh.subdivideFlower(cuts: Int): LeafMesh {
+    require(cuts >= 0)
+    if (cuts == 0) return this
+
+    val segments = Math.incrementExact(cuts)
+    val points = this.points.mapTo(ArrayList()) { point ->
+        Vec3(point.x.toFloat().toDouble(), point.y.toFloat().toDouble(), point.z.toFloat().toDouble())
+    }
+
+    // Reuse each split edge from both incident polygons. Interpolate successive splits in Float32,
+    // as the source edits Blender's native vertices, before taking the measured outline.
+    fun split(first: Int, last: Int, count: Int): List<Int> = buildList {
+        add(first)
+        var point = points[first]
+        val end = points[last]
+        for (index in 1 until count) {
+            val weight = 1.0f / (count + 1 - index)
+            fun mix(a: Double, b: Double) = ((1.0f - weight) * a.toFloat() + weight * b.toFloat()).toDouble()
+            point = Vec3(mix(point.x, end.x), mix(point.y, end.y), mix(point.z, end.z))
+            add(points.size)
+            points.add(point)
+        }
+        add(last)
+    }
+
+    val edges = HashMap<Pair<Int, Int>, List<Int>>()
+    // Keep the first authored direction for each shared edge.
+    for (polygon in faces) {
+        for (index in polygon.indices) {
+            val first = polygon[index]
+            val last = polygon[(index + 1) % polygon.size]
+            val key = minOf(first, last) to maxOf(first, last)
+            edges.getOrPut(key) { split(first, last, segments) }
+        }
+    }
+    fun edge(first: Int, last: Int): List<Int> {
+        val indices = edges.getValue(minOf(first, last) to maxOf(first, last))
+        return if (indices.first() == first) indices else indices.asReversed()
+    }
+
+    val refined = buildList {
+        for (polygon in faces) {
+            val a = polygon[0]
+            val b = polygon[1]
+            val c = polygon[2]
+            if (polygon.size == 4) {
+                val d = polygon[3]
+                val left = edge(a, b)
+                val right = edge(d, c)
+                val grid = List(segments + 1) { row ->
+                    when (row) {
+                        0 -> edge(a, d)
+                        segments -> edge(b, c)
+                        else -> split(left[row], right[row], segments)
+                    }
+                }
+                for (i in 0 until segments) for (j in 0 until segments) {
+                    add(listOf(grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]))
+                }
+            } else if (polygon.size == 3) {
+                val left = edge(c, a)
+                val right = edge(c, b)
+                val grid = List(segments + 1) { row ->
+                    when (row) {
+                        0 -> listOf(c)
+                        segments -> edge(a, b)
+                        else -> split(left[row], right[row], row)
+                    }
+                }
+                for (i in 0 until segments) for (j in 0..i) {
+                    add(listOf(grid[i][j], grid[i + 1][j], grid[i + 1][j + 1]))
+                    if (j < i) add(listOf(grid[i][j], grid[i + 1][j + 1], grid[i][j + 1]))
+                }
+            } else {
+                add(polygon.indices.flatMap { index ->
+                    edge(polygon[index], polygon[(index + 1) % polygon.size]).dropLast(1)
+                })
+            }
+        }
+    }
+    return copy(points = points, faces = refined)
+}

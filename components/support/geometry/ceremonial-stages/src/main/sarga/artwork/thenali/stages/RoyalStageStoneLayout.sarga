@@ -1,0 +1,62 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.min
+
+/**
+ * Places the measured stone body, foundation and Boolean operands for a royal stage.
+ *
+ * The measurements use the source's stage-local metres. Tread indices are the
+ * original measured indices so skipping an overlapping tier cannot rename a
+ * later tier or reorder the cuts.
+ */
+internal class RoyalStageStoneLayout(
+    private val width: Double,
+    private val depth: Double,
+    private val landing: Double,
+    private val foundationHeight: Double,
+    private val bodyWidth: Double,
+    private val front: Double,
+    private val rear: Double,
+    private val treadDepth: Double,
+    private val overlap: Double,
+) {
+    val body = RoyalStageStoneBox(
+        Vec3(0.0, (front + rear) / 2.0, (landing + foundationHeight) / 2.0),
+        Vec3(bodyWidth, rear - front, landing - foundationHeight),
+    )
+
+    val foundation = RoyalStageStoneBox(
+        Vec3(0.0, 0.0, foundationHeight / 2.0),
+        Vec3(width, depth, foundationHeight),
+    )
+
+    /** A tread contributes a tier only if it extends the recessed body above the foundation. */
+    fun forwardTier(treadFront: Double, treadTop: Double, treadWidth: Double): RoyalStageStoneBox? {
+        if (treadFront >= front || treadTop <= foundationHeight + overlap) return null
+
+        val extension = min(treadDepth, front - treadFront) + overlap
+        return RoyalStageStoneBox(
+            Vec3(0.0, treadFront + extension / 2.0, (treadTop + foundationHeight) / 2.0),
+            Vec3(treadWidth, extension, treadTop - foundationHeight),
+        )
+    }
+
+    /** The cut reaches beyond the landing and overlaps the next tread by the measured allowance. */
+    fun voidAboveTread(treadFront: Double, treadTop: Double, treadWidth: Double): RoyalStageStoneBox {
+        val treadBack = treadFront + treadDepth
+        return RoyalStageStoneBox(
+            Vec3(0.0, (treadFront + treadBack) / 2.0, (treadTop + landing + 1.0) / 2.0),
+            Vec3(treadWidth, treadDepth + overlap, landing + 1.0 - treadTop),
+        )
+    }
+
+    /** Each pedestal spans from the foundation to the landing below its measured guardian centre. */
+    fun guardianPedestal(x: Double, y: Double, supportWidth: Double, supportDepth: Double) = RoyalStageStoneBox(
+        Vec3(x, y, (landing + foundationHeight) / 2.0),
+        Vec3(supportWidth, supportDepth, landing - foundationHeight),
+    )
+}
+
+/** The source's stage-local placement and dimensions for one box, in metres. */
+internal data class RoyalStageStoneBox(val centre: Vec3, val size: Vec3)

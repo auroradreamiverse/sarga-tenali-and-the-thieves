@@ -1,0 +1,55 @@
+package artwork.thenali.assemblies.complete_assembly
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import artwork.thenali.assemblies.enclosure.EnclosureOccurrence
+import artwork.thenali.assemblies.enclosure.EnclosureSource
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+internal val emptyHallVariants = listOf("empty_hall_closed", "empty_hall_front_open", "empty_hall_both_open")
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+
+/**
+ * Bind the original four independent architectural aggregates per door
+ * state, with their saved source identities and measured vertical bounds.
+ */
+class CourtCompleteAssemblySchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val variants = values.scope("variants")
+    private val sourceType = RecordType(EnclosureSource::class)
+    private val occurrenceType = RecordType(EnclosureOccurrence::class)
+
+    val sources = values.required("input_bindings", ListType(sourceType, minimum = 6L, maximum = 6L))
+    val sourceKeys get() = sourceType.schema
+    val occurrenceKeys get() = occurrenceType.schema
+    val entities = emptyHallVariants.associateWith { variants.scope(it).required("entity_id", StringType(1L)) }
+    val instances = emptyHallVariants.associateWith {
+        variants.scope(it).required("instances", ListType(occurrenceType, minimum = 4L, maximum = 4L))
+    }
+    val meshCounts = emptyHallVariants.associateWith {
+        variants.scope(it).required("expected_mesh_instance_count", IntegerType(minimum = 1L))
+    }
+    val tolerance = values.required("interface_tolerance_m", metres)
+    val vertical = values.required("expected_vertical_bounds_m", ListType(metres, minimum = 2L, maximum = 2L))
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata(
+            "frame", "court_width_depth_height_m", "floor_top_z_m", "floor_bottom_z_m", "ceiling_panel_contact_z_m",
+            "ceiling_saved_world_bounds_xyz_m", "ceiling_parent_translation_xyz_m", "rear_access_x_range_m",
+            "rear_access_y_range_m", "rear_access_height_m", "child_scale_policy", "phase", "expected_window_count",
+            "future_prop_policy", "approved_visual_authority", "public_gallery_strip_reservation",
+        )
+        emptyHallVariants.forEach {
+            variants.scope(it).metadata("expected_aggregate_children", "expected_complete_pillars", "expected_complete_walls")
+        }
+        constructionValues("values")
+    }
+}

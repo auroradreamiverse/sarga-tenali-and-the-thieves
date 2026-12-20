@@ -1,0 +1,228 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Keep the measured arm profiles, bolster station data, and lion mounting dimensions separate. */
+class ThroneArmGeometry : ConfigurationSchema() {
+    val centreX = required("centre_x_m", throneMetres)
+    val backY = required("back_y_m", throneMetres)
+    val frontY = required("front_y_m", throneMetres)
+    val backTop = required("back_top_z_m", throneMetres)
+    val frontTop = required("front_top_z_m", throneMetres)
+    val bolsterRadius = required("bolster_radius_m", throneMetres)
+    val bolsterWidth = required("bolster_width_m", throneMetres)
+    val frontDepth = required("side_padding_depth_m", throneMetres)
+    private val point = ListType(throneMetres, minimum = 2L, maximum = 2L)
+    val sideProfile = required("side_profile_yz_m", ListType(point, minimum = 3L))
+    val frontProfile = required("front_profile_xz_m", ListType(point, minimum = 3L))
+    val borderRadius = required("gold_border_radius_m", throneMetres)
+    val headY = required("head_centre_y_m", throneMetres)
+    val headZ = required("head_centre_z_m", throneMetres)
+    val headSize = required("head_size_m", throneMetreTriple)
+    private val section = ListType(throneMetres, minimum = 4L, maximum = 4L)
+    val bolsterSections = required("bolster_sections_y_radius_zbottom_ztop_m", ListType(section, minimum = 2L))
+    val bolsterPower = required("bolster_section_power", throneNumber)
+    val bolsterSamples = required("bolster_section_samples", IntegerType(1L))
+    val borderCorner = required("gold_border_corner_radius_m", throneMetres)
+}
+
+internal class ThroneArmFields(values: SchemaScope, frame: ThroneFrameFields) {
+    private val type = RecordType(ThroneArmGeometry::class)
+    val geometry = values.required("arm_geometry", type)
+    val keys get() = type.schema
+    val sideRound = frame.details.required("arm_edge_round_m", throneMetres)
+    val frontRound = frame.details.required("arm_front_round_m", throneMetres)
+    val frontBorderLift = frame.details.required("arm_front_border_lift_m", throneMetres)
+}
+
+internal data class ThroneLoftStation(val y: Double, val halfWidth: Double, val bottom: Double, val top: Double)
+
+/**
+ * The two upholsteries reuse the same measured cross-sections and leaf-facing
+ * profiles. Each sign keeps the roll, side prism, front prism and three editable
+ * border curves as separate Blender objects.
+ */
+internal class ThroneArmStock(
+    private val construction: ThroneConstructionAccess,
+    private val fields: ThroneArmFields,
+    resolution: ConfigurationRecord,
+    resolutionKeys: ThroneSampling,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val source = values[fields.geometry].value
+    private val keys = fields.keys
+    private val centre = source.get(keys.centreX).inMeters()
+    private val width = source.get(keys.bolsterWidth).inMeters()
+    private val frontY = source.get(keys.frontY).inMeters()
+    private val borderRadius = source.get(keys.borderRadius).inMeters()
+    private val borderCorner = source.get(keys.borderCorner).inMeters()
+    private val cornerSamples = Math.toIntExact(resolution.get(resolutionKeys.armCorner))
+    private val side = source.get(keys.sideProfile).map { ThroneArchPoint(it[0L].inMeters(), it[1L].inMeters()) }
+    private val front = source.get(keys.frontProfile).map { ThroneArchPoint(it[0L].inMeters(), it[1L].inMeters()) }
+
+    fun members(): List<Pair<String, Boolean>> = buildList {
+        for (sign in listOf(-1, 1)) {
+            val name = "arm.$sign"
+            add("$name.round_velvet_bolster" to false)
+            add("$name.side_padding" to false)
+            for (edge in edges(sign)) add("$name.curved_edge.$edge" to true)
+            add("$name.front_padding" to false)
+            add("$name.front_border" to true)
+        }
+    }
+
+    suspend fun build() {
+        val sections = source.get(keys.bolsterSections).map {
+            ThroneLoftStation(it[0L].inMeters(), it[1L].inMeters(), it[2L].inMeters(), it[3L].inMeters())
+        }
+        val sampled = sampleThroneLoft(sections, Math.toIntExact(source.get(keys.bolsterSamples))) {
+            DescriptorRowAccess.check(values)
+        }
+        val power = source.get(keys.bolsterPower).value
+        for (sign in listOf(-1, 1)) {
+            val name = "arm.$sign"
+            val x = sign * centre
+            val shape = throneLoftMesh(sampled, Vec3(x, 0.0, 0.0), power, Math.toIntExact(stock.round)) {
+                DescriptorRowAccess.check(values)
+            }
+            stock.mesh("$name.round_velvet_bolster", shape.vertices, shape.faces, listOf("velvet"), smooth = true)
+
+            stock.prism("$name.side_padding", side, width, Vec3(x, 0.0, 0.0), "velvet",
+                values[fields.sideRound].value.inMeters(), alongU = Vec3(0.0, 1.0, 0.0))
+            for (edge in edges(sign)) {
+                val path = roundedBorder(side.map { Vec3(edge, it.x, it.z) }, borderCorner, cornerSamples)
+                stock.tube("$name.curved_edge.$edge", path, borderRadius, cyclic = true, smooth = false)
+            }
+
+            val outline = front.map { ThroneArchPoint(sign * (centre + it.x), it.z) }
+            stock.prism("$name.front_padding", outline, source.get(keys.frontDepth).inMeters(),
+                Vec3(0.0, frontY, 0.0), "velvet", values[fields.frontRound].value.inMeters())
+            val finishY = frontY + values[fields.frontBorderLift].value.inMeters()
+            val border = roundedBorder(outline.map { Vec3(it.x, finishY, it.z) }, borderCorner, cornerSamples)
+            stock.tube("$name.front_border", border, borderRadius, cyclic = true, smooth = false)
+        }
+    }
+
+    private fun edges(sign: Int) = listOf(sign * (centre - width / 2.0), sign * (centre + width / 2.0))
+}
+
+internal data class ThroneLoftMesh(val vertices: List<Vec3>, val faces: List<List<Int>>)
+
+/**
+ * Interpolate each anatomical dimension independently with the source's
+ * weighted Hermite slopes. Reversing the time axis preserves front-to-back
+ * ordering and bounds each monotone span by its measured end sections.
+ */
+internal fun sampleThroneLoft(stations: List<ThroneLoftStation>, steps: Int, active: () -> Unit): List<ThroneLoftStation> {
+    val times = stations.map { -it.y }
+    val spans = times.zipWithNext { a, b -> b - a }
+    require(spans.isNotEmpty() && spans.all { it > 0.0 } && steps > 0)
+    val channels = listOf(stations.map { it.halfWidth }, stations.map { it.bottom }, stations.map { it.top })
+    val tangents = channels.map { channel -> throneMonotoneTangents(spans, channel) }
+    return buildList {
+        for ((section, span) in spans.withIndex()) {
+            active()
+            for (sample in 0 until steps) {
+                val t = sample.toDouble() / steps
+                val width = throneHermite(channels[0], tangents[0], section, span, t)
+                val bottom = throneHermite(channels[1], tangents[1], section, span, t)
+                val top = throneHermite(channels[2], tangents[2], section, span, t)
+                require(width > 0.0 && top > bottom)
+                add(ThroneLoftStation(-(times[section] + span * t), width, bottom, top))
+            }
+        }
+        add(stations.last())
+    }
+}
+
+/** Generate the source ring order and its opposing native n-gon caps. */
+internal fun throneLoftMesh(stations: List<ThroneLoftStation>, origin: Vec3, power: Double, sides: Int,
+    active: () -> Unit): ThroneLoftMesh {
+    val centre = origin.stored32()
+    val vertices = buildList {
+        for (row in stations) {
+            active()
+            val mid = (row.bottom + row.top) / 2.0
+            val half = (row.top - row.bottom) / 2.0
+            for (ordinal in 0 until sides) {
+                val theta = 2.0 * PI * ordinal / sides
+                val x = cos(theta)
+                val z = sin(theta)
+                val offset = Vec3(row.halfWidth * Math.copySign(abs(x).pow(power), x), row.y,
+                    mid + half * Math.copySign(abs(z).pow(power), z)).stored32()
+                add(centre.plus32(offset))
+            }
+        }
+    }
+    val faces = buildList {
+        for (row in 0 until stations.lastIndex) {
+            active()
+            for (ordinal in 0 until sides) {
+                val a = row * sides + ordinal
+                val b = row * sides + (ordinal + 1) % sides
+                add(listOf(a, b, b + sides, a + sides))
+            }
+        }
+        add((0 until sides).reversed().toList())
+        val top = stations.lastIndex * sides
+        add((0 until sides).map { top + it })
+    }
+    return ThroneLoftMesh(vertices, faces)
+}
+
+/**
+ * Each authored corner is replaced by a sampled quadratic. Cap the setback
+ * independently on the incoming and outgoing spans before constructing the
+ * control points. Keep the explicit end station on every arc.
+ */
+private fun roundedBorder(points: List<Vec3>, radius: Double, samples: Int): List<Vec3> {
+    val native = points.map { it.stored32() }
+    return buildList {
+        for ((index, point) in native.withIndex()) {
+            val incoming = point.minus32(native[(index + native.lastIndex) % native.size])
+            val outgoing = native[(index + 1) % native.size].minus32(point)
+            val distance = minOf(radius, 0.45 * incoming.norm32(), 0.45 * outgoing.norm32())
+            val start = point.minus32(incoming.unit32().scale32(distance))
+            val end = point.plus32(outgoing.unit32().scale32(distance))
+            for (sample in 0..samples) {
+                val t = sample.toDouble() / samples
+                val left = start.scale32((1.0 - t) * (1.0 - t))
+                val middle = point.scale32(2.0 * t * (1.0 - t))
+                val right = end.scale32(t * t)
+                add(left.plus32(middle).plus32(right))
+            }
+        }
+    }
+}
+
+private fun Vec3.stored32() = Vec3(x.toFloat().toDouble(), y.toFloat().toDouble(), z.toFloat().toDouble())
+private fun Vec3.plus32(other: Vec3) = Vec3(x + other.x, y + other.y, z + other.z).stored32()
+private fun Vec3.minus32(other: Vec3) = Vec3(x - other.x, y - other.y, z - other.z).stored32()
+private fun Vec3.scale32(value: Double): Vec3 {
+    val factor = value.toFloat()
+    return Vec3(x * factor, y * factor, z * factor).stored32()
+}
+
+private fun Vec3.norm32(): Double {
+    val fx = x.toFloat()
+    val fy = y.toFloat()
+    val fz = z.toFloat()
+    return sqrt(fx * fx + fy * fy + fz * fz).toDouble()
+}
+
+private fun Vec3.unit32(): Vec3 = scale32(1.0 / norm32())

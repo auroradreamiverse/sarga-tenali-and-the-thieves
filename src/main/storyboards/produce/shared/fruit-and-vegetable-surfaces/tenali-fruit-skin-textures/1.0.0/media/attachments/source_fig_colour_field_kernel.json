@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "component_id": "tenali-fruit-skin-textures",
+  "component_version": "1.0.0",
+  "selected_constructor": "fig_green",
+  "owning_component_kind": "texture",
+  "public_Component_entry": "FruitSkinTextureBuilder.build_component",
+  "private_family_helper": "build_complete_family",
+  "one_existing_Group_interface": {
+    "inputs": [
+      {
+        "id": "UV_metres",
+        "value_type": "vector3",
+        "units": "metres",
+        "meaning": "Physical local surface arclength U,V; unused third coordinate0."
+      }
+    ],
+    "outputs": [
+      {
+        "id": "base_color",
+        "value_type": "color",
+        "units": "linear RGB after one sRGB conversion"
+      },
+      {
+        "id": "roughness",
+        "value_type": "float",
+        "units": "unit interval"
+      },
+      {
+        "id": "normal",
+        "value_type": "vector3",
+        "units": "signed unit tangent normal"
+      },
+      {
+        "id": "height",
+        "value_type": "float",
+        "units": "metres"
+      }
+    ]
+  },
+  "literal_parameter_path": "parameters.independent_field_constructors.fig_green",
+  "reference_arithmetic_Python": "import math\nimport numpy as np\n\ndef waves(v,target,count,kind):\n if 'literal_wave_coefficients' not in v or kind not in v['literal_wave_coefficients']:\n  raise ValueError('Required literal wave table is missing; no generated-field fallback.')\n return [(q['ku'],q['kv'],q['phase_rad'],q['amplitude'])for q in v['literal_wave_coefficients'][kind]]\n\ndef field(u,z,W):\n F=np.zeros_like(u,dtype=float);du=np.zeros_like(u,dtype=float);dv=np.zeros_like(u,dtype=float);den=sum(w[3]for w in W)\n for ku,kv,phase,amp in W:\n  a=2*math.pi*(ku*u/.32+kv*z/.32)+phase;F+=amp*np.cos(a);du-=amp*np.sin(a)*2*math.pi*ku/.32;dv-=amp*np.sin(a)*2*math.pi*kv/.32\n return F/den,du/den,dv/den\n\ndef channels(v,u,z):\n pw=waves(v,v['macro_patch_wavelength_m'],7,'patch');mw=waves(v,v['micro_feature_pitch_m'],19,'micro');p,pu,pv=field(u,z,pw);f,fu,fv=field(u,z,mw)\n pc=field(u,z,waves(v,0,7,'colour'))[0]\n low=np.array(v['palette_srgb']['dark']);high=np.array(v['palette_srgb']['light']);accent=np.array(v['palette_srgb']['accent']);mix=np.clip(.5+.8*pc,0,1)\n color=low[None,None,:]*(1-mix[:,:,None])+high[None,None,:]*mix[:,:,None];mask=np.clip((pc-(.50-v['accent_weight']))/.25,0,1)*.65\n if v['surface_mode']=='wax_bloom':mask=np.clip(.5+f,0,1)*v['accent_weight']\n color=color*(1-mask[:,:,None])+accent[None,None,:]*mask[:,:,None]\n # Restrained micro colour detail remains coupled to the same actual metric microfield.\n color=np.clip(color*(1+.045*f[:,:,None]),0,1);rough=np.clip(v['roughness_base']+v['roughness_variation']*f,.08,.90)\n H=v['height_amplitude_m']*(.8*f+.2*p);du=v['height_amplitude_m']*(.8*fu+.2*pu);dv=v['height_amplitude_m']*(.8*fv+.2*pv)\n N=np.stack([-du,-dv,np.ones_like(du)],-1);N/=np.linalg.norm(N,axis=-1,keepdims=True)\n return color,rough,N,H\n",
+  "reference_function": "channels(values,U_grid_m,V_grid_m)",
+  "reference_colour_space": "channels returns recipe sRGB exactly as original numerical reference; convert its RGB once to linear for the actual base_color Group output. R/N/H remain linear numeric fields. Do not convert roughness, normal or height.",
+  "required_literal_wave_tables": [
+    "patch",
+    "micro",
+    "colour"
+  ],
+  "wave_data_rule": "All three literal coefficient arrays are supplied in the strict independent constructor. The reference helper rejects a missing table; it has no RNG or regenerated-field fallback.",
+  "normal_route": "normal is diagnostic. Material must use exact height through one owning Bump route, not connect this normal a second time.",
+  "authoring_runtime_boundary": "This portable reference is a design specification for authoring the future owning Component math nodes. The runtime builder receives all literal typed parameters and must never read Storyboard/Q/attachment files. No native NodeGroup/BSDF/geometry or executed artifact is asserted.",
+  "parent_Texture29": {
+    "URI": "storyboard-attachment://tenali-fruit-skin-textures/1.0.0/complete_fruit_skin_source_produce_family_measurements.json",
+    "SHA256": "29184c0164ced8e489aa6adc9d891cdecbe1843f6035094992e98426030fafed",
+    "measurement_id": "fruit_skin_fields_source_produce"
+  },
+  "unchanged_reference_source_SHA256": "d8defc649ad66fa5de2e64b13578ce66dbd14c24f7033b9ed063dcd4b5c20325"
+}

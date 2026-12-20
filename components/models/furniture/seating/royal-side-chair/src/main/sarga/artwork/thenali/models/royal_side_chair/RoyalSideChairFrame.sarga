@@ -1,0 +1,394 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.NumericPrecision
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.tan
+
+private val chairPrecision = PrecisionPolicy(NumericPrecision.Binary64, PrecisionConversion.AllowRounding)
+internal val sideChairMetres = LengthType(LengthUnit.METRE, chairPrecision)
+internal val sideChairDegrees = AngleType(AngleUnit.DEGREE, chairPrecision)
+internal val sideChairScalar = ScalarType.binary64(PrecisionConversion.AllowRounding)
+internal val sideChairMetrePair = ListType(sideChairMetres, minimum = 2L, maximum = 2L)
+internal val sideChairPixelPair = ListType(sideChairScalar, minimum = 2L, maximum = 2L)
+
+/**
+ * The tapered frame is measured separately for each chair. Rail stations,
+ * corner stock and piping projection use the same frame so the upholstery
+ * fits its own finished woodwork.
+ */
+class RoyalSideChairFrameGeometry : ConfigurationSchema() {
+    val width = required("width_m", sideChairMetres)
+    val depth = required("depth_m", sideChairMetres)
+    val rearWidth = required("rear_frame_width_m", sideChairMetres)
+    val railDepth = required("rail_depth_m", sideChairMetres)
+    val cornerWidth = required("corner_block_width_m", sideChairMetres)
+    val cornerDepth = required("corner_block_depth_m", sideChairMetres)
+    val bevel = required("rail_bevel_m", sideChairMetres)
+    val recess = required("recess_value", sideChairScalar)
+    val joinEmbed = required("rail_join_embed_m", sideChairMetres)
+    val railFaceRecess = required("rail_front_recess_m", sideChairMetres)
+    val sideCornerThreshold = required("side_corner_y_threshold_m", sideChairMetres)
+    val apronDrop = required("apron_centre_drop_m", sideChairMetres)
+    val apronY = required("apron_front_y_m", sideChairMetres)
+    val mouldingRadius = required("moulding_radius_m", sideChairMetres)
+    val leafCurl = required("leaf_curl_m", sideChairMetres)
+    val deckInset = required("deck_edge_inset_m", sideChairMetres)
+    val deckDepth = required("seat_deck_thickness_m", sideChairMetres)
+    val deckLift = required("seat_deck_lift_m", sideChairMetres)
+    val seatCentreY = required("seat_centre_y_m", sideChairMetres)
+    val pipingDrop = required("piping_z_drop_m", sideChairMetres)
+    val pipingLift = required("seat_piping_surface_lift_m", sideChairMetres)
+    val pipingLimit = required("seat_piping_max_projection_m", sideChairMetres)
+
+    init {
+        metadata(
+            "relief_embed_m", "stem_radius_m", "leaf_depth_m",
+            "leaf_length_m", "leaf_width_m", "pearl_diameter_m", "side_apron_width_m",
+            "crown_leaf_depth_m", "lotus_heart_radii_width_depth_height_m", "lotus_heart_lift_m",
+            "corner_side_surface_x_m",
+        )
+    }
+}
+
+/**
+ * The back is an upright thickness extruded on either side of a raked
+ * centre plane. Front and rear upholstery use separate widths in Y and
+ * separate offsets from that plane.
+ */
+class RoyalSideChairBackPlane : ConfigurationSchema() {
+    val baseY = required("base_y_m", sideChairMetres)
+    val baseZ = required("base_z_m", sideChairMetres)
+    val depth = required("depth_m", sideChairMetres)
+    val frontPaddingLift = required("front_padding_centre_lift_m", sideChairMetres)
+    val rearPaddingLift = required("rear_padding_centre_lift_m", sideChairMetres)
+    val rearPaddingDepth = required("rear_padding_depth_m", sideChairMetres)
+    val padBevel = required("padding_bevel_m", sideChairMetres)
+    val apertureOverlap = required("hole_overlap_m", sideChairMetres)
+    val frameBevel = required("frame_edge_round_m", sideChairMetres)
+}
+
+/**
+ * The source camera is orthographic. Its aimed-down angle and principal
+ * point define how traced image coordinates intersect actual chair surfaces.
+ */
+class RoyalSideChairSourceCamera : ConfigurationSchema() {
+    val scale = required("pixels_per_m", sideChairScalar)
+    val principalX = required("principal_x_px", sideChairScalar)
+    val principalY = required("principal_y_px", sideChairScalar)
+    val pitch = required("down_angle_deg", sideChairDegrees)
+
+    init { metadata("front_source_path", "front_foot_floor_px", "source_reading_uncertainty_px") }
+}
+
+/** Bind variant geometry using its original paths, signed coordinates and metre units. */
+internal class RoyalSideChairFrameFields(values: SchemaScope) {
+    private val frameType = RecordType(RoyalSideChairFrameGeometry::class)
+    private val backType = RecordType(RoyalSideChairBackPlane::class)
+    private val cameraType = RecordType(RoyalSideChairSourceCamera::class)
+
+    val frameKeys get() = frameType.schema
+    val backKeys get() = backType.schema
+    val cameraKeys get() = cameraType.schema
+
+    val frame = values.required("frame_geometry", frameType)
+    val back = values.required("back_plane", backType)
+    val camera = values.required("source_camera", cameraType)
+    val apronHeight = values.required("apron_z_range_m", sideChairMetrePair)
+    val outerOutline = values.required("back_outer_profile_xz_m", ListType(sideChairMetrePair, minimum = 3L))
+    val cushionOutline = values.required("back_padding_profile_xz_m", ListType(sideChairMetrePair, minimum = 3L))
+    val rake = values.required("back_rake_deg", sideChairDegrees)
+    val frontCushionDepth = values.required("back_padding_depth_m", sideChairMetres)
+    val seatClearance = values.required("seat_clear_width_depth_m", sideChairMetrePair)
+    val seatTop = values.required("seat_top_z_m", sideChairMetres)
+    val seatRadius = values.required("cushion_corner_radius_m", sideChairMetres)
+    val pipingRadius = values.required("cushion_edge_piping_radius_m", sideChairMetres)
+}
+
+internal data class SideChairProfilePoint(val u: Double, val v: Double)
+
+internal data class SideChairFramePart(
+    val role: String,
+    val vertices: List<Vec3>,
+    val faces: List<List<Int>>,
+    val edgeRound: Double,
+    val giltRecess: Double? = null,
+    val backLift: Double? = null,
+)
+
+/**
+ * Construct the original girdle, deck and raked boards from admitted values.
+ * The aperture remains a separate disposable operand so the native owner can
+ * perform the authored MANIFOLD difference before applying the frame finish.
+ */
+internal class RoyalSideChairFrame(values: ConfigurationRecord, fields: RoyalSideChairFrameFields) {
+    private val frame = values.get(fields.frame)
+    private val back = values.get(fields.back)
+    private val camera = values.get(fields.camera)
+    private val frameKeys = fields.frameKeys
+    private val backKeys = fields.backKeys
+    private val cameraKeys = fields.cameraKeys
+
+    val width = frame.metres(frameKeys.width)
+    val depth = frame.metres(frameKeys.depth)
+    val rearWidth = frame.metres(frameKeys.rearWidth)
+    private val railDepth = frame.metres(frameKeys.railDepth)
+    val cornerWidth = frame.metres(frameKeys.cornerWidth)
+    private val cornerDepth = frame.metres(frameKeys.cornerDepth)
+    val railFaceRecess = frame.metres(frameKeys.railFaceRecess)
+    val sideCornerThreshold = frame.metres(frameKeys.sideCornerThreshold)
+    val apronY = frame.metres(frameKeys.apronY)
+    val apronDrop = frame.metres(frameKeys.apronDrop)
+    val mouldingRadius = frame.metres(frameKeys.mouldingRadius)
+    val leafCurl = frame.metres(frameKeys.leafCurl)
+    private val edgeRound = frame.metres(frameKeys.bevel)
+    val recess = frame.get(frameKeys.recess).value
+    private val apronRange = values.get(fields.apronHeight)
+    val bottom = apronRange[0L].inMeters()
+    val top = apronRange[1L].inMeters()
+
+    val backBaseY = back.metres(backKeys.baseY)
+    val backBaseZ = back.metres(backKeys.baseZ)
+    val backDepth = back.metres(backKeys.depth)
+    private val pitch = camera.get(cameraKeys.pitch).inRadians()
+    val cameraSin = sin(pitch)
+    val cameraCos = cos(pitch)
+    val rake = tan(values.get(fields.rake).inRadians())
+    val pixelsPerMetre = camera.get(cameraKeys.scale).value
+    val principalX = camera.get(cameraKeys.principalX).value
+    val principalY = camera.get(cameraKeys.principalY).value
+
+    val outerOutline = values.get(fields.outerOutline).map { row ->
+        SideChairProfilePoint(row[0L].inMeters(), row[1L].inMeters())
+    }
+    val cushionOutline = values.get(fields.cushionOutline).map { row ->
+        SideChairProfilePoint(row[0L].inMeters(), row[1L].inMeters())
+    }
+    val frameBevel = back.metres(backKeys.frameBevel)
+
+    private val frontCushionDepth = values.metres(fields.frontCushionDepth)
+    private val clearance = values.get(fields.seatClearance)
+    private val halfSeatWidth = clearance[0L].inMeters() / 2.0
+    private val halfSeatDepth = clearance[1L].inMeters() / 2.0
+    private val seatCornerRadius = values.metres(fields.seatRadius)
+    private val pipingZ = values.metres(fields.seatTop) - frame.metres(frameKeys.pipingDrop)
+    val pipingRadius = values.metres(fields.pipingRadius)
+    val pipingLift = frame.metres(frameKeys.pipingLift)
+    val pipingLimit = frame.metres(frameKeys.pipingLimit)
+
+    init {
+        require(depth > 0.0 && pixelsPerMetre > 0.0 && top > bottom)
+        require(cameraCos != 0.0 && cameraCos + rake * cameraSin != 0.0)
+    }
+
+    /** Rear to front width changes linearly along the same side rail station. */
+    fun sideOuterX(y: Double): Double = rearWidth / 2.0 + (width - rearWidth) / 2.0 * ((y + depth / 2.0) / depth)
+
+    fun sideSupportX(y: Double): Double =
+        sideOuterX(y) - if (abs(y) < sideCornerThreshold) railFaceRecess else 0.0
+
+    /** Relief sits on the rail face or corner stock according to its measured horizontal position. */
+    fun frontSupportY(x: Double, rear: Boolean = false): Double {
+        val half = (if (rear) rearWidth else width) / 2.0
+        return if (abs(x) in (half - cornerWidth)..half) depth / 2.0 else depth / 2.0 - railFaceRecess
+    }
+
+    fun planeY(z: Double): Double = backBaseY - rake * (z - backBaseZ)
+
+    /** Intersect a source pixel with the front of the raked back at the authored relief lift. */
+    fun backPoint(pixel: SideChairProfilePoint, lift: Double = 0.0): Vec3 {
+        val screen = (principalY - pixel.v) / pixelsPerMetre
+        val z = (screen + (backBaseY + rake * backBaseZ + backDepth / 2.0) * cameraSin) /
+            (cameraCos + rake * cameraSin)
+        return sideChairNativePoint((principalX - pixel.u) / pixelsPerMetre, planeY(z) + backDepth / 2.0 + lift, z)
+    }
+
+    /** Intersect a source pixel with the measured front or raised surface plane. */
+    fun frontPoint(pixel: SideChairProfilePoint, y: Double = apronY): Vec3 {
+        val z = ((principalY - pixel.v) / pixelsPerMetre + y * cameraSin) / cameraCos
+        return sideChairNativePoint((principalX - pixel.u) / pixelsPerMetre, y, z)
+    }
+
+    /** Each apron span includes its measured overlap into the neighbouring corner blocks. */
+    fun rails(): List<SideChairFramePart> = buildList {
+        val embed = frame.metres(frameKeys.joinEmbed)
+        for (side in listOf(-1, 1)) {
+            val halfSpan = (if (side > 0) width else rearWidth) / 2.0 - cornerWidth + embed
+            val outline = listOf(
+                SideChairProfilePoint(-halfSpan, bottom),
+                SideChairProfilePoint(0.0, bottom - apronDrop),
+                SideChairProfilePoint(halfSpan, bottom),
+                SideChairProfilePoint(halfSpan, top),
+                SideChairProfilePoint(-halfSpan, top),
+            )
+            val centreY = side * (depth / 2.0 - railDepth / 2.0 - railFaceRecess)
+            add(prism(
+                "frame.apron.frontback.$side", outline, centreY, railDepth,
+                across = true, bevel = edgeRound, giltRecess = recess,
+            ))
+
+            val y0 = -depth / 2.0 + cornerDepth - embed
+            val y1 = depth / 2.0 - cornerDepth + embed
+            val vertices = taperedStock(side, y0, y1, railDepth, railFaceRecess)
+            add(SideChairFramePart("frame.apron.side.$side", vertices, frameStockFaces, edgeRound))
+        }
+    }
+
+    /** The deck tapers with the frame while preserving the original edge inset on all four sides. */
+    fun deck(): SideChairFramePart {
+        val inset = frame.metres(frameKeys.deckInset)
+        val slab = frame.metres(frameKeys.deckDepth)
+        val y0 = -depth / 2.0 + inset
+        val y1 = depth / 2.0 - inset
+        val outline = listOf(
+            SideChairProfilePoint(-sideOuterX(y0) + inset, y0),
+            SideChairProfilePoint(sideOuterX(y0) - inset, y0),
+            SideChairProfilePoint(sideOuterX(y1) - inset, y1),
+            SideChairProfilePoint(-sideOuterX(y1) + inset, y1),
+        )
+        return prism(
+            "frame.actual_seat_deck", outline, top + frame.metres(frameKeys.deckLift) - slab / 2.0,
+            slab, across = false, bevel = edgeRound,
+        )
+    }
+
+    /** Keep the source two-by-two corner order for stable object identities. */
+    fun corners(): List<SideChairFramePart> = buildList {
+        val stations = listOf(-depth / 2.0 + cornerDepth / 2.0, depth / 2.0 - cornerDepth / 2.0)
+        for ((ix, side) in listOf(-1, 1).withIndex()) {
+            for ((iy, centreY) in stations.withIndex()) {
+                val vertices = taperedStock(
+                    side, centreY - cornerDepth / 2.0, centreY + cornerDepth / 2.0, cornerWidth, 0.0,
+                )
+                add(SideChairFramePart("frame.corner.$ix.$iy", vertices, frameStockFaces, edgeRound))
+            }
+        }
+    }
+
+    fun backFrame(): SideChairFramePart = rakedBoard("back.closed_gilt_frame", outerOutline, backDepth, 0.0, 0.0, recess)
+
+    fun aperture(): SideChairFramePart {
+        val overlap = back.metres(backKeys.apertureOverlap)
+        val hole = cushionOutline.map { SideChairProfilePoint(it.u * (1.0 - overlap), it.v + overlap) }
+        return rakedBoard("construction.back.aperture", hole, backDepth * 4.0, 0.0, 0.0)
+    }
+
+    fun backCushions(): List<SideChairFramePart> {
+        val bevel = back.metres(backKeys.padBevel)
+        return listOf(
+            rakedBoard(
+                "upholstery.back.front", cushionOutline, frontCushionDepth, back.metres(backKeys.frontPaddingLift), bevel,
+            ),
+            rakedBoard(
+                "upholstery.back.rear", cushionOutline, back.metres(backKeys.rearPaddingDepth),
+                back.metres(backKeys.rearPaddingLift), bevel,
+            ),
+        )
+    }
+
+    /**
+     * Build the unprojected seam in authored quadrant order. The caller
+     * projects these points onto the finished cushion and uses each normal
+     * to lift the actual piping by the measured amount.
+     */
+    fun seatSeam(bevelSegments: Int): List<Vec3> = buildList {
+        val segments = Math.multiplyExact(bevelSegments, 2)
+        require(segments > 0)
+        val middle = frame.metres(frameKeys.seatCentreY)
+        val xSigns = listOf(1, -1, -1, 1)
+        val ySigns = listOf(1, 1, -1, -1)
+        for (quadrant in 0..3) {
+            for (step in 0..segments) {
+                val angle = (90.0 * quadrant + 90.0 * step / segments) * (PI / 180.0)
+                val y = middle + ySigns[quadrant] * (halfSeatDepth - seatCornerRadius) + seatCornerRadius * sin(angle)
+                val half = minOf(halfSeatWidth, sideOuterX(y) - railDepth)
+                val x = xSigns[quadrant] * (half - seatCornerRadius) + seatCornerRadius * cos(angle)
+                add(sideChairNativePoint(x, y, pipingZ))
+            }
+        }
+    }
+
+    private fun taperedStock(side: Int, y0: Double, y1: Double, stockDepth: Double, faceRecess: Double) = buildList {
+        for (z in listOf(bottom, top)) {
+            for (y in listOf(y0, y1)) {
+                for (inset in listOf(stockDepth, 0.0)) {
+                    add(sideChairNativePoint(side * (sideOuterX(y) - faceRecess - inset), y, z))
+                }
+            }
+        }
+    }
+
+    private fun rakedBoard(
+        role: String,
+        outline: List<SideChairProfilePoint>,
+        thickness: Double,
+        lift: Double,
+        bevel: Double,
+        giltRecess: Double? = null,
+    ): SideChairFramePart {
+        // Preserve the straight board until its UVs and native bevel have been assigned.
+        // The native plan then offsets each stored Y at its exact height before closing the mesh.
+        return prism(role, outline, 0.0, thickness, across = true, bevel = bevel, giltRecess = giltRecess)
+            .copy(backLift = lift)
+    }
+
+    /** Extrude around the source basis cross product without changing cap order or introducing triangles. */
+    private fun prism(
+        role: String,
+        outline: List<SideChairProfilePoint>,
+        station: Double,
+        thickness: Double,
+        across: Boolean,
+        bevel: Double,
+        giltRecess: Double? = null,
+    ): SideChairFramePart {
+        val count = outline.size
+        val vertices = buildList {
+            val origin = station.toFloat().toDouble()
+            for (offset in listOf(-thickness / 2.0, thickness / 2.0)) {
+                val normal = offset.toFloat().toDouble()
+                for (point in outline) {
+                    if (across) add(sideChairNativePoint(point.u, origin - normal, point.v))
+                    else add(sideChairNativePoint(point.u, point.v, origin + normal))
+                }
+            }
+        }
+        val faces = buildList {
+            add((count - 1 downTo 0).toList())
+            add((count until 2 * count).toList())
+            for (index in 0 until count) {
+                val next = (index + 1) % count
+                add(listOf(index, next, next + count, index + count))
+            }
+        }
+        return SideChairFramePart(role, vertices, faces, bevel, giltRecess)
+    }
+
+    private fun ConfigurationRecord.metres(key: SchemaField<Length>) = get(key).inMeters()
+}
+
+private val frameStockFaces = listOf(
+    listOf(0, 2, 3, 1), listOf(4, 5, 7, 6), listOf(0, 1, 5, 4),
+    listOf(2, 6, 7, 3), listOf(0, 4, 6, 2), listOf(1, 3, 7, 5),
+)
+
+/** Blender stores Vector coordinates at the same precision before native geometry operations. */
+internal fun sideChairNativePoint(x: Double, y: Double, z: Double) =
+    Vec3(x.toFloat().toDouble(), y.toFloat().toDouble(), z.toFloat().toDouble())

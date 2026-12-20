@@ -1,0 +1,106 @@
+package artwork.thenali.stages
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MeshSurfaceModifierSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.MirrorAxes
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierDisposition
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.ModifierKind
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.RemeshAlgorithm
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.SmoothSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.modifiers.model.VoxelRemeshSpec
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
+import aurora.dreamiverse.sarga.libraries.components.blender.model.UnitInterval
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Reproduce the first native sculpture pass. Local sections receive the plinth lift,
+ * their original UVs and optional Euler rotation before being joined in the first
+ * volume's space. Blender applies the measured Voxel Remesh and Smooth in that order.
+ */
+internal suspend fun BlenderArtwork.buildGuardianAnatomy(
+    source: ConfigurationRecord,
+    fields: RoyalStageGuardianSculpture,
+    volume: RoyalStageGuardianVolume,
+    root: OwnedCollectionRef,
+    role: CollectionFamilyRole,
+    intermediateVolumes: RoleFamily,
+    material: ArtworkMaterial,
+    segments: Int,
+    rings: Int,
+): ArtworkObject {
+    val height = source.get(fields.plinth)[2L].inMeters()
+    val parts = ArrayList<ArtworkObject>()
+    val space = CoordinateSpaceId("world")
+    val volumes = source.get(fields.volumes)
+    for (index in 0L until volumes.count) {
+        val row = volumes[index]
+        val c = row.get(volume.centre)
+        val centre = GuardianVector(c[0L].inMeters(), c[1L].inMeters(), c[2L].inMeters() + height)
+        val stations = row.optional(volume.sections)
+        val shell = if (stations != null) {
+            val sections = stations.map { station ->
+                GuardianSection(station[0L].inMeters(), station[1L].inMeters(), station[2L].inMeters(), station[3L].inMeters())
+            }
+            guardianLoft(centre, sections, row.get(volume.power).value, segments, Math.toIntExact(row.get(volume.samples)))
+        } else guardianEllipsoid(centre, row.get(volume.radii).map { it.inMeters() }, segments, rings)
+
+        val euler = row.optional(volume.rotation)
+        val positions = if (euler == null) shell.vertices else rotateGuardianShell(shell.vertices, centre, euler)
+        val destination = if (index == 0L) role else intermediateVolumes.at(measurements, index)
+        parts += createMesh(shell.mesh(space, positions), space, destination, root, material)
+    }
+    val body = if (parts.size == 1) parts.single()
+        else details.joinMeshes(parts.first(), LargeSequence.inline(parts.drop(1)))
+    return details.applyMeshSurfaceModifiers(body, guardianSurfaceModifiers(
+        "Union measured anatomical volumes", source.get(fields.voxel),
+        "Measured sculpt surface fairing", source.get(fields.smooth).value, source.get(fields.smoothIterations),
+    ))
+}
+
+/** Retain Blender's two applied modifier names, order, axis defaults and zero adaptivity. */
+internal fun guardianSurfaceModifiers(
+    remesh: String, voxel: Length, smooth: String, factor: Double, iterations: Long,
+): LargeSequence<MeshSurfaceModifierSpec> = LargeSequence.of(
+    VoxelRemeshSpec(NativeName(remesh), RemeshAlgorithm.Voxel(voxel, UnitInterval(0.0)),
+        smoothShading = true, disposition = ModifierDisposition.Apply),
+    SmoothSpec(NativeName(smooth), ModifierKind.Smooth(factor, iterations, MirrorAxes(true, true, true)),
+        ModifierDisposition.Apply),
+)
+
+/** Bake the same translation–Euler XYZ–inverse translation matrix into the volume mesh after UV creation. */
+private fun rotateGuardianShell(vertices: List<GuardianVector>, c: GuardianVector, angles: LargeSequence<Angle>): List<GuardianVector> {
+    val x = angles[0L].inRadians().toFloat()
+    val y = angles[1L].inRadians().toFloat()
+    val z = angles[2L].inRadians().toFloat()
+    val sx = sin(x)
+    val cx = cos(x)
+    val sy = sin(y)
+    val cy = cos(y)
+    val sz = sin(z)
+    val cz = cos(z)
+    val first = GuardianVector(cy * cz, sx * sy * cz - cx * sz, cx * sy * cz + sx * sz)
+    val second = GuardianVector(cy * sz, sx * sy * sz + cx * cz, cx * sy * sz - sx * cz)
+    val third = GuardianVector(-sy, sx * cy, cx * cy)
+    val offset = GuardianVector(c.x - first.dot(c), c.y - second.dot(c), c.z - third.dot(c))
+    return vertices.map { p ->
+        GuardianVector(first.dot(p) + offset.x, second.dot(p) + offset.y, third.dot(p) + offset.z)
+    }
+}
+
+internal fun <T : Any> ConfigurationRecord.optional(field: SchemaField<T>): T? = when (val member = find(field)) {
+    is Presence.Present -> member.value
+    Presence.Missing -> null
+}

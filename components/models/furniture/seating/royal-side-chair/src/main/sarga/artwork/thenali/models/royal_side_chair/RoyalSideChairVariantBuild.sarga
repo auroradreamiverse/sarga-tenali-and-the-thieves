@@ -1,0 +1,55 @@
+package artwork.thenali.models.royal_side_chair
+
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
+import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+
+/**
+ * Build exactly one owned chair from its admitted variant record. The
+ * verified saved materials and shared family settings come from the caller.
+ * Preserve the original construction order from the base frame to the apron.
+ */
+internal suspend fun BlenderArtwork.buildRoyalSideChairVariant(
+    variant: SideChairVariant,
+    values: ConfigurationRecord,
+    fields: RoyalSideChairVariantValues,
+    root: OwnedCollectionRef,
+    materials: Map<String, ArtworkMaterial>,
+    resolution: ConfigurationRecord,
+    resolutionKeys: RoyalSideChairResolution,
+    giltRegion: ConfigurationRecord,
+    giltKeys: RoyalSideChairGiltRegion,
+    silkRegion: ConfigurationRecord,
+    silkKeys: RoyalSideChairSilkRegion,
+    role: (String) -> CollectionFamilyRole,
+) {
+    val gilt = materials.getValue("gilt")
+    val silk = materials.getValue("silk")
+    val bevelSegments = resolution.get(resolutionKeys.bevel)
+    val curveResolution = resolution.get(resolutionKeys.curve)
+
+    val frame = RoyalSideChairFrame(values, fields.frame)
+    val upholstery = RoyalSideChairUpholstery(values, fields.upholstery) { DescriptorRowAccess.check(measurements) }
+    val fabric = RoyalSideChairCloth(this, upholstery, root, silk, variant, silkRegion, silkKeys, role)
+    val stock = RoyalSideChairNativeFrame(this, frame, root, gilt, silk, fabric, giltRegion, giltKeys, bevelSegments, role)
+    val feet = RoyalSideChairFeet(this, values, fields.feet, resolution, resolutionKeys, root, gilt, role)
+
+    stock.railsAndDeck()
+    feet.build()
+    stock.cornersAndBack()
+    fabric.buildSeat(frame, Math.toIntExact(bevelSegments), curveResolution)
+
+    val ornaments = RoyalSideChairDecoration(this, root, materials, resolution, resolutionKeys, role)
+    val jewels = RoyalSideChairJewels(this, root, materials, ornaments, values, fields.jewels, role)
+    val relief = RoyalSideChairSourceReliefs(this, values, fields.reliefs, frame, root, gilt, giltRegion, giltKeys, role)
+    val trim = RoyalSideChairMouldings(this, frame, variant, ornaments, jewels, relief, values, fields.moulding)
+    val arms = RoyalSideChairArms(this, values.get(fields.upholstery.arms), fields.upholstery.armKeys,
+        frame, variant, root, gilt, fabric, ornaments, resolution, resolutionKeys, giltRegion, giltKeys, role)
+
+    trim.back()
+    arms.build(jewels.flowerHeart, jewels::armRuby)
+    trim.apron()
+}

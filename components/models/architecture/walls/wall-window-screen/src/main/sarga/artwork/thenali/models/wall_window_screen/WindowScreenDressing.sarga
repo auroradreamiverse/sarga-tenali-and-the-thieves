@@ -1,0 +1,197 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.abs
+
+private fun native(value: Double) = value.toFloat().toDouble()
+private fun Vec3.stored() = Vec3(native(x), native(y), native(z))
+
+/** Shared dimensions carried from the central field into both end-pier constructions. */
+internal data class ScreenDressingContext(
+    val panels: ScreenPoint,
+    val central: ScreenPoint,
+    val body: ScreenPoint,
+    val lowerBand: ScreenPoint,
+    val upperBand: ScreenPoint?,
+    val foot: Double,
+    val lowerGoldClearance: Double,
+    val fallbackCap: Double,
+    val crown: Int,
+)
+
+/**
+ * The source builds the central bands and crown before the end piers so the
+ * clerestory caps can align their true cross sections to the existing crown.
+ */
+internal class WindowScreenDressing(
+    val decoration: WindowScreenDecoration,
+    val structure: WindowScreenStructuralFields,
+) {
+    val base = decoration.base
+    val values = base.values
+    val variant = base.variant
+    val corner = decoration.fields
+    val geom = decoration.details
+    val detail = decoration.detail
+    val front = base.frameFront
+    val frameWidth = base.frame.x
+    val bodyX = base.bodyCentre
+    val stoneDepth = detail.metres(geom.stoneProjection)
+    val capOverhang = decoration.length(structure.capOverhang)
+    val width = decoration.length(structure.pierWidth)
+    val cornice = values[structure.cornices[variant]].value.screenPoint()
+    val cladPiers = decoration.style.get(decoration.styleFields.outerJambs)
+    val crownMaterial = values[structure.crownMaterials[variant]].value
+    val stoneArris = decoration.frameArris
+    val bandStyle = decoration.style.get(decoration.styleFields.bandStyle)
+    val capSection = values[structure.capProfiles[variant]].value.map { it.screenPoint() }
+    val inner = values[structure.innerReturn].value
+    val innerFields = structure.innerFields
+    val outer = values[structure.outerReturn].value
+    val outerFields = structure.outerFields
+    val lowerMoulding = values[corner.mouldingLower].value.map { it.screenPoint() }
+    val upperMoulding = values[corner.mouldingUpper].value.map { it.screenPoint() }
+
+    /** Emit each original corner and structural part before the final mount and clearance stages. */
+    fun ordered(): List<ScreenDecorativePart> {
+        decoration.cornerPlaques()
+        val central = mainField()
+        if (decoration.style.get(decoration.styleFields.corbels)) for (side in listOf(-1, 1)) decoration.corbel(side)
+        if (cladPiers) {
+            val pierSet = values[structure.piers[variant]].value
+            val pair = structure.pierFields
+            endPier(-1, pierSet.get(pair.left), pair.pierFields, central)
+            endPier(1, pierSet.get(pair.right), pair.pierFields, central)
+        }
+        require(decoration.parts.map { it.name }.toSet().size == decoration.parts.size) {
+            "The measured window part names must be distinct."
+        }
+        return decoration.parts
+    }
+
+    private fun mainField(): ScreenDressingContext = with(decoration) {
+        val fields = structure.verticalFields
+        val row = values[structure.vertical[variant]].value
+        val body = row.get(fields.body).screenPoint()
+        val foot = row.metres(fields.foot)
+        val bands = row.get(fields.bands)
+        val lower = bands.get(fields.bandFields.bottom).screenPoint()
+        val upper = bands.optionalField(fields.bandFields.top)?.screenPoint()
+        val inset = if (cladPiers) width else 0.0
+        val central = ScreenPoint(bodyX - frameWidth / 2.0 + inset, bodyX + frameWidth / 2.0 - inset)
+        val supports = if (variant == ScreenVariant.Clerestory) {
+            ScreenPoint(values[structure.leftShaft].value[1].inMeters(), values[structure.rightShaft].value[0].inMeters())
+        } else central
+        val panels = when (variant) {
+            ScreenVariant.Upper -> values[structure.upperFrieze].value.screenPoint()
+            ScreenVariant.Clerestory -> ScreenPoint(central.x, inner.metres(innerFields.fieldX))
+            ScreenVariant.Lower -> central
+        }
+
+        val upperGold = if (variant == ScreenVariant.Clerestory) upperMoulding.maxOf { it.z } else 2 * beadRadius
+        val lowerGold = if (variant == ScreenVariant.Clerestory) lowerMoulding.minOf { it.z } else -2 * beadRadius
+        val supportBottom = lower.z + upperGold
+        profile("bottom_band_support_moulding", supports.x, supports.z,
+            listOf(ScreenPoint(0.0, body.z), ScreenPoint(front, body.z),
+                ScreenPoint(front - stoneDepth, body.z - detail.metres(geom.bottomDrop)),
+                ScreenPoint(front - stoneDepth, supportBottom), ScreenPoint(0.0, supportBottom)), screenWallStone)
+        band(ScreenBand("bottom_floral_band", central.x, central.z, front - blueThickness, lower.x, lower.z))
+
+        val footTop = lower.x + lowerGold
+        val overhang = length(base.fields.overhang)
+        profile("bottom_stone_foot", central.x - overhang, central.z + overhang,
+            listOf(ScreenPoint(0.0, foot), ScreenPoint(front - stoneDepth, foot),
+                ScreenPoint(front - stoneDepth, footTop), ScreenPoint(0.0, footTop)), screenWallStone)
+
+        var crownBase = body.x
+        if (style.get(styleFields.topBand)) {
+            val (bottom, top) = requireNotNull(upper)
+            val supportTop = bottom + lowerGold
+            val rise = supportTop - crownBase
+            val (start, end) = detail.get(geom.topRise).scalarPoint()
+            profile("top_band_support_moulding", supports.x, supports.z,
+                listOf(ScreenPoint(0.0, crownBase), ScreenPoint(front, crownBase),
+                    ScreenPoint(front - stoneDepth, crownBase + rise * start),
+                    ScreenPoint(front - stoneDepth, crownBase + rise * end),
+                    ScreenPoint(front - detail.metres(geom.topProjection), supportTop),
+                    ScreenPoint(0.0, supportTop)), screenWallStone)
+            band(ScreenBand("top_floral_band", panels.x, panels.z, front - blueThickness, bottom, top))
+            crownBase = top + beadRadius * 2.0
+        }
+        val span = if (cladPiers && variant != ScreenVariant.Upper)
+            ScreenPoint(central.x + capOverhang, central.z - capOverhang) else cornice
+        val crown = profile("crowning_stone_cornice", span.x, span.z,
+            values[structure.crownProfiles[variant]].value.map { ScreenPoint(it[0].inMeters(), crownBase + it[1].inMeters()) },
+            crownMaterial)
+        if (variant == ScreenVariant.Clerestory) {
+            val y = inner.metres(innerFields.frontY)
+            val back = inner.metres(innerFields.backY)
+            val delta = inner.metres(innerFields.backX) - inner.metres(innerFields.frontX)
+            val maximum = parts[crown].mesh.vertices.maxOf { native(it.x) }
+            alter(crown) { p ->
+                val t = ((p.y - y) / (back - y)).coerceIn(0.0, 1.0)
+                val x = if (abs(p.x - maximum) < 1e-5) maxOf(p.x, central.z - capOverhang + delta * t + base.epsilon) else p.x
+                Vec3(x, p.y, p.z)
+            }
+        }
+        if (style.get(styleFields.topBand) && variant != ScreenVariant.Upper) {
+            val bottom = requireNotNull(upper).x
+            profile("top_gilt_moulding", supports.x, supports.z,
+                detail.get(geom.topGilt).map { ScreenPoint(front + it[0].inMeters(), bottom + it[1].inMeters()) }, screenGilt)
+        }
+        ScreenDressingContext(panels, central, body, lower, upper, foot, lowerGold, row.metres(fields.capTop), crown)
+    }
+
+    /** Blender stores each edited vertex at Float32 precision before any later geometry pass reads it. */
+    fun alter(index: Int, update: (Vec3) -> Vec3) {
+        val part = decoration.parts[index]
+        decoration.parts[index] = part.copy(mesh = part.mesh.copy(vertices = part.mesh.vertices.map { update(it.stored()).stored() }))
+    }
+
+    /** Fit the crown to the actual tapered inner edge of the finished positive-X cap. */
+    fun matchCrownToCap(crown: Int, cap: Int) {
+        val capMesh = decoration.parts[cap].mesh
+        val edges = capMesh.faces.flatMap { face ->
+            face.indices.map { index ->
+                val a = face[index]
+                val b = face[(index + 1) % face.size]
+                minOf(a, b) to maxOf(a, b)
+            }
+        }.distinct()
+        val part = decoration.parts[crown]
+        val half = part.mesh.vertices.size / 2
+        val fitted = part.mesh.vertices.mapIndexed { index, vertex ->
+            val p = vertex.stored()
+            if (index < half) return@mapIndexed p
+            var minimum: Double? = null
+            for ((start, end) in edges) {
+                val a = capMesh.vertices[start]
+                val b = capMesh.vertices[end]
+                if (p.y < minOf(a.y, b.y) - 1e-8 || p.y > maxOf(a.y, b.y) + 1e-8) continue
+                val x = if (abs(b.y - a.y) < 1e-8) minOf(a.x, b.x)
+                    else a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)
+                minimum = minimum?.let { minOf(it, x) } ?: x
+            }
+            Vec3(native(minimum?.let { maxOf(p.x, it + base.epsilon) } ?: p.x), p.y, p.z)
+        }
+        decoration.parts[crown] = part.copy(mesh = part.mesh.copy(vertices = fitted))
+    }
+
+    /** Read a source end motif's exact declared profile or its defined middle-lotus reference. */
+    fun endBand(pier: ConfigurationRecord, fields: ScreenEndPier, top: Boolean): ScreenEndBand {
+        val row = pier.get(fields.ornaments)
+        val owner = fields.ornamentFields
+        val ornament = owner.ornamentFields
+        val motifs = row.get(if (top) owner.top else owner.bottom).map { record ->
+            val reference = record.optionalField(ornament.reference)
+            val (source, profile) = when (reference) {
+                "measured_middle_lotus_profile" -> values[decoration.carvings.middleLotus].value to decoration.carvings.fields
+                null -> record.get(ornament.profile) to ornament.profileFields
+                else -> error("Unknown measured end-band profile: $reference")
+            }
+            ScreenEndOrnament(record.get(ornament.name), source, profile, record.get(ornament.bounds), ornament.boundsFields)
+        }
+        return ScreenEndBand(motifs, decoration.length(structure.endFrameWidth), decoration.length(structure.endFrameProjection))
+    }
+}

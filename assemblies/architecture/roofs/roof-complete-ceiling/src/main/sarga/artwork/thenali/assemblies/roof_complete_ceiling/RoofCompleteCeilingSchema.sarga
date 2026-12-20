@@ -1,0 +1,74 @@
+package artwork.thenali.assemblies.roof_complete_ceiling
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val metres = LengthType(LengthUnit.METRE, PrecisionPolicy(conversion = PrecisionConversion.AllowRounding))
+
+/** Preserve the court-space ceiling offset, exact saved children and the original geometry counts. */
+class RoofCompleteCeilingSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val counts = scope("values.geometry.counts")
+    private val bindingType = RecordType(CeilingSource::class)
+    private val instanceType = RecordType(CeilingInstance::class)
+    private val referenceType = RecordType(CeilingReference::class)
+
+    val name = values.required("name", StringType(1L))
+    val entity = values.required("entity_id", StringType(1L))
+    val bindings = values.required("input_bindings", ListType(bindingType, minimum = 5L, maximum = 5L))
+    val bindingKeys get() = bindingType.schema
+    val instances = values.required("instances", ListType(instanceType, minimum = 9L, maximum = 9L))
+    val instanceKeys get() = instanceType.schema
+    val references = values.required("source_references", ListType(referenceType, minimum = 5L, maximum = 5L))
+    val referenceKeys get() = referenceType.schema
+    val courtPosition = values.required("court_position_xyz_m", ListType(metres, minimum = 3L, maximum = 3L))
+    val bounds = values.required("bounds_world_xyz_m", ListType(ListType(metres, minimum = 2L, maximum = 2L), minimum = 3L, maximum = 3L))
+    val boundsTolerance = values.required("bounds_tolerance_m", metres)
+    val geometryChildren = counts.required("geometry_child_instances_total", IntegerType())
+    val railBackings = counts.required("leaf_joint_blocks_integral_to_rails", IntegerType())
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata("numeric_conventions", "saved_child_bundle_loading")
+        scope("values.geometry").metadata("role", "frame", "bounds_m", "bounds_xyz_m", "court_position_xyz_m", "court_rotation_xyz_deg", "instances", "contacts", "ownership")
+        counts.metadata(
+            "framed_bays", "longitudinal_beam_segments", "transverse_beams", "blue_panels", "wide_red_panels", "narrow_red_panels", "painted_panels_total",
+        )
+        constructionValues("values")
+    }
+}
+
+/** A single reviewed saved collection retains its declared port, producer, revision and entity. */
+class CeilingSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+}
+
+/** The authored image pin is checked as an ordinary resource before native composition. */
+class CeilingReference : ConfigurationSchema() {
+    val path = required("path", StringType(1L))
+    val digest = required("sha256", StringType(64L, 64L))
+}
+
+/** Store a rigid copy's position, XYZ angles and unchanged native scale in the source numeric units. */
+class CeilingInstance : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val position = required("position_xyz_m", ListType(metres, minimum = 3L, maximum = 3L))
+    val rotation = required("rotation_xyz_deg", ListType(AngleType(AngleUnit.DEGREE,
+        PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)), minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L))
+}

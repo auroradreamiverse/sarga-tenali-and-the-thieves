@@ -1,0 +1,72 @@
+package artwork.thenali.assemblies.entry_wall
+
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedCollectionSources
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.BlenderArtworkAssets
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ObservedRecordDescriptor
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.SourceMeasurementView
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.StoredParameterViewSpec
+import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
+
+/**
+ * Compare the reviewed front or rear source interfaces before laying out any
+ * objects. These reads use the original metadata in the exact saved children.
+ */
+internal class EntryWallInterfaces(
+    values: Measurements,
+    private val schema: EntryWallSchema,
+    private val assets: BlenderArtworkAssets,
+    private val sources: SavedCollectionSources,
+) {
+    private val parameters = MetadataKey.text("aurora_parameters_json")
+    private val selection = values.selection()
+
+    /** Confirm exact opening registration, civil pilaster centres and the selected whole mural width. */
+    fun requireMatching(variant: SourceMeasurementView<*>, windows: List<ConfigurationRecord>,
+        murals: List<ConfigurationRecord>, friezes: List<ConfigurationRecord>) {
+        val fields = schema.projection.fields
+        val keys = fields.instanceKeys
+        val shellInput = variant[fields.shellInput]
+        val trimInput = variant[fields.trimInput]
+        val shell = stored(shellInput, schema.shell)
+        val trim = stored(trimInput, schema.trim)
+        val sf = schema.shell.fields
+        val tf = schema.trim.fields
+        val openings = shell[sf.openings.getValue(variant[fields.shellVariant])]
+        val openingKeys = sf.openingKeys
+        require(openings.count == variant[fields.windowCount] && windows.size.toLong() == variant[fields.windowCount]) {
+            "The actual shell slot count differs from the original saved windows."
+        }
+        for ((opening, window) in openings.zip(windows)) {
+            require(opening.get(openingKeys.input) == window.get(keys.input) &&
+                opening.get(openingKeys.centre).map { it.inMeters() } == window.get(keys.translation).map { it.inMeters() }) {
+                "The saved shell and window registration differ from the original."
+            }
+        }
+
+        // A variant-specific centre list takes precedence over the shared
+        // list, including rear walls with a different furniture reservation.
+        val civilOverride = sf.overrides.getValue(shellInput.removeSuffix("_shell"))
+        val trimOverride = tf.overrides.getValue(trimInput.removeSuffix("_trim"))
+        val civilCentres = if (shell.has(civilOverride)) shell[civilOverride] else shell[sf.pilasters]
+        val trimCentres = if (trim.has(trimOverride)) trim[trimOverride] else trim[tf.pilasters]
+        require(civilCentres.map { it.inMeters() } == trimCentres.map { it.inMeters() }) {
+            "The decorative trim does not meet the saved civil pilaster registration."
+        }
+
+        val muralInput = variant.valueOr(fields.muralInput, "mural_panel") ?: "mural_panel"
+        val mural = stored(muralInput, schema.mural)
+        val mf = schema.mural.fields
+        val width = if (muralInput == "rear_mural_panel") mural[mf.rearWidth] else mural[mf.frontWidth]
+        require(width.inMeters() == variant[fields.muralWidth].inMeters() &&
+            murals.size.toLong() == variant[fields.muralCount] && friezes.size.toLong() == variant[fields.friezeCount]) {
+            "The whole painting or frieze count differs from the authored selection."
+        }
+    }
+
+    /** Project only the authored fields needed by the interface check. */
+    private fun <S : ConfigurationSchema> stored(key: String, projection: ObservedRecordDescriptor<S>) =
+        assets.parameters(sources[key], StoredParameterViewSpec(parameters, projection.schemaRef, selection, projection.policy))
+}

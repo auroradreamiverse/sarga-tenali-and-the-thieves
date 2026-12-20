@@ -1,0 +1,460 @@
+package artwork.thenali.models.lamps
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptPlan
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptValue
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
+import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+private data class LampReliefLayer(
+    val width: Double,
+    val length: Double,
+    val depth: Double,
+    val start: Double,
+    val angle: Double,
+    val guideRadius: Double,
+)
+
+private data class LampReliefGuide(val point: Vec3, val outward: Vec3)
+
+private data class LampReliefParts(
+    val recessShape: LampReliefLayer,
+    val raisedShape: LampReliefLayer,
+    val recess: ArtworkObject,
+    val raised: ArtworkObject,
+    val border: ArtworkObject,
+)
+
+private data class LampCrownPart(val body: ArtworkObject, val shape: LampReliefLayer)
+
+/**
+ * The lotus relief follows the evaluated carrier and outward-facing triangles
+ * of the raised leaf. The free crown uses its own measured radial section.
+ */
+internal class CourtLampRelief(
+    private val art: BlenderArtwork,
+    private val schema: CourtLampMeasurements,
+    private val output: CourtLampOutput,
+    private val native: CourtLampNativeParts,
+) {
+    private val measurements = art.measurements
+    private val craft = measurements[schema.lotusCraft].value
+    private val fields = schema.lotusCraftFields
+    private val resolution = measurements[schema.resolution].value
+    private val samples = Math.toIntExact(resolution.get(schema.resolutionFields.leafAlong))
+    private val curveResolution = resolution.get(schema.resolutionFields.curveResolution)
+
+    private val axis = Vec3(0.0, 0.0, 1.0)
+    private val wavePower = craft.get(fields.sourceHelperWidthPower).value
+    private val baseTipPower = craft.get(fields.baseWidthTPower).value
+    private val baseShoulderPower = craft.get(fields.baseWidthOneMinusTPower).value
+    private val basePeak = baseTipPower / (baseTipPower + baseShoulderPower)
+    private val basePeakShape = basePeak.pow(baseTipPower) * (1.0 - basePeak).pow(baseShoulderPower)
+
+    /**
+     * Make each recess, convex raised leaf and closed inset bead in the order
+     * used by the source. Reuse an evaluated carrier snapshot within each batch.
+     */
+    suspend fun band(band: CourtLampReliefBand) {
+        val length = band.top - band.bottom
+        val width = 2.0 * PI * band.guideRadius / band.count * band.widthToPitch
+        val raisedLength = length * craft.get(fields.innerLeafLengthRatio).value
+        val raisedWidth = width * craft.get(fields.innerLeafWidthRatio).value
+        val projectedDistance = maxOf(craft.get(fields.projectionDistanceM).inMeters(), 3.0 * band.guideRadius)
+        val embed = craft.get(fields.surfaceEmbedM).inMeters()
+        val roundedPower = craft.get(fields.roundedSectionPower).value
+        val borderRadius = craft.get(fields.outlineRadiusM).inMeters()
+        val borderEmbed = craft.get(fields.outlineEmbedM).inMeters()
+        val outwardMinimum = craft.get(fields.outlineFrontNormalMinimumDot).value
+        val isBase = band.prefix.startsWith("base.")
+        val carrierId = "${output.identity}.${band.carrierRole}"
+
+        for (ordinals in (0 until Math.toIntExact(band.count)).chunked(4)) {
+            val parts = ordinals.map { index ->
+                val angle = 2.0 * PI * index / band.count
+                val prefix = "${band.prefix}.${lampOrdinal(index)}"
+                val recess = LampReliefLayer(width, length, craft.get(fields.outerLeafDepthM).inMeters(),
+                    band.bottom, angle, band.guideRadius)
+                val raised = LampReliefLayer(raisedWidth, raisedLength, craft.get(fields.innerLeafDepthM).inMeters(),
+                    band.bottom + (length - raisedLength) / 2.0, angle, band.guideRadius)
+
+                val metadata = roleProperties(
+                    property("actual_craft_owner_surface", NativeMetadataType.Text, constant(carrierId)),
+                    property("actual_petal_repeat_index", NativeMetadataType.Integer, constant(index.toLong())),
+                    property("actual_petal_repeat_count", NativeMetadataType.Integer, constant(band.count)),
+                )
+                val recessBody = native.leaf("$prefix.recess", axis, recess.length, recess.width, recess.depth,
+                    "aged_bronze", metadata)
+                val raisedBody = native.leaf("$prefix.raised", axis, raised.length, raised.width, raised.depth,
+                    "polished_brass", metadata)
+                val border = native.curveMesh("$prefix.outline", "polished_brass", roleProperties(
+                    property("actual_craft_owner_surface", NativeMetadataType.Text, constant("${output.identity}.$prefix.raised")),
+                ))
+                LampReliefParts(recess, raised, recessBody, raisedBody, border)
+            }
+            val bodies = parts.flatMap { listOf(it.recess, it.raised, it.border) }
+
+            art.details.editOwnedGeometry(SpecList.inline(listOf(band.carrier) + bodies)) { plan, origin, targets, coordinates ->
+                require(coordinates == NativeCoordinatePolicy.Metres)
+                val fit = LampReliefPlan(plan, origin, wavePower)
+                val carrierTree = plan.snapshotSurface(origin, targets.first(), world = true)
+                for ((index, part) in parts.withIndex()) {
+                    val recess = targets[1 + index * 3]
+                    val raised = targets[2 + index * 3]
+                    val border = targets[3 + index * 3]
+                    fit.projectLeaf(recess, carrierTree, part.recessShape, projectedDistance, embed, roundedPower,
+                        if (isBase) Triple(baseTipPower, baseShoulderPower, basePeakShape) else null)
+                    plan.finishClosedMesh(origin, recess, native.solidFinish, coordinates)
+                    fit.projectLeaf(raised, carrierTree, part.raisedShape, projectedDistance, embed, roundedPower,
+                        if (isBase) Triple(baseTipPower, baseShoulderPower, basePeakShape) else null)
+                    plan.finishClosedMesh(origin, raised, native.solidFinish, coordinates)
+
+                    // The wire follows the raised front, so the contour is evaluated after its actual close.
+                    val outline = fit.outline(raised, carrierTree, guides(part.raisedShape, isBase),
+                        projectedDistance, outwardMinimum, borderRadius - borderEmbed)
+                    fit.tubeMesh(border, outline, borderRadius, curveResolution)
+                    plan.finishClosedMesh(origin, border, native.solidFinish, coordinates)
+                }
+            }
+
+            bodies.forEach(native::keepFinished)
+        }
+    }
+
+    /**
+     * The crown's two leaves per station use the measured radial spline and
+     * opposing thickness offsets. They are free solids above the chain crown.
+     */
+    suspend fun freeCrownPetals(spec: ConfigurationRecord) {
+        val crown = schema.variantFields.crownPetalFields
+        val axisValues = spec.get(crown.axisXyz)
+        val leafAxis = Vec3(axisValues[0].value, axisValues[1].value, axisValues[2].value)
+        val profile = spec.get(crown.radiusHeightProfileM).map { point ->
+            LampSectionStation(point[0].inMeters(), point[1].inMeters())
+        }
+        val count = Math.toIntExact(spec.get(crown.count))
+        val span = spec.get(crown.heightM).inMeters()
+        val width = spec.get(crown.widthM).inMeters()
+        val bottom = spec.get(crown.bottomZM).inMeters()
+        val guide = spec.get(crown.guideRadiusM).inMeters()
+        val roundedPower = spec.get(crown.roundedSectionPower).value
+        val margin = width * spec.get(crown.marginWidthRatio).value
+        val depths = listOf(spec.get(crown.marginDepthM).inMeters(), spec.get(crown.depthM).inMeters())
+
+        for (ordinals in (0 until count).chunked(4)) {
+            val parts = ordinals.flatMap { index ->
+                val angle = 2.0 * PI * index / count
+                val label = "suspension.crown_petal.${lampOrdinal(index)}"
+                val metadata = roleProperties(
+                    property("actual_free_lotus_petal_index", NativeMetadataType.Integer, constant(index.toLong())),
+                    property("actual_lotus_carrier_entity", NativeMetadataType.Text,
+                        constant("${output.identity}.suspension.complete_lotus_crown")),
+                )
+
+                val recess = native.leaf("$label.recess", leafAxis, span, margin, depths[0], "aged_bronze", metadata)
+                val raised = native.leaf("$label.raised", leafAxis, span, width, depths[1], "polished_brass", metadata)
+                listOf(LampCrownPart(recess, LampReliefLayer(margin, span, depths[0], bottom, angle, guide)),
+                    LampCrownPart(raised, LampReliefLayer(width, span, depths[1], bottom, angle, guide)))
+            }
+            val bodies = parts.map(LampCrownPart::body)
+            art.details.editOwnedGeometry(SpecList.inline(bodies)) { plan, origin, targets, coordinates ->
+                require(coordinates == NativeCoordinatePolicy.Metres)
+                val fit = LampReliefPlan(plan, origin, wavePower)
+                val ranges = fit.radialSection(profile)
+                for ((target, part) in targets.zip(parts)) {
+                    fit.freeLeaf(target, part.shape, ranges, profile.first(), profile.last(), roundedPower)
+                    plan.finishClosedMesh(origin, target, native.solidFinish, coordinates)
+                }
+            }
+            bodies.forEach(native::keepFinished)
+        }
+    }
+
+    /** Follow each inset edge from its clipped tip around to the opposite edge. */
+    private fun guides(leaf: LampReliefLayer, base: Boolean): List<LampReliefGuide> {
+        val clip = craft.get(fields.outlineTClip).value
+        val inset = craft.get(fields.outlineEdgeInsetRatio).value
+        return buildList {
+            for (side in listOf(-1, 1)) for (index in 0..samples) {
+                val fraction = if (side == -1) index.toDouble() / samples else 1.0 - index.toDouble() / samples
+                val t = clip + (1.0 - 2.0 * clip) * fraction
+                val shape = if (base) t.pow(baseTipPower) * (1.0 - t).pow(baseShoulderPower) / basePeakShape else sin(PI * t).pow(wavePower)
+                val theta = leaf.angle + side * leaf.width / 2.0 * shape * inset / leaf.guideRadius
+                val radial = Vec3(cos(theta), sin(theta), 0.0)
+                add(LampReliefGuide(Vec3(leaf.guideRadius * radial.x, leaf.guideRadius * radial.y, leaf.start + leaf.length * t), radial))
+            }
+        }
+    }
+}
+
+/**
+ * Applies the original leaf equations to the stored native Float32 coordinates.
+ * Ray hits, nearest-face hits and BMesh writes belong to the same Blender plan.
+ */
+private class LampReliefPlan(
+    private val plan: BlenderScriptPlan.Builder,
+    private val origin: BlenderScriptOrigin,
+    private val wavePower: Double,
+) {
+    private val api = LampNativeCalls(plan, origin)
+
+    /** Project both sides to the same surface, with relief on the front and embedding on the back. */
+    fun projectLeaf(target: BlenderScriptRef<BlenderScriptValue.Object>, carrier: BlenderScriptRef<BlenderScriptValue.Surface>,
+        spec: LampReliefLayer, distance: Double, embed: Double, roundedPower: Double, baseShape: Triple<Double, Double, Double>?) {
+        val mesh = api.read(target, "data")
+        plan.forEachApi(origin, api.read(mesh, "vertices")) { vertex ->
+            val position = api.read(vertex, "co")
+            val x = api.read(position, "x")
+            val height = api.read(position, "z")
+            val t = clampedHeight(height, spec.length)
+            val sinT = api.builtin(BlenderScriptApiBuiltin.Sin, api.ref(scale(t, PI)))
+            val across = sectionAcross(x, sinT, spec.width)
+            val guideX = if (baseShape == null) x else {
+                val left = pow(t, baseShape.first)
+                val right = pow(subtract(1.0, t), baseShape.second)
+                val shape = divide(multiply(left, right), baseShape.third)
+                divide(multiply(scale(across, spec.width), shape), 2.0)
+            }
+
+            val theta = add(divide(guideX, spec.guideRadius), spec.angle)
+            val cosTheta = api.builtin(BlenderScriptApiBuiltin.Cos, api.ref(theta))
+            val sinTheta = api.builtin(BlenderScriptApiBuiltin.Sin, api.ref(theta))
+            val outward = api.vector(api.ref(cosTheta), api.ref(sinTheta), api.number(0.0))
+            val guide = api.vector(api.ref(scale(cosTheta, spec.guideRadius)), api.ref(scale(sinTheta, spec.guideRadius)),
+                api.ref(add(height, spec.start)))
+            val hit = ray(carrier, guide, outward, distance)
+
+            val offset = api.builtin(BlenderScriptApiBuiltin.List, api.tuple(api.number(-embed)))
+            plan.whenApi(origin, api.call(api.read(position, "y"), "__lt__", api.number(0.0))) {
+                val front = multiply(sinT, sectionFalloff(across, roundedPower))
+                api.set(offset, api.integer(0L), api.ref(add(scale(front, spec.depth + embed), -embed)))
+            }
+            val point = api.get(hit, api.integer(0L))
+            val normal = api.call(api.get(hit, api.integer(1L)), "normalized")
+            val shift = api.call(normal, "__mul__", api.ref(api.get(offset, api.integer(0L))))
+            api.write(vertex, "co", api.ref(api.call(point, "__add__", api.ref(shift))))
+        }
+        api.call(mesh, "update")
+    }
+
+    /** Collect profile intervals once, preserving the original first bracketing interval. */
+    fun radialSection(profile: List<LampSectionStation>): BlenderScriptRef<*> =
+        api.builtin(BlenderScriptApiBuiltin.List, api.sequence(profile.zipWithNext().map { (a, b) ->
+            api.tuple(api.number(a.radius), api.number(a.height), api.number(b.radius), api.number(b.height))
+        }))
+
+    /** Shape the freestanding crown leaves without casting against a carrier. */
+    fun freeLeaf(target: BlenderScriptRef<BlenderScriptValue.Object>, spec: LampReliefLayer,
+        ranges: BlenderScriptRef<*>, first: LampSectionStation, last: LampSectionStation, roundedPower: Double) {
+        val mesh = api.read(target, "data")
+        plan.forEachApi(origin, api.read(mesh, "vertices")) { vertex ->
+            val position = api.read(vertex, "co")
+            val x = api.read(position, "x")
+            val height = api.read(position, "z")
+            val t = clampedHeight(height, spec.length)
+            val sinT = api.builtin(BlenderScriptApiBuiltin.Sin, api.ref(scale(t, PI)))
+            val across = sectionAcross(x, sinT, spec.width)
+            val thickness = multiply(scale(sinT, spec.depth), sectionFalloff(across, roundedPower))
+            val radius = radiusAt(ranges, height, first, last)
+            val shift = api.builtin(BlenderScriptApiBuiltin.List, api.tuple(api.ref(scale(thickness, -1.0))))
+            plan.whenApi(origin, api.call(api.read(position, "y"), "__lt__", api.number(0.0))) {
+                api.set(shift, api.integer(0L), api.ref(thickness))
+            }
+            val placedRadius = add(radius, api.get(shift, api.integer(0L)))
+            val theta = add(divide(x, spec.guideRadius), spec.angle)
+            val cosTheta = api.builtin(BlenderScriptApiBuiltin.Cos, api.ref(theta))
+            val sinTheta = api.builtin(BlenderScriptApiBuiltin.Sin, api.ref(theta))
+            api.write(vertex, "co", api.tuple(api.ref(multiply(placedRadius, cosTheta)), api.ref(multiply(placedRadius, sinTheta)),
+                api.ref(add(height, spec.start))))
+        }
+        api.call(mesh, "update")
+    }
+
+    /** Evaluate the nearest portion of the raised leaf's actual outward-facing triangulation. */
+    fun outline(raised: BlenderScriptRef<BlenderScriptValue.Object>, carrier: BlenderScriptRef<BlenderScriptValue.Surface>,
+        guides: List<LampReliefGuide>, distance: Double, normalMinimum: Double, offset: Double): BlenderScriptRef<*> {
+        val raisedTree = outwardTriangles(raised, normalMinimum)
+        val guideRows = api.builtin(BlenderScriptApiBuiltin.List, api.sequence(guides.map { row ->
+            api.tuple(api.number(row.point.x), api.number(row.point.y), api.number(row.point.z),
+                api.number(row.outward.x), api.number(row.outward.y))
+        }))
+        val path = api.builtin(BlenderScriptApiBuiltin.List)
+        plan.forEachApi(origin, guideRows) { sample ->
+            val point = api.vector(*(0L..2L).map { api.ref(api.get(sample, api.integer(it))) }.toTypedArray())
+            val outward = api.vector(api.ref(api.get(sample, api.integer(3L))), api.ref(api.get(sample, api.integer(4L))), api.number(0.0))
+            val carrierHit = ray(carrier, point, outward, distance)
+            val nearest = api.call(raisedTree, "find_nearest", api.ref(api.get(carrierHit, api.integer(0L))))
+            val location = api.get(nearest, api.integer(0L))
+            plan.requireApi(origin, location, "A measured lamp outline missed the raised lotus surface")
+            val normal = api.get(nearest, api.integer(1L))
+            api.call(path, "append", api.ref(api.call(location, "__add__", api.ref(scale(normal, offset)))))
+        }
+        return path
+    }
+
+    /** Convert the fitted native cyclic curve into the reserved editable mesh. */
+    fun tubeMesh(target: BlenderScriptRef<BlenderScriptValue.Object>, path: BlenderScriptRef<*>, radius: Double, resolution: Long) {
+        val context = plan.readApi(origin, api.qualified(BlenderScriptApiModule.Bpy, "context"))
+        val datablocks = plan.readApi(origin, api.qualified(BlenderScriptApiModule.Bpy, "data"))
+        val curves = api.read(datablocks, "curves")
+        val objects = api.read(datablocks, "objects")
+        val meshes = api.read(datablocks, "meshes")
+        val manager = api.builtin(BlenderScriptApiBuiltin.CleanupStack)
+
+        plan.withApiScope(origin, manager) { cleanup ->
+            val curve = api.call(curves, "new", api.text("Sarga fitted outline"), api.text("CURVE"))
+            api.call(cleanup, "callback", api.ref(api.read(curves, "remove")), api.ref(curve))
+            api.write(curve, "dimensions", api.text("3D"))
+            api.write(curve, "resolution_u", api.integer(resolution))
+            api.write(curve, "bevel_depth", api.number(radius))
+            api.write(curve, "bevel_resolution", api.integer(resolution))
+            api.write(curve, "use_fill_caps", api.bool(true))
+            val spline = api.call(api.read(curve, "splines"), "new", api.text("POLY"))
+            val points = api.read(spline, "points")
+            val count = api.call(path, "__len__")
+            api.call(points, "add", api.ref(api.call(count, "__sub__", api.integer(1L))))
+            val indices = api.builtin(BlenderScriptApiBuiltin.Range, api.ref(count))
+            plan.forEachApi(origin, indices) { ordinal ->
+                val index = api.ref(ordinal)
+                val point = api.get(path, index)
+                api.write(api.get(points, index), "co", api.tuple(
+                    api.ref(api.read(point, "x")), api.ref(api.read(point, "y")), api.ref(api.read(point, "z")), api.number(1.0),
+                ))
+            }
+            api.write(spline, "use_cyclic_u", api.bool(true))
+
+            // Scope the live source to the scene used for the native conversion and clean its data in reverse order.
+            val obj = api.call(objects, "new", api.ref(api.read(curve, "name")), api.ref(curve))
+            api.call(cleanup, "callback", api.ref(api.read(objects, "remove")), api.ref(obj),
+                keywords = mapOf("do_unlink" to api.bool(true)))
+            val scene = api.read(context, "scene")
+            api.call(api.read(api.read(scene, "collection"), "objects"), "link", api.ref(obj))
+            val graph = api.call(context, "evaluated_depsgraph_get")
+            val evaluated = api.call(obj, "evaluated_get", api.ref(graph))
+            val derived = api.call(meshes, "new_from_object", api.ref(evaluated),
+                keywords = mapOf("preserve_all_data_layers" to api.bool(true), "depsgraph" to api.ref(graph)))
+            api.call(cleanup, "callback", api.ref(api.read(meshes, "remove")), api.ref(derived))
+
+            val destination = api.read(target, "data")
+            withApiBMesh(origin) { mesh ->
+                api.call(mesh, "from_mesh", api.ref(derived))
+                api.call(mesh, "to_mesh", api.ref(destination))
+            }
+            api.call(destination, "update")
+        }
+    }
+
+    private fun outwardTriangles(target: BlenderScriptRef<BlenderScriptValue.Object>, minimum: Double): BlenderScriptRef<*> {
+        val mesh = api.read(target, "data")
+        api.call(mesh, "calc_loop_triangles")
+        val transform = api.read(target, "matrix_world")
+        val points = api.builtin(BlenderScriptApiBuiltin.List)
+        plan.forEachApi(origin, api.read(mesh, "vertices")) { vertex ->
+            val point = api.call(transform, "__matmul__", api.ref(api.read(vertex, "co")))
+            api.call(points, "append", api.ref(point))
+        }
+
+        val triangles = api.builtin(BlenderScriptApiBuiltin.List)
+        plan.forEachApi(origin, api.read(mesh, "loop_triangles")) { triangle ->
+            val vertices = api.read(triangle, "vertices")
+            var centre = api.vector(Vec3(0.0, 0.0, 0.0))
+            for (index in 0L..2L) {
+                val vertex = api.get(points, api.ref(api.get(vertices, api.integer(index))))
+                centre = add(centre, vertex)
+            }
+            val centroid = divide(centre, 3.0)
+            val radial = api.vector(api.ref(api.read(centroid, "x")), api.ref(api.read(centroid, "y")), api.number(0.0))
+            val alignment = api.call(api.read(triangle, "normal"), "dot", api.ref(api.call(radial, "normalized")))
+            plan.whenApi(origin, api.call(alignment, "__gt__", api.number(minimum))) {
+                val indices = api.builtin(BlenderScriptApiBuiltin.Tuple, api.ref(vertices))
+                api.call(triangles, "append", api.ref(indices))
+            }
+        }
+        plan.requireApi(origin, triangles, "An outline needs outward-facing triangles from the actual raised lotus")
+        val constructor = BlenderScriptApiTarget.Qualified(BlenderScriptApiModule.Mathutils,
+            listOf(BlenderScriptApiName("BVHTree"), BlenderScriptApiName("FromPolygons")), listOf(BlenderScriptApiName("bvhtree")))
+        return plan.callApi(origin, constructor,
+            api.arguments(listOf(api.ref(points), api.ref(triangles)), mapOf("all_triangles" to api.bool(true))))
+    }
+
+    private fun ray(tree: BlenderScriptRef<BlenderScriptValue.Surface>, guide: BlenderScriptRef<*>,
+        outward: BlenderScriptRef<*>, distance: Double): BlenderScriptRef<*> {
+        val normal = api.call(outward, "normalized")
+        val start = add(guide, scale(normal, distance / 2.0))
+        val direction = api.call(normal, "__neg__")
+        val hit = api.call(tree, "ray_cast", api.ref(start), api.ref(direction), api.number(distance))
+        plan.requireApi(origin, api.get(hit, api.integer(0L)), "A measured lotus guide missed the evaluated lamp carrier")
+        return hit
+    }
+
+    private fun clampedHeight(height: BlenderScriptRef<*>, length: Double): BlenderScriptRef<*> {
+        val upper = api.builtin(BlenderScriptApiBuiltin.Min, api.number(1.0), api.ref(divide(height, length)))
+        return api.builtin(BlenderScriptApiBuiltin.Max, api.number(0.0), api.ref(upper))
+    }
+
+    private fun sectionAcross(x: BlenderScriptRef<*>, sinT: BlenderScriptRef<*>, width: Double): BlenderScriptRef<*> {
+        val wave = pow(sinT, wavePower)
+        val result = api.builtin(BlenderScriptApiBuiltin.List, api.tuple(api.number(0.0)))
+        plan.whenApi(origin, api.call(wave, "__gt__", api.number(1e-8))) {
+            api.set(result, api.integer(0L), api.ref(api.call(scale(x, 2.0), "__truediv__", api.ref(scale(wave, width)))))
+        }
+        return api.get(result, api.integer(0L))
+    }
+
+    private fun sectionFalloff(across: BlenderScriptRef<*>, exponent: Double): BlenderScriptRef<*> {
+        val crossSection = subtract(1.0, multiply(across, across))
+        return pow(api.builtin(BlenderScriptApiBuiltin.Max, api.number(0.0), api.ref(crossSection)), exponent)
+    }
+
+    private fun radiusAt(ranges: BlenderScriptRef<*>, z: BlenderScriptRef<*>,
+        first: LampSectionStation, last: LampSectionStation): BlenderScriptRef<*> {
+        val result = api.builtin(BlenderScriptApiBuiltin.List, api.tuple(api.bool(false), api.number(last.radius)))
+        plan.whenApi(origin, api.call(z, "__lt__", api.number(first.height))) {
+            api.set(result, api.integer(1L), api.number(first.radius))
+        }
+        plan.forEachApi(origin, ranges) { interval ->
+            val lower = api.get(interval, api.integer(1L))
+            val upper = api.get(interval, api.integer(3L))
+            val afterLower = api.call(z, "__ge__", api.ref(lower))
+            val beforeUpper = api.call(upper, "__ge__", api.ref(z))
+            val unselected = api.call(api.get(result, api.integer(0L)), "__eq__", api.bool(false))
+            val inRange = api.call(afterLower, "__and__", api.ref(beforeUpper))
+            plan.whenApi(origin, api.call(unselected, "__and__", api.ref(inRange))) {
+                val start = api.get(interval, api.integer(0L))
+                val finish = api.get(interval, api.integer(2L))
+                val radialChange = api.call(finish, "__sub__", api.ref(start))
+                val along = api.call(z, "__sub__", api.ref(lower))
+                val rise = api.call(upper, "__sub__", api.ref(lower))
+                val shift = api.call(multiply(radialChange, along), "__truediv__", api.ref(rise))
+                api.set(result, api.integer(1L), api.ref(add(start, shift)))
+                api.set(result, api.integer(0L), api.bool(true))
+            }
+        }
+        return api.get(result, api.integer(1L))
+    }
+
+    private fun add(a: BlenderScriptRef<*>, b: BlenderScriptRef<*>) = api.call(a, "__add__", api.ref(b))
+    private fun add(a: BlenderScriptRef<*>, b: Double) = api.call(a, "__add__", api.number(b))
+    private fun subtract(a: Double, b: BlenderScriptRef<*>) = add(scale(b, -1.0), a)
+    private fun scale(a: BlenderScriptRef<*>, b: Double) = api.call(a, "__mul__", api.number(b))
+    private fun multiply(a: BlenderScriptRef<*>, b: BlenderScriptRef<*>) = api.call(a, "__mul__", api.ref(b))
+    private fun divide(a: BlenderScriptRef<*>, b: Double) = api.call(a, "__truediv__", api.number(b))
+    private fun pow(a: BlenderScriptRef<*>, b: Double) = api.call(a, "__pow__", api.number(b))
+}

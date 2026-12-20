@@ -1,0 +1,104 @@
+package artwork.thenali.assemblies.entry_door_portal
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ObservedRecordDescriptor
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+internal val portalVariants = listOf("main_closed", "main_open", "rear_closed", "rear_open")
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+private val position = ListType(metres, minimum = 3L, maximum = 3L)
+private val degrees = AngleType(AngleUnit.DEGREE, precision)
+
+/**
+ * The complete original measurement declares the eight saved collection inputs,
+ * the four door states and their shared floor datum. Design notes and calibration
+ * records also remain available in the original construction snapshot.
+ */
+class EntryDoorPortalSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val variantValues = scope("values.variants")
+    private val sourceType = RecordType(PortalSavedSource::class)
+    private val variantType = RecordType(PortalVariant::class)
+
+    val sources = values.required("input_bindings", ListType(sourceType, minimum = 8L, maximum = 8L))
+    val sourceKeys get() = sourceType.schema
+    val variants = portalVariants.associateWith { variantValues.required(it, variantType) }
+    val variantProjection = ObservedRecordDescriptor(PortalVariant::class)
+    val floorContact = values.required("floor_contact_z_m", metres)
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata(
+            "child_rule", "door_floor_clearance_m", "fixed_frame_rule", "hinge_frame_clearance_m",
+            "interface_clearance_m", "main_open_sweep", "origin_xyz_m", "rear_open_sweep",
+            "receiver_installation_rule", "receiver_top_z_m", "slider_seam_clearance_m",
+            "source_artifacts", "source_artifacts_rule", "source_originals",
+        )
+        constructionValues("values")
+    }
+}
+
+/** Bind each child to its exact saved producer and preserve its original reference measurements. */
+class PortalSavedSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+    init {
+        metadata("measurement_id", "parameter_sha256", "semantic_sha256")
+    }
+}
+
+/** Preserve the fixed frame, handed hinge controls, hardware source and complete ordered mounting table. */
+class PortalVariant : ConfigurationSchema() {
+    private val mountType = RecordType(PortalHardwarePlacement::class)
+
+    val state = required("state", StringType(1L))
+    val frameInput = required("frame_input", StringType(1L))
+    val leftLeafInput = required("left_leaf_input", StringType(1L))
+    val rightLeafInput = required("right_leaf_input", StringType(1L))
+    val hardwareInput = required("hardware_input", StringType(1L))
+    val nativePositionType = position
+    val leftHinge = required("left_hinge_xyz_m", position)
+    val rightHinge = required("right_hinge_xyz_m", position)
+    val leftRotation = required("left_leaf_rotation_z_deg", degrees)
+    val rightRotation = required("right_leaf_rotation_z_deg", degrees)
+    val closedOffset = required("closed_leaf_origin_offset_xyz_m", position)
+    val scale = required("scale_xyz", ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L))
+    val mounts = required("hardware_placements", ListType(mountType, minimum = 25L, maximum = 25L))
+    val mountKeys get() = mountType.schema
+
+    init {
+        metadata(
+            "actual_keeper_bore_fit_basis", "bolt_state", "clear_width_height_m",
+            "cross_bolt_retraction_m", "drop_bolt_retraction_m", "leaf_mount_rule",
+            "receiver_floor_installations", "source_geometry_rule", "swing",
+        )
+    }
+}
+
+/** One source hardware member and its authored target, local mount and opening displacement. */
+class PortalHardwarePlacement : ConfigurationSchema() {
+    val entity = required("source_entity_id", StringType(1L))
+    val part = required("source_part", StringType(1L))
+    val attachment = required("attachment", StringType(1L))
+    val sourceMount = required("source_mount_xyz_m", position)
+    val target = required("closed_target_mount_xyz_m", position)
+    val rotation = required("rotation_xyz_deg", ListType(degrees, minimum = 3L, maximum = 3L))
+    val slider = required("open_slider_translation_xyz_m", position)
+
+    init {
+        metadata("profile_kind")
+    }
+}

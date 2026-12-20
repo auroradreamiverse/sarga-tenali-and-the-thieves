@@ -1,0 +1,110 @@
+package artwork.thenali.assemblies.pillar_colonnade
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+private val pair = ListType(metres, minimum = 2L, maximum = 2L)
+private val point = ListType(metres, minimum = 3L, maximum = 3L)
+private val boundsType = ListType(pair, minimum = 3L, maximum = 3L)
+
+/** Describe the complete saved pillar's physical contacts, two placement rows and measured passage reservations. */
+class CourtColonnadeSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val sourceType = RecordType(ColonnadeSource::class)
+    private val occurrenceType = RecordType(ColonnadeOccurrence::class)
+    private val strip = values.scope("public_gallery_strip_contract")
+    private val gallery = values.scope("gallery_clearance_contract")
+    private val gallerySection = RecordType(ColonnadeGallerySection::class)
+    private val envelope = values.scope("source_pillar_bounds_m")
+
+    val sources = values.required("input_bindings", ListType(sourceType, minimum = 1L, maximum = 1L))
+    val sourceKeys get() = sourceType.schema
+    val occurrences = values.required("instances", ListType(occurrenceType, minimum = 1L))
+    val occurrenceKeys get() = occurrenceType.schema
+    val sourceMeshes = values.required("expected_source_mesh_count", IntegerType(minimum = 1L))
+    val pillarCount = values.required("expected_pillar_count", IntegerType(minimum = 1L))
+    val tolerance = values.required("interface_tolerance_m", metres)
+    val sourceFloor = values.required("source_floor_plane_z_m", metres)
+    val sourceCap = values.required("source_cap_plane_z_m", metres)
+    val floor = values.required("floor_z_m", metres)
+    val cap = values.required("cap_contact_z_m", metres)
+    val floorFootprint = values.required("actual_source_floor_contact_size_xy_m", pair)
+    val capFootprint = values.required("actual_source_cap_contact_size_xy_m", pair)
+    val width = envelope.required("width", metres)
+    val depth = envelope.required("depth", metres)
+    val height = envelope.required("height", metres)
+
+    val stripHeight = strip.optional("occupied_height_m", metres)
+    val rowAxes = strip.optional("row_axes_x_m", pair)
+    val perRow = strip.optional("pillars_per_row", IntegerType(minimum = 1L))
+    val stripBounds = strip.optional("strip_bounds_xyz_m", ListType(boundsType, minimum = 1L))
+    val stripWidth = strip.optional("minimum_uninterrupted_width_m", metres)
+    val stripGap = strip.optional("minimum_pillar_to_strip_gap_m", metres)
+
+    val galleryHeight = gallery.optional("occupied_height_reservation_m", metres)
+    val occupied = gallery.optional("source_occupied_sculpture_bounds_xyz_m", ListType(point, minimum = 2L, maximum = 2L))
+    val gallerySections = gallery.optional("sections", ListType(gallerySection, minimum = 1L))
+    val sectionKeys get() = gallerySection.schema
+    val sectionSize = gallery.optional("section_width_depth_m", pair)
+    val galleryGap = gallery.optional("minimum_sculpture_clearance_m", metres)
+    val aisleWidth = gallery.optional("minimum_inboard_circulation_width_m", metres)
+    val aisles = gallery.optional("inboard_aisle_x_ranges_m", ListType(pair, minimum = 0L))
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata(
+            "cap_contact_size_xy_m", "child_scale_policy", "contact_measurement_note", "entity_id",
+            "floor_reservation_size_xy_m", "frame", "name", "placement_interpretation", "source_declared_contact_size_xy_m",
+        )
+        strip.metadata("rule")
+        gallery.metadata("section_count", "wall_inward_projection_limit_m", "minimum_wall_clearance_m", "rule", "inboard_aisle_y_range_m")
+        constructionValues("values")
+    }
+}
+
+/** The saved pillar name, source file and reviewed measurement identify the original opened asset. */
+class ColonnadeSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val measurement = required("measurement_id", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val collection = required("collection_name", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+    val path = required("blend_path", StringType(1L))
+    val parameters = required("parameters_sha256", StringType(64L, 64L))
+
+    init {
+        metadata("data_kind", "multiplicity", "optional", "availability")
+    }
+}
+
+/** Each placement points to the one saved shaft and remains upright with unchanged physical scale. */
+class ColonnadeOccurrence : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val translation = required("translation_xyz_m", point)
+    val rotation = required("rotation_xyz_deg", ListType(AngleType(AngleUnit.DEGREE, precision), minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L))
+}
+
+/** A gallery section reserves its measured box without introducing placeholder geometry. */
+class ColonnadeGallerySection : ConfigurationSchema() {
+    val bounds = required("bounds_xyz_m", boundsType)
+
+    init {
+        metadata("id")
+    }
+}

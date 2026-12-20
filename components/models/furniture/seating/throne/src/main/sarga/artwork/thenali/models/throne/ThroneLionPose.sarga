@@ -1,0 +1,392 @@
+package artwork.thenali.models.throne
+
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+
+internal const val throneFaceCoordinates = "tenali_throne_face_coordinates"
+
+class ThronePrototypeFrame : ConfigurationSchema() {
+    val yMinimum = required("minimum_y_m", throneMetres)
+    val yMaximum = required("maximum_y_m", throneMetres)
+    val zMinimum = required("minimum_z_m", throneMetres)
+    val zMaximum = required("maximum_z_m", throneMetres)
+    val width = optional("half_width_m", throneMetres)
+}
+
+internal class ThroneLionPoseFields(values: SchemaScope) {
+    private val pose = values.scope("lion_pose_geometry")
+    val sideSize = pose.required("side_size_m", throneMetreTriple)
+    val centreSize = pose.required("central_size_m", throneMetreTriple)
+    private val knot = ListType(throneNumber, minimum = 2L, maximum = 2L)
+    val sideZKnots = pose.required("side_z_knots", ListType(knot, minimum = 2L))
+    val centreZKnots = pose.required("central_z_knots", ListType(knot, minimum = 2L))
+    val sideZ = pose.required("side_base_z_m", throneMetres)
+    val centreZ = pose.required("central_base_z_m", throneMetres)
+    val sideY = pose.required("centre_y_m", throneMetres)
+    val centreY = pose.required("central_centre_y_m", throneMetres)
+    val crownHeight = pose.required("crown_height_m", throneMetres)
+    val crownLeafLength = pose.required("crown_leaf_length_m", throneMetres)
+    val crownLeafWidth = pose.required("crown_leaf_width_m", throneMetres)
+    val crownLeafDepth = pose.required("crown_leaf_depth_m", throneMetres)
+    val crownRubyRadius = pose.required("crown_ruby_radius_m", throneMetres)
+    val collarRadius = pose.required("collar_emerald_radius_m", throneMetres)
+    val centralPawSpread = pose.required("central_forepaw_spread_m", throneMetres)
+    val forward = pose.required("prototype_forward_sign", throneNumber)
+    val headSize = pose.required("head_size_m", throneMetreTriple)
+    val sideMetricX = pose.required("side_prototype_metric_scale_x", throneNumber)
+    val crownMaterial = pose.required("crown_gem_material", StringType(1L))
+    val armCentre = pose.required("arm_head_centre_x_m", throneMetres)
+    private val frames = pose.scope("prototype_reference_frames")
+    private val frame = RecordType(ThronePrototypeFrame::class)
+    val sideFrame = frames.required("side", frame)
+    val armFrame = frames.required("arm", frame)
+    val centreFrame = frames.required("central", frame)
+    val frameKeys get() = frame.schema
+    private val widths = pose.scope("head_width_factors")
+    val sideHeadWidth = widths.required("side", throneNumber)
+    val centreHeadWidth = widths.required("central", throneNumber)
+    val armHeadWidth = widths.required("arm", throneNumber)
+    private val sides = pose.scope("side_x_by_label_m")
+    val left = sides.required("left", throneMetres)
+    val right = sides.required("right", throneMetres)
+    private val taper = values.scope("anatomical_top_taper")
+    val start = taper.required("start_z_m", throneMetres)
+    val full = taper.required("full_z_m", throneMetres)
+    val drop = taper.required("maximum_drop_m", throneMetres)
+    private val registration = values.scope("contact_landmark_registration")
+    val maximumProjection = registration.required("maximum_surface_projection_m", throneMetres)
+
+    init {
+        pose.metadata("central_support_policy", "prototype_reference_native_sha256", "prototype_reference_z_native_sha256")
+        taper.metadata("policy")
+        registration.metadata("policy")
+    }
+}
+
+internal data class ThroneLionPoseSpec(
+    val size: Vec3,
+    val base: Vec3,
+    val mirror: Boolean,
+    val yMinimum: Double,
+    val yMaximum: Double,
+    val zMinimum: Double,
+    val zMaximum: Double,
+    val halfWidth: Double?,
+    val metricX: Double?,
+    val knots: List<Pair<Double, Double>>,
+)
+
+/** Every output is identified by its real owned mesh and the corresponding published role. */
+internal data class ThroneLionMesh(val role: String, val material: String, val part: ArtworkObject)
+
+/**
+ * The upper forehead field alters only the prototype head parts. The
+ * measured placement then applies to every mesh and associated landmark.
+ * Report coordinates on the actual final triangles before fitting root caps.
+ */
+internal class ThroneLionPose(
+    private val construction: ThroneConstructionAccess,
+    private val fields: ThroneLionPoseFields,
+    private val topology: ThroneAnatomyTriangulation,
+) {
+    private val art get() = construction.art
+    private val stock get() = construction.stock
+    private val values = construction.measurements
+    private val start = values[fields.start].value.inMeters()
+    private val full = values[fields.full].value.inMeters()
+    private val drop = values[fields.drop].value.inMeters()
+    private val maximumProjection = values[fields.maximumProjection].value.inMeters()
+    private val contactKeys = listOf("head_surface_contact_xyz_m", "mane_root_surface_contact_xyz_m",
+        "fang_root_xyz_m", "fang_support_contact_xyz_m", "rear_mane_root_surface_contact_xyz_m")
+
+    fun side(mirror: Boolean): ThroneLionPoseSpec {
+        val x = values[if (mirror) fields.right else fields.left].value.inMeters()
+        val base = Vec3(x, values[fields.sideY].value.inMeters(), values[fields.sideZ].value.inMeters())
+        val knots = values[fields.sideZKnots].value.map { it[0L].value to it[1L].value }
+        return pose(base, vector(values[fields.sideSize].value), mirror, values[fields.sideFrame].value, knots,
+            values[fields.sideMetricX].value.value)
+    }
+
+    fun centre(): ThroneLionPoseSpec {
+        val base = Vec3(0.0, values[fields.centreY].value.inMeters(), values[fields.centreZ].value.inMeters())
+        val knots = values[fields.centreZKnots].value.map { it[0L].value to it[1L].value }
+        return pose(base, vector(values[fields.centreSize].value), false, values[fields.centreFrame].value, knots, null)
+    }
+
+    fun arm(sign: Int, arm: ConfigurationRecord, keys: ThroneArmGeometry): ThroneLionPoseSpec {
+        val size = vector(values[fields.headSize].value)
+        val base = Vec3(sign * values[fields.armCentre].value.inMeters(), arm.get(keys.headY).inMeters(),
+            arm.get(keys.headZ).inMeters() - size.z / 2.0)
+        return pose(base, size, sign > 0, values[fields.armFrame].value, listOf(0.0 to 0.0, 1.0 to 1.0), null)
+    }
+
+    private fun pose(base: Vec3, size: Vec3, mirror: Boolean, frame: ConfigurationRecord, knots: List<Pair<Double, Double>>,
+        metricX: Double?): ThroneLionPoseSpec {
+        val k = fields.frameKeys
+        val minimumY = frame.get(k.yMinimum).inMeters()
+        val maximumY = frame.get(k.yMaximum).inMeters()
+        val minimumZ = frame.get(k.zMinimum).inMeters()
+        val maximumZ = frame.get(k.zMaximum).inMeters()
+        val width = frame.getOrNull(k.width)?.inMeters()
+        require(minimumY < maximumY && minimumZ < maximumZ)
+        require(metricX?.let { it > 0.0 } ?: (width != null && width > 0.0))
+        require(knots.zipWithNext().all { (a, b) -> a.first < b.first })
+        return ThroneLionPoseSpec(size, base, mirror, minimumY, maximumY, minimumZ, maximumZ, width, metricX, knots)
+    }
+
+    /** Tessellate the closed facial surface before the nonlinear upper Z deformation. */
+    suspend fun upper(head: ArtworkObject, parts: List<ArtworkObject>, horizontal: Double, features: List<String>) {
+        native(listOf(head) + parts) { refs ->
+            val owner = refs.first()
+            topology.apply(this, owner, "before_upper_head_Z_field")
+            set(owner, text("actual_closed_csg_triangulated_before_deformation"), bool(true))
+            val matrix = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Diagonal"),
+                arguments(listOf(tuple(number(horizontal), number(1.0), number(1.0), number(1.0)))))
+            for (target in refs) {
+                val data = mesh(target)
+                call(data, "transform", ref(matrix))
+                plan.forEachApi(origin, read(data, "vertices")) { vertex ->
+                    val point = read(vertex, "co")
+                    write(point, "z", ref(upperZ(item(point, 2))))
+                }
+                call(data, "update")
+                transformContacts(target, overwritePrototype = true) { x, y, z -> upperPoint(x, y, z, horizontal) }
+            }
+            transformFeatures(owner, features, prototype = true) { x, y, z -> upperPoint(x, y, z, horizontal) }
+        }
+    }
+
+    /**
+     * The side prototype is authored once, then its actual mesh and
+     * per-part evidence are copied to the second independent occurrence.
+     * The centre and arm prototypes are constructed independently.
+     */
+    suspend fun copySide(part: ThroneLionMesh, rightRole: String): ThroneLionMesh {
+        val result = stock.blankMesh(rightRole, part.material)
+        native(listOf(part.part, result)) { refs ->
+            val source = refs[0]
+            val target = refs[1]
+            copyOwnedMeshContents(source, mesh(target), curve = false)
+            val keys = call(source, "keys")
+            plan.forEachApi(origin, keys) { key ->
+                val allowed = tuple(text("actual_"), text("prototype_"), text("source_"))
+                val prefix = call(key, "startswith", allowed)
+                val landmarks = call(key, "__eq__", text(throneFaceCoordinates))
+                whenApi(origin, call(prefix, "__or__", ref(landmarks))) {
+                    set(target, ref(key), ref(item(source, ref(key))))
+                }
+            }
+        }
+        return ThroneLionMesh(rightRole, part.material, result)
+    }
+
+    /** Apply the measured nonlinear transform before using the final native surface for contact registration. */
+    suspend fun apply(head: ArtworkObject, parts: List<ArtworkObject>, spec: ThroneLionPoseSpec, features: List<String>) {
+        native(listOf(head) + parts) { refs ->
+            val owner = refs.first()
+            for (target in refs) {
+                val data = mesh(target)
+                plan.forEachApi(origin, read(data, "vertices")) { vertex ->
+                    val point = read(vertex, "co")
+                    val changed = place(item(point, 0), item(point, 1), item(point, 2), spec)
+                    write(vertex, "co", ref(changed))
+                }
+                call(data, "update")
+                transformContacts(target, overwritePrototype = false) { x, y, z -> place(x, y, z, spec) }
+            }
+            transformFeatures(owner, features, prototype = false) { x, y, z -> place(x, y, z, spec) }
+            val corrected = call(mesh(owner), "validate", keywords = mapOf("verbose" to bool(false), "clean_customdata" to bool(false)))
+            call(mesh(owner), "update")
+            orientSolid(owner)
+            set(owner, text("actual_final_posed_mesh_validation_corrected"), ref(corrected))
+            set(owner, text("actual_final_posed_closed_positive"), bool(true))
+            ThroneFaceNative(this).updateView()
+            val surface = plan.snapshotSurface(origin, owner, world = true)
+            for (target in refs.drop(1)) registerManeContacts(target, surface)
+        }
+    }
+
+    /** Measure the authored forepaw volumes in the same nonlinear frame as the retained body. */
+    suspend fun annotateBody(body: ArtworkObject, source: ConfigurationRecord, anatomy: ThroneLionAnatomy,
+        spec: ThroneLionPoseSpec, seated: Boolean) {
+        val keys = anatomy.volumeKeys
+        val regions = if (!seated) emptyList() else source.get(anatomy.body).filter { it.get(keys.name).startsWith("forepaw_") }
+        val count = source.get(anatomy.maneLocks).count
+        native(listOf(body)) { refs ->
+            val target = refs.single()
+            val original = list()
+            val posed = list()
+            for (record in regions) {
+                val name = record.get(keys.name)
+                val centre = vector(record.get(keys.centre))
+                val radius = vector(record.get(keys.radii))
+                val angles = record.get(keys.rotation)
+                val degrees = Vec3(angles[0L].value, angles[1L].value, angles[2L].value)
+                val sourceRecord = BlenderScriptApiValue.Dictionary(listOf(
+                    text("name") to text(name),
+                    text("centre") to tuple(number(centre.x), number(centre.y), number(centre.z)),
+                    text("radii") to tuple(number(radius.x), number(radius.y), number(radius.z)),
+                    text("rotation_xyz_deg") to tuple(number(degrees.x), number(degrees.y), number(degrees.z)),
+                ))
+                call(original, "append", sourceRecord)
+                val absolute = vector(centre)
+                val euler = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Euler"),
+                    arguments(listOf(tuple(number(Math.toRadians(degrees.x)), number(Math.toRadians(degrees.y)),
+                        number(Math.toRadians(degrees.z))))))
+                val matrix = call(euler, "to_matrix")
+                val points = ArrayList<BlenderScriptRef<*>>()
+                for (u in listOf(-1, 1)) for (v in listOf(-1, 1)) for (w in listOf(-1, 1)) {
+                    val offset = vector(Vec3(u * radius.x, v * radius.y, w * radius.z))
+                    val local = call(absolute, "__add__", ref(call(matrix, "__matmul__", ref(offset))))
+                    points.add(place(item(local, 0), item(local, 1), item(local, 2), spec))
+                }
+                val low = (0..2).map { axis -> ref(builtin(BlenderScriptApiBuiltin.Min, *points.map { ref(item(it, axis)) }.toTypedArray())) }
+                val high = (0..2).map { axis -> ref(builtin(BlenderScriptApiBuiltin.Max, *points.map { ref(item(it, axis)) }.toTypedArray())) }
+                val measured = BlenderScriptApiValue.Dictionary(listOf(
+                    text("name") to text(name), text("minimum_xyz_m") to tuple(*low.toTypedArray()),
+                    text("maximum_xyz_m") to tuple(*high.toTypedArray()),
+                ))
+                call(posed, "append", measured)
+            }
+            val targetJson = BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.JsonDumps)
+            val sorted = mapOf("sort_keys" to bool(true))
+            val prototype = plan.callApi(origin, targetJson, arguments(listOf(ref(original)), sorted))
+            val actual = plan.callApi(origin, targetJson, arguments(listOf(ref(posed)), sorted))
+            set(target, text("prototype_anatomical_regions_json"), ref(prototype))
+            set(target, text("actual_anatomical_regions_json"), ref(actual))
+            set(target, text("actual_full_seated_anatomy"), bool(seated))
+            set(target, text("actual_source_shaped_mane_lock_count"), integer(count))
+        }
+    }
+
+    private fun ThroneNativeApi.registerManeContacts(target: BlenderScriptRef<*>, surface: BlenderScriptRef<*>) {
+        for (property in listOf("actual_mane_root_surface_contact_xyz_m", "actual_rear_mane_root_surface_contact_xyz_m")) {
+            val key = text(property)
+            val hasPoint = call(target, "__contains__", key)
+            plan.whenApi(origin, hasPoint) {
+                val row = item(target, key)
+                val point = vector(ref(item(row, 0)), ref(item(row, 1)), ref(item(row, 2)))
+                val nearest = call(surface, "find_nearest", ref(point))
+                val contact = item(nearest, 0)
+                val distance = item(nearest, 3)
+                requireApi(origin, contact, "Posed mane landmark requires the actual final head surface")
+                requireApi(origin, call(distance, "__le__", number(maximumProjection)), "Posed mane landmark moved outside its measured contact range")
+                val actual = builtin(BlenderScriptApiBuiltin.List, ref(contact))
+                set(target, key, ref(actual))
+                set(target, text("actual_contact_registration_projection_m"), ref(distance))
+            }
+        }
+    }
+
+    private fun ThroneNativeApi.transformContacts(target: BlenderScriptRef<*>, overwritePrototype: Boolean,
+        change: (BlenderScriptRef<*>, BlenderScriptRef<*>, BlenderScriptRef<*>) -> BlenderScriptRef<*>) {
+        for (property in contactKeys) {
+            val key = text("prototype_$property")
+            val exists = call(target, "__contains__", key)
+            plan.whenApi(origin, exists) {
+                val source = item(target, key)
+                val point = change(item(source, 0), item(source, 1), item(source, 2))
+                val output = builtin(BlenderScriptApiBuiltin.List, ref(point))
+                set(target, if (overwritePrototype) key else text("actual_$property"), ref(output))
+            }
+        }
+    }
+
+    private fun ThroneNativeApi.transformFeatures(target: BlenderScriptRef<*>, labels: List<String>, prototype: Boolean,
+        change: (BlenderScriptRef<*>, BlenderScriptRef<*>, BlenderScriptRef<*>) -> BlenderScriptRef<*>) {
+        val key = text(throneFaceCoordinates)
+        val authored = item(target, key)
+        val rows = list()
+        val next = list()
+        for ((ordinal, label) in labels.withIndex()) {
+            val offset = ordinal * 6
+            val point = change(item(authored, offset), item(authored, offset + 1), item(authored, offset + 2))
+            val surface = change(item(authored, offset + 3), item(authored, offset + 4), item(authored, offset + 5))
+            val nativePoint = builtin(BlenderScriptApiBuiltin.List, ref(point))
+            val nativeSurface = builtin(BlenderScriptApiBuiltin.List, ref(surface))
+            if (prototype) {
+                call(next, "extend", ref(nativePoint))
+                call(next, "extend", ref(nativeSurface))
+            }
+            call(rows, "append", BlenderScriptApiValue.Dictionary(listOf(
+                text("name") to text(label), text("point") to ref(nativePoint), text("surface") to ref(nativeSurface),
+            )))
+        }
+        val value = plan.callApi(origin, BlenderScriptApiTarget.Builtin(BlenderScriptApiBuiltin.JsonDumps),
+            arguments(listOf(ref(rows)), mapOf("sort_keys" to bool(true))))
+        set(target, text(if (prototype) "prototype_feature_landmarks_json" else "actual_feature_landmarks_json"), ref(value))
+        if (prototype) set(target, key, ref(next)) else plan.deleteApi(origin, BlenderScriptApiTarget.Item(target, key))
+    }
+
+    private fun ThroneNativeApi.upperPoint(x: BlenderScriptRef<*>, y: BlenderScriptRef<*>, z: BlenderScriptRef<*>,
+        horizontal: Double): BlenderScriptRef<*> =
+        tupleRef(call(x, "__mul__", number(horizontal)), y, upperZ(z))
+
+    private fun ThroneNativeApi.upperZ(z: BlenderScriptRef<*>): BlenderScriptRef<*> {
+        val input = call(call(z, "__sub__", number(start)), "__truediv__", number(full - start))
+        val t = builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(builtin(BlenderScriptApiBuiltin.Min, number(1.0), ref(input))))
+        val amount = call(call(t, "__mul__", number(drop)), "__mul__", ref(t))
+        val ease = call(call(call(t, "__mul__", number(2.0)), "__neg__"), "__add__", number(3.0))
+        return call(z, "__sub__", ref(call(amount, "__mul__", ref(ease))))
+    }
+
+    /** The optional side X scale and piecewise source Z calibration apply to actual points, independent of object scale. */
+    private fun ThroneNativeApi.place(x: BlenderScriptRef<*>, y: BlenderScriptRef<*>, z: BlenderScriptRef<*>,
+        pose: ThroneLionPoseSpec): BlenderScriptRef<*> {
+        val mappedX = if (pose.metricX == null) call(x, "__truediv__", number(2.0 * requireNotNull(pose.halfWidth)))
+            else call(x, "__mul__", number(pose.metricX / pose.size.x))
+        val signed = if (pose.mirror) call(mappedX, "__neg__") else mappedX
+        val u = call(call(signed, "__mul__", number(pose.size.x)), "__add__", number(pose.base.x))
+        val centreY = (pose.yMinimum + pose.yMaximum) / 2.0
+        val relativeY = call(call(y, "__sub__", number(centreY)), "__truediv__", number(pose.yMaximum - pose.yMinimum))
+        val w = call(call(relativeY, "__mul__", number(pose.size.y)), "__add__", number(pose.base.y))
+        val relativeZ = call(call(z, "__sub__", number(pose.zMinimum)), "__truediv__", number(pose.zMaximum - pose.zMinimum))
+        val shaped = interpolate(relativeZ, pose.knots)
+        val t = call(call(shaped, "__mul__", number(pose.size.z)), "__add__", number(pose.base.z))
+        return tupleRef(u, w, t)
+    }
+
+    private fun ThroneNativeApi.interpolate(z: BlenderScriptRef<*>, knots: List<Pair<Double, Double>>): BlenderScriptRef<*> {
+        val selected = list(number(knots.last().second), bool(false))
+        for ((lower, upper) in knots.zipWithNext()) {
+            val left = call(item(selected, 1), "__eq__", bool(false))
+            val belongs = call(z, "__le__", number(upper.first))
+            plan.whenApi(origin, call(left, "__and__", ref(belongs))) {
+                val span = upper.first - lower.first
+                val at = call(call(z, "__sub__", number(lower.first)), "__truediv__", number(span))
+                val mapped = call(call(at, "__mul__", number(upper.second - lower.second)), "__add__", number(lower.second))
+                set(selected, integer(0L), ref(mapped))
+                set(selected, integer(1L), bool(true))
+            }
+        }
+        return item(selected, 0)
+    }
+
+    private fun ThroneNativeApi.tupleRef(x: BlenderScriptRef<*>, y: BlenderScriptRef<*>, z: BlenderScriptRef<*>) =
+        builtin(BlenderScriptApiBuiltin.Tuple, tuple(ref(x), ref(y), ref(z)))
+
+    private suspend fun native(objects: List<ArtworkObject>, write: ThroneNativeApi.(List<ThroneBlenderObjectRef>) -> Unit) {
+        art.details.editOwnedGeometry(SpecList.inline(objects), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
+            require(coordinates == NativeCoordinatePolicy.Metres)
+            ThroneNativeApi(plan, origin).write(meshes)
+        })
+    }
+
+    private fun vector(value: LargeSequence<Length>) = Vec3(value[0L].inMeters(), value[1L].inMeters(), value[2L].inMeters())
+}

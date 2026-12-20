@@ -1,0 +1,256 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
+import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.round
+import kotlin.math.sin
+
+internal const val screenGilt = "gilt_material"
+internal const val screenWallStone = "wall_stone"
+internal const val screenBlue = "accent_blue"
+
+/** One original mesh member, including the native arris and the original sculpture metadata. */
+internal data class ScreenDecorativePart(
+    val name: String,
+    val mesh: ScreenMesh,
+    val material: String,
+    val bevel: Double = 0.0,
+    val bevelSegments: Long? = null,
+    val sculpture: String? = null,
+    val sphere: Boolean = false,
+    val text: Map<String, String> = emptyMap(),
+    val lengths: Map<String, Double> = emptyMap(),
+    val flags: Map<String, Boolean> = emptyMap(),
+) {
+    fun fitPart() = ScreenFitPart(name, mesh, sculpture, sphere)
+}
+
+/**
+ * Construct the original gilded reliefs, petals, beads and corbel assemblies.
+ * All geometry and part names are established before passing the ordered
+ * meshes to Sarga's owned native operations.
+ */
+internal class WindowScreenDecoration(
+    val base: WindowScreenFoundation,
+    val fields: WindowScreenDecorationFields,
+    val carvings: WindowScreenCarvingFields,
+) {
+    val values = base.values
+    val variant = base.variant
+    val parts = ArrayList<ScreenDecorativePart>()
+    val detail = values[fields.details].value
+    val details = fields.detailsFields
+    val style = values[fields.style[variant]].value
+    val styleFields = fields.styleFields
+    val frameArris = values[base.fields.frameArris].value.inMeters()
+    val blueThickness = length(fields.blueThickness)
+    val beadRadius = length(fields.beadRadius)
+    private val segments = Math.toIntExact(values[fields.sculptureSegments].value)
+    private val rings = Math.toIntExact(values[fields.sculptureRings].value)
+    private val relief = length(fields.cornerRelief)
+    private val ridge = values[fields.leafRidge].value.value
+    private val leafBacking = length(fields.leafBacking)
+    private val dome = values[fields.dome].value.map { ScreenLeafStation(it[0].value, it[1].value) }
+    private val petalOutline = values[fields.petalOutline].value.map { ScreenLeafOutline(it[0].value, it[1].value) }
+    private val lotusOutline = values[fields.lotusOutline].value.map { ScreenLeafOutline(it[0].value, it[1].value) }
+
+    fun length(field: SchemaField<Length>) = values[field].value.inMeters()
+    fun checkActive() = DescriptorRowAccess.check(values)
+
+    fun mesh(name: String, mesh: ScreenMesh, material: String, arris: Double = 0.0, arrisSegments: Long? = null): Int =
+        parts.size.also { parts.add(ScreenDecorativePart(name, mesh, material, arris, arrisSegments)) }
+
+    fun box(name: String, x0: Double, x1: Double, y0: Double, y1: Double, z0: Double, z1: Double,
+        material: String, bevel: Double = 0.0, bevelSegments: Long? = null): Int =
+        mesh(name, screenBox(x0, x1, y0, y1, z0, z1), material, bevel, bevelSegments)
+
+    fun profile(name: String, x0: Double, x1: Double, section: List<ScreenPoint>, material: String): Int =
+        mesh(name, screenProfileX(x0, x1, section), material, frameArris)
+
+    fun sphere(name: String, at: Vec3, radii: Vec3, material: String = screenGilt) {
+        parts.add(ScreenDecorativePart(name, screenSphere(at, radii, segments, rings), material, sphere = true,
+            flags = mapOf("court_preserve_local_sphere_profile" to true)))
+    }
+
+    /** Apply a source group transform to the exact contiguous set of parts it just created. */
+    fun mapNew(start: Int, update: (ScreenDecorativePart) -> ScreenDecorativePart) {
+        for (index in start until parts.size) parts[index] = update(parts[index])
+    }
+
+    fun fitNewSculpture(start: Int, row: ConfigurationRecord, fields: ScreenSculptureBounds) {
+        val size = row.get(fields.size).screenPoint()
+        val meshes = screenSculptureBounds(parts.subList(start, parts.size).map { it.mesh }, row.get(fields.centre).screenPoint(), size.x, size.z)
+        for ((i, fitted) in meshes.withIndex()) parts[start + i] = parts[start + i].copy(mesh = fitted)
+    }
+
+    /** Rebuild a measured cast relief and its separately authored foreground leaves. */
+    fun measured(
+        name: String,
+        at: Vec3,
+        height: Double,
+        source: ConfigurationRecord,
+        fields: ScreenCarving,
+        overrideFields: ScreenCarvingOverride? = null,
+        replacement: ConfigurationRecord? = null,
+        widthScale: Double = 1.0,
+    ) {
+        val data = readScreenCarving(fields, source, overrideFields, replacement, widthScale, ::checkActive)
+        val smooth = values[carvings.shadeFront].value
+        fun carving(samples: ScreenReliefSamples) = screenOrnamentRelief(samples, at, height, data.widthRatio,
+            data.right, data.up, data.backing, smooth, ::checkActive)
+
+        val identity = mapOf("approved_sculpture_source_sha256" to data.digest)
+        parts.add(ScreenDecorativePart(name + "_measured_carving", carving(data.samples), screenGilt,
+            sculpture = name, text = identity, lengths = mapOf("measured_relief_height_m" to data.maximum)))
+        if (!data.separateLeaves) return
+        for (leaf in data.leaves) {
+            val samples = screenLeafSamples(data.samples, leaf.outline, leaf.edge, leaf.height, leaf.power, ::checkActive)
+            parts.add(ScreenDecorativePart(name + "_leaf_" + leaf.name + "_measured_carving", carving(samples), screenGilt,
+                sculpture = name, text = identity + ("palmette_leaf_name" to leaf.name),
+                lengths = mapOf("measured_relief_height_m" to leaf.height),
+                flags = mapOf("foreground_leaf" to (leaf.name == "central_front_leaf" || leaf.name == "bottom_drop_leaf"))))
+        }
+    }
+
+    /** Keep the cast petals, centre bead and separately modelled circular crown in their authored order. */
+    fun rosette(name: String, at: Vec3, diameter: Double, petals: Int) {
+        val start = parts.size
+        val radius = diameter / 2.0
+        val gap = values[fields.rosetteCentre].value.value * radius
+        if (petals == 8) {
+            measured(name + "_eight_petal", Vec3(at.x, at.y, at.z - diameter / 2.0), diameter,
+                values[carvings.rosettes[variant]].value, carvings.fields)
+        } else {
+            for (index in 0 until petals) {
+                val angle = 2.0 * PI * index / petals
+                val point = Vec3(at.x + gap * sin(angle), at.y, at.z + gap * cos(angle))
+                val label = index.toString().padStart(2, '0')
+                mesh(name + "_petal_" + label, screenLeaf(point, angle, radius - gap,
+                    values[fields.rosetteWidth].value.value * radius, relief, petalOutline, ridge, dome, leafBacking), screenGilt)
+            }
+        }
+
+        val factors = detail.get(details.beadRadii).scalarVector()
+        sphere(name + "_centre", Vec3(at.x, at.y - relief * detail.get(details.beadDepth).value, at.z),
+            Vec3(gap * factors.x, gap * factors.y, gap * factors.z))
+        val rim = Vec3(at.x, at.y - relief * values[fields.rimHeight].value.value, at.z)
+        mesh(name + "_centre_raised_rim", screenRosetteRim(rim, gap * detail.get(details.ringRadius).value,
+            radius * values[fields.rimRadius].value.value, Math.toIntExact(values[fields.ringSegments].value),
+            Math.toIntExact(detail.get(details.ringCross))), screenGilt)
+        mapNew(start) { it.copy(sculpture = name) }
+    }
+
+    /** Lower-window leaves use the procedural silhouette; the two upper groups use admitted native-pixel profiles. */
+    fun lotus(name: String, at: Vec3, width: Double, height: Double) {
+        if (variant != ScreenVariant.Lower) {
+            val field = if (variant == ScreenVariant.Upper) carvings.palmette else carvings.middleLotus
+            measured(name, at, height, values[field].value, carvings.fields)
+            return
+        }
+
+        val spacing = length(fields.layerGap)
+        for ((index, row) in values[fields.lotusLayout].value.withIndex()) {
+            val angle = Math.toRadians(row[0].value)
+            val point = Vec3(at.x + row[3].value * width, at.y - (3 - (index + 1) / 2) * spacing, at.z + row[4].value * height)
+            mesh(name + "_leaf_" + index, screenLeaf(point, angle, height * row[1].value, width * row[2].value,
+                relief, lotusOutline, ridge, dome, leafBacking), screenGilt)
+        }
+        val calyx = detail.get(details.calyx).scalarPoint()
+        sphere(name + "_calyx", Vec3(at.x, at.y - relief / 2.0, at.z),
+            Vec3(width * calyx.x, relief / 2.0, height * calyx.z))
+    }
+
+    /** Calculate the bead population from the final horizontal span, while leaving each bead round. */
+    fun beadRow(name: String, x0: Double, x1: Double, y: Double, z: Double, radius: Double) {
+        val side = "side_band" in name
+        val margin = if (side) radius + base.epsilon else 0.0
+        val start = x0 + margin
+        val end = x1 - margin
+        val fit = if (side) 1.0 else values[base.fields.fits[variant]].value.get(base.fields.fitFields.scale).value
+        val count = maxOf(2, round((end - start) * fit / (2 * radius * values[fields.beadPitch].value.value)).toInt())
+        for (index in 0 until count) {
+            val label = index.toString().padStart(3, '0')
+            sphere(name + "_" + label, Vec3(start + (end - start) * index / (count - 1), y, z), Vec3(radius, radius, radius))
+        }
+    }
+
+    /** Use the corbel's reviewed placement and source-view fit for each authored part. */
+    fun corbel(side: Int) {
+        val name = "hanging_corbel_$side"
+        val placement = values[if (side < 0) fields.corbelLeft else fields.corbelRight].value
+        val profile = values[if (side < 0) carvings.corbelLeft else carvings.corbelRight].value
+        val owner = fields.corbelPlacementFields
+        val at = placement.get(owner.at).lengthVector()
+        val height = placement.metres(owner.height)
+        val carving = carvings.fields
+        val width = height * profile.get(carving.widthRatio).value
+        val top = at.z + height
+        val projection = ScreenCorbelProjection(at, width, height, profile.get(carving.right).scalarVector(), profile.get(carving.up).scalarVector())
+        val spec = values[fields.corbel].value
+        val construction = fields.corbelConstructionFields
+        val start = parts.size
+        measured(name + "_continuous_casting", at, height, profile, carving)
+
+        for ((index, row) in spec.get(construction.steps).withIndex()) {
+            val drop = row[0].value
+            val span = row[1].value
+            val front = row[2].value
+            val thickness = row[3].value
+            box(name + "_moulding_" + index, at.x - width * span / 2.0, at.x + width * span / 2.0,
+                at.y - width * front, at.y + spec.metres(construction.backing), top - height * (drop + thickness),
+                top - height * drop, screenGilt, frameArris)
+        }
+        for (row in spec.get(construction.dentils)) {
+            val tier = row.get(screenDentil.element(0, screenText))
+            val count = Math.toIntExact(row.get(screenDentil.element(1, screenCount)))
+            val drop = row.get(screenDentil.element(2, screenScalar)).value
+            val span = row.get(screenDentil.element(3, screenScalar)).value
+            val toothWidth = row.get(screenDentil.element(4, screenScalar)).value
+            val toothHeight = row.get(screenDentil.element(5, screenScalar)).value
+            val depth = row.get(screenDentil.element(6, screenScalar)).value
+            for (index in 0 until count) {
+                val x = at.x + width * span * ((index + 0.5) / count - 0.5)
+                box(name + "_" + tier + "_dentil_" + index, x - width * toothWidth / 2.0, x + width * toothWidth / 2.0,
+                    at.y - width * depth, at.y, top - height * (drop + toothHeight), top - height * drop,
+                    screenGilt, width * values[fields.dentilBevel].value.value, values[fields.dentilSegments].value)
+            }
+        }
+
+        val trace = values[fields.acanthus].value
+        val acanthus = fields.acanthusFields
+        val baseHeight = trace.metres(acanthus.base)
+        val depth = trace.metres(acanthus.leafDepth)
+        val stations = trace.get(acanthus.rings).map { ScreenLeafStation(it[0].value, it[1].value) }
+        for ((i, outline) in trace.get(acanthus.leaves).withIndex()) {
+            mesh(name + "_closed_acanthus_lobe_" + i, screenAcanthusLobe(outline.map { it.scalarPoint() },
+                stations, baseHeight, depth, trace.metres(acanthus.back), projection), screenGilt)
+        }
+        for ((i, path) in trace.get(acanthus.ribs).withIndex()) {
+            mesh(name + "_carved_curled_rib_" + i, screenAcanthusRib(path.map { it.scalarPoint() },
+                Math.toIntExact(trace.get(acanthus.samples)), baseHeight + depth * detail.get(details.ribHeight).value,
+                trace.metres(acanthus.ribRadius), segments, projection), screenGilt)
+        }
+
+        val pendant = values[if (side < 0) fields.pendantLeft else fields.pendantRight].value
+        val profileFields = fields.pendantFields
+        val controls = ScreenPendantControls(pendant.get(profileFields.stations).map { ScreenPendantStation(it[0].value, it[1].value, it[2].value) },
+            Math.toIntExact(pendant.get(profileFields.samples)), Math.toIntExact(pendant.get(profileFields.segments)),
+            pendant.get(profileFields.depth).value, pendant.get(profileFields.centre).value, pendant.get(profileFields.amplitude).value,
+            Math.toIntExact(pendant.get(profileFields.flutes)), pendant.get(profileFields.range).scalarPoint(), pendant.get(profileFields.transition).value)
+        mesh(name + "_source_profile_turned_pendant", screenCorbelPendant(projection, controls), screenGilt)
+
+        val root = "tenali.walls.model.window_${variant.key}"
+        val digest = profile.get(carving.digest)
+        mapNew(start) { part ->
+            val projected = "_closed_acanthus_lobe_" in part.name || "_carved_curled_rib_" in part.name ||
+                "_continuous_casting_" in part.name
+            part.copy(mesh = if (projected) part.mesh else projection.fitPrimitive(part.mesh), sculpture = name,
+                text = part.text + mapOf("sculpture_group_id" to "$root.$name", "approved_sculpture_source_sha256" to digest))
+        }
+    }
+}

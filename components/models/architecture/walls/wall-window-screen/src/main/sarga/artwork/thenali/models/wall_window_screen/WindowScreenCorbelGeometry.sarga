@@ -1,0 +1,200 @@
+package artwork.thenali.models.wall_window_screen
+
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** The measured local basis of the source-view silhouette. */
+internal data class ScreenCorbelProjection(
+    val origin: Vec3,
+    val width: Double,
+    val height: Double,
+    val right: Vec3,
+    val up: Vec3,
+) {
+    private val determinant = right.x * up.z - right.z * up.x
+
+    /** Locate a projected leaf or rib point on its measured physical relief depth. */
+    fun surface(u: Double, drop: Double, relief: Double): Vec3 {
+        val depth = -relief
+        val sx = (u - 0.5) * width * right.x - right.y * depth
+        val sz = (1.0 - drop) * height - up.y * depth
+        val x = (sx * up.z - sz * right.z) / determinant
+        val z = (sz * right.x - sx * up.x) / determinant
+        return Vec3(origin.x + x, origin.y + depth, origin.z + z)
+    }
+
+    /**
+     * Apply the source-view correction to a primitive after native Float32
+     * storage, retaining the actual physical projection off the backing plane.
+     */
+    fun fitPrimitive(mesh: ScreenMesh): ScreenMesh = mesh.copy(vertices = mesh.vertices.map { vertex ->
+        val x = vertex.x.toFloat().toDouble()
+        val y = vertex.y.toFloat().toDouble()
+        val z = vertex.z.toFloat().toDouble()
+        val dy = y - origin.y
+        val dx = -right.y * dy / right.x
+        Vec3((x + dx).toFloat().toDouble(), y, (z - (up.x * dx + up.y * dy) / up.z).toFloat().toDouble())
+    })
+}
+
+/** Close one traced leaf, retaining the original source-view projection and section order. */
+internal fun screenAcanthusLobe(
+    outline: List<ScreenPoint>,
+    rings: List<ScreenLeafStation>,
+    base: Double,
+    depth: Double,
+    backing: Double,
+    projection: ScreenCorbelProjection,
+): ScreenMesh {
+    require(outline.size >= 3 && rings.size >= 2)
+    val count = outline.size
+    val centreU = outline.sumOf { it.x } / count
+    val centreDrop = outline.sumOf { it.z } / count
+    val lastRing = rings.lastIndex
+    val vertices = buildList {
+        add(projection.surface(centreU, centreDrop, base + depth))
+        for ((radius, height) in rings.drop(1)) for ((u, drop) in outline) {
+            add(projection.surface(centreU + (u - centreU) * radius, centreDrop + (drop - centreDrop) * radius,
+                base + depth * height))
+        }
+        for ((u, drop) in outline) add(projection.surface(u, drop, base - backing))
+        add(projection.surface(centreU, centreDrop, base - backing))
+    }
+    val start = 1 + lastRing * count
+    val outer = 1 + (lastRing - 1) * count
+    val faces = buildList {
+        for (i in outline.indices) add(listOf(0, 1 + i, 1 + (i + 1) % count))
+        for (ring in 0 until lastRing - 1) for (i in outline.indices) {
+            val a = 1 + ring * count + i
+            val b = 1 + ring * count + (i + 1) % count
+            add(listOf(a, b, b + count, a + count))
+        }
+        for (i in outline.indices) {
+            val next = (i + 1) % count
+            add(listOf(outer + i, start + i, start + next, outer + next))
+            add(listOf(vertices.lastIndex, start + next, start + i))
+        }
+    }
+    return ScreenMesh(vertices, faces, List(faces.size) { true })
+}
+
+/** Project the clamped source Catmull–Rom rib stations before building the closed gold tube. */
+internal fun screenAcanthusRib(
+    controls: List<ScreenPoint>,
+    samples: Int,
+    height: Double,
+    radius: Double,
+    segments: Int,
+    projection: ScreenCorbelProjection,
+): ScreenMesh {
+    require(controls.size >= 2 && samples > 0)
+    val extended = listOf(controls.first()) + controls + controls.last()
+    val path = buildList {
+        for (i in 1 until extended.size - 2) {
+            val p0 = extended[i - 1]
+            val p1 = extended[i]
+            val p2 = extended[i + 1]
+            val p3 = extended[i + 2]
+            for (sample in 0 until samples) {
+                val t = sample.toDouble() / samples
+                fun coordinate(a: Double, b: Double, c: Double, d: Double) = 0.5 * (2 * b +
+                    (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (-a + 3 * b - 3 * c + d) * t * t * t)
+                add(projection.surface(coordinate(p0.x, p1.x, p2.x, p3.x), coordinate(p0.z, p1.z, p2.z, p3.z), height))
+            }
+        }
+        add(projection.surface(controls.last().x, controls.last().z, height))
+    }
+    return screenStem(path, radius, segments)
+}
+
+/** A measured axial fraction, offset and radius of the turned pendant. */
+internal data class ScreenPendantStation(val drop: Double, val offset: Double, val radius: Double)
+
+/** The retained physical depth, turn sampling and flute attenuation measurements. */
+internal data class ScreenPendantControls(
+    val stations: List<ScreenPendantStation>,
+    val samples: Int,
+    val segments: Int,
+    val depthRadius: Double,
+    val centreProjection: Double,
+    val fluteAmplitude: Double,
+    val fluteCount: Int,
+    val fluteRange: ScreenPoint,
+    val fluteTransition: Double,
+)
+
+/** Use shape-preserving Hermite sections and the original smoothed flute envelope. */
+internal fun screenCorbelPendant(projection: ScreenCorbelProjection, controls: ScreenPendantControls): ScreenMesh {
+    val knots = controls.stations
+    require(knots.size >= 2 && knots.zipWithNext().all { (a, b) -> a.drop < b.drop })
+    require(controls.samples > 0 && controls.segments >= 3)
+    val transition = (controls.fluteRange.z - controls.fluteRange.x) * controls.fluteTransition
+    require(transition > 0.0)
+
+    fun slopes(channel: (ScreenPendantStation) -> Double): List<Double> {
+        val secants = knots.zipWithNext().map { (a, b) -> (channel(b) - channel(a)) / (b.drop - a.drop) }
+        return buildList {
+            add(secants.first())
+            for (i in 1 until knots.lastIndex) {
+                val left = secants[i - 1]
+                val right = secants[i]
+                val h0 = knots[i].drop - knots[i - 1].drop
+                val h1 = knots[i + 1].drop - knots[i].drop
+                val w0 = 2 * h1 + h0
+                val w1 = h1 + 2 * h0
+                add(if (left * right > 0.0) (w0 + w1) / (w0 / left + w1 / right) else 0.0)
+            }
+            add(secants.last())
+        }
+    }
+
+    val offsetSlopes = slopes { it.offset }
+    val radiusSlopes = slopes { it.radius }
+    val sections = buildList {
+        for ((i, pair) in knots.zipWithNext().withIndex()) {
+            val (a, b) = pair
+            val step = b.drop - a.drop
+            for (sample in 0 until controls.samples) {
+                val t = sample.toDouble() / controls.samples
+                val t3 = t.pow(3.0)
+                fun interpolate(start: Double, end: Double, slopes: List<Double>) =
+                    (2 * t3 - 3 * t * t + 1) * start + (t3 - 2 * t * t + t) * step * slopes[i] +
+                        (-2 * t3 + 3 * t * t) * end + (t3 - t * t) * step * slopes[i + 1]
+                add(ScreenPendantStation(a.drop + t * step, interpolate(a.offset, b.offset, offsetSlopes),
+                    interpolate(a.radius, b.radius, radiusSlopes)))
+            }
+        }
+        add(knots.last())
+    }
+
+    val sides = controls.segments
+    val (location, width, height) = projection
+    val top = location.z + height
+    val vertices = buildList {
+        for ((drop, offset, radius) in sections) {
+            val weight = maxOf(0.0, minOf(1.0, (drop - controls.fluteRange.x) / transition,
+                (controls.fluteRange.z - drop) / transition))
+            val blend = weight * weight * (3 - 2 * weight)
+            for (i in 0 until sides) {
+                val angle = 2.0 * PI * i / sides
+                val flute = 1 + controls.fluteAmplitude * blend * cos(controls.fluteCount * angle)
+                add(Vec3(location.x + width * (offset + radius * flute * cos(angle)),
+                    location.y - width * (controls.centreProjection + radius * controls.depthRadius * flute * sin(angle)),
+                    top - height * drop))
+            }
+        }
+    }
+    val faces = buildList {
+        for (ring in 0 until sections.lastIndex) for (i in 0 until sides) {
+            val a = ring * sides + i
+            val b = ring * sides + (i + 1) % sides
+            add(listOf(a, b, b + sides, a + sides))
+        }
+        add((0 until sides).reversed().toList())
+        add((sections.lastIndex * sides until sections.size * sides).toList())
+    }
+    return ScreenMesh(vertices, faces, faces.map { it.size == 4 })
+}

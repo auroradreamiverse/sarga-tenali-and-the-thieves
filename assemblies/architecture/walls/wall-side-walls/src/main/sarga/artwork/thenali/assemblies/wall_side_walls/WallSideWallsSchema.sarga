@@ -1,0 +1,90 @@
+package artwork.thenali.assemblies.wall_side_walls
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionConversion
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.PrecisionPolicy
+import aurora.dreamiverse.sarga.libraries.components.configuration.model.ObservedRecordDescriptor
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.AngleType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.LengthType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ScalarType
+import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.StringType
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
+
+private val precision = PrecisionPolicy(conversion = PrecisionConversion.AllowRounding)
+private val metres = LengthType(LengthUnit.METRE, precision)
+private val count = IntegerType(minimum = 0L)
+
+/** Both side-wall pair selections place the same whole native wall against the measured court contacts. */
+class WallSideWallsSchema : ConfigurationSchema() {
+    private val values = scope("values")
+    private val end = values.scope("end_wall_contacts")
+    private val sourceType = RecordType(SideWallsSource::class)
+    private val instanceType = RecordType<SideWallsOccurrence>(SideWallsOccurrence::class)
+
+    val name = values.required("name", StringType(1L))
+    val entity = values.required("entity_id", StringType(1L))
+    val source = values.required("saved_binding", sourceType)
+    val sourceKeys get() = sourceType.schema
+    val instances = values.required("instances", ListType(instanceType, minimum = 2L, maximum = 2L))
+    val instanceKeys get() = instanceType.schema
+
+    val front = end.required("front_y_m", metres)
+    val rear = end.required("rear_y_m", metres)
+    val floor = values.required("floor_contact_z_m", metres)
+    val roof = values.required("roof_contact_z_m", metres)
+    val separation = values.required("inside_face_separation_m", metres)
+    val length = values.required("length_m", metres)
+    val tolerance = values.required("interface_tolerance_m", metres)
+    val sourceMeshCount = values.required("expected_source_mesh_count", count)
+    val sourceChildCount = values.required("expected_source_saved_children", count)
+    val windows = values.required("total_window_count", count)
+    val murals = values.required("total_mural_panel_count", count)
+    val medallions = values.required("total_medallion_count", count)
+    val sourceContacts = ObservedRecordDescriptor(WholeSideWallContacts::class)
+
+    init {
+        metadata("schema_version", "component", "measurement_id")
+        values.metadata(
+            "actual_gallery_sections_world_bounds", "existing_pillar_contacts", "height_m",
+            "ownership", "rotation_rule", "side_gallery_zones_x_m", "source_png_digests", "wall_thickness_m",
+        )
+        end.metadata("inside_x_m")
+        constructionValues("values")
+    }
+}
+
+/** Resolve the original complete side wall, including the production selection's optional measurement pin. */
+class SideWallsSource : ConfigurationSchema() {
+    val input = required("input_id", StringType(1L))
+    val component = required("component_id", StringType(1L))
+    val version = required("version", StringType(1L))
+    val output = required("source_output", StringType(1L))
+    val entity = required("entity_id", StringType(1L))
+    val measurement = optional("measurement_id", StringType(1L))
+    val parameters = optional("parameters_sha256", StringType(64L, 64L))
+}
+
+/** Each side retains the original right-handed inward pose and participates in the same saved data. */
+class SideWallsOccurrence : ConfigurationSchema() {
+    val id = required("id", StringType(1L))
+    val input = required("input_id", StringType(1L))
+    val translation = required("translation_xyz_m", ListType(metres, minimum = 3L, maximum = 3L))
+    val rotation = required("rotation_xyz_deg", ListType(AngleType(AngleUnit.DEGREE, precision), minimum = 3L, maximum = 3L))
+    val scale = required("scale_xyz", ListType(ScalarType.binary64(PrecisionConversion.AllowRounding), minimum = 3L, maximum = 3L))
+}
+
+/** Read the verified saved wall's span, floor and roof contacts and authored inventory counts. */
+class WholeSideWallContacts : ConfigurationSchema() {
+    private val contacts = scope("contacts")
+    val front = contacts.required("front_join_u_m", metres)
+    val rear = contacts.required("rear_join_u_m", metres)
+    val floor = contacts.required("floor_z_m", metres)
+    val roof = contacts.required("roof_z_m", metres)
+    val windows = required("slot_count", count)
+    val murals = required("mural_panel_count", count)
+    val medallions = required("medallion_count", count)
+}
