@@ -1,9 +1,9 @@
 package artwork.thenali.models.flag
 
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.MeshAttributeBuffers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.captureUVCoordinates
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
@@ -170,44 +170,56 @@ internal fun flagMeasuredCloth(
         for (j in down - 1 downTo 1) boundary[at++] = j * stride
         require(at == boundarySize)
 
-        fun polygon(index: Long): List<Int> {
+        /** Read the original flag loop order without building a polygon for each UV sample. */
+        fun corner(index: Long, ordinal: Int): Int {
             if (index < 2 * planeFaces) {
                 val side = (index / planeFaces).toInt()
                 val local = (index % planeFaces).toInt()
                 val first = side * nodes + local / across * stride + local % across
-                val corners = listOf(first, first + 1, first + stride + 1, first + stride)
-                return if (side == 0) listOf(first, first + stride, first + stride + 1, first + 1) else corners
+                return when (ordinal) {
+                    0 -> first
+                    1 -> first + if (side == 0) stride else 1
+                    2 -> first + stride + 1
+                    else -> first + if (side == 0) 1 else stride
+                }
             }
             val i = Math.toIntExact(index - 2 * planeFaces)
             val first = boundary[i]
             val last = boundary[(i + 1) % boundarySize]
-            return listOf(first, last, last + nodes, first + nodes)
-        }
-
-        val uvs = LargeSequence.borrowed(Math.multiplyExact(faceCount, 4L), storage::checkActive) { index ->
-            val corner = polygon(index / 4)[(index % 4).toInt()] % nodes
-            UV2(c.width * (corner % stride) / across, c.length * (1.0 - (corner / stride).toDouble() / down))
+            return when (ordinal) {
+                0 -> first
+                1 -> last
+                2 -> last + nodes
+                else -> first + nodes
+            }
         }
         fun attribute(name: String, read: (Long) -> Double): TypedAttribute {
             val native = NativeName(name)
             return TypedAttribute(native, AttributeDomain.POINT,
-                AttributeValues.Scalars(LargeSequence.borrowed(shellVertices.toLong(), storage::checkActive, read)), native)
+                MeshAttributeBuffers.scalars(storage, shellVertices.toLong(), read), native)
         }
 
-        val pointAttributes = listOf(
-            attribute(c.frontAttribute) { index -> if (index < nodes) 1.0 else 0.0 },
-            attribute(c.liningAttribute) { 0.0 },
-            attribute(c.geometryAttribute) { 1.0 },
-            attribute("tenali.flag.actual_relief_m") { index -> relief[Math.toIntExact(index)] },
-        )
+        val cornerCount = Math.multiplyExact(faceCount, 4L)
         meshData(storage, flagModelSpace) {
             vertices(shellVertices.toLong()) { index ->
                 val p = position(Math.toIntExact(index))
                 Point3(flagModelSpace, Length.meters(p.x), Length.meters(p.y), Length.meters(p.z))
             }
             edges(0L) { error("The flag shell uses only authored face loop edges.") }
-            faces(faceCount) { index -> Face(polygon(index), 0, FaceShade.Smooth) }
-            uvMaps(1L) { UVMap(NativeId("flag-rest-metres"), uvs, NativeName("metric UV metres")) }
+            faces(faceCount, cornerCount) { index -> Face(List(4) { corner(index, it) }, 0, FaceShade.Smooth) }
+            uvMaps(1L) {
+                val uvs = captureUVCoordinates(storage, cornerCount) { index ->
+                    val vertex = corner(index / 4, (index % 4).toInt()) % nodes
+                    UV2(c.width * (vertex % stride) / across, c.length * (1.0 - (vertex / stride).toDouble() / down))
+                }
+                UVMap(NativeId("flag-rest-metres"), uvs, NativeName("metric UV metres"))
+            }
+            val pointAttributes = listOf(
+                attribute(c.frontAttribute) { index -> if (index < nodes) 1.0 else 0.0 },
+                attribute(c.liningAttribute) { 0.0 },
+                attribute(c.geometryAttribute) { 1.0 },
+                attribute("tenali.flag.actual_relief_m") { index -> relief[Math.toIntExact(index)] },
+            )
             attributes(pointAttributes.size.toLong()) { index -> pointAttributes[Math.toIntExact(index)] }
         }
     }
