@@ -3,11 +3,9 @@ package artwork.thenali.models.wall_frieze_register
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptCleanupStage
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
-import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
@@ -21,7 +19,6 @@ import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Attribu
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.topology.model.TopologyCleanupKind
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
@@ -37,7 +34,6 @@ import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Affine3
@@ -120,41 +116,47 @@ class WallFriezeRegister : ArtistBlenderComponent<FriezeMeasurements>(FriezeMeas
         val materials = loadFriezeMaterials(schema, componentInputs.keys)
         val plan = repeatPlan(measurements, schema)
 
-        val register = assemblies.collection(registerRoot)
-        assemblies.applyProperties(register, rootProperties(registerName))
-        val standaloneParts = plan.members(unitName).toList()
-        val sharedNames = standaloneParts.filter { it.sharesRegisterData }.map { it.dataName }.toSet()
-        val shared = LinkedHashMap<String, ArtworkObject>()
-        val registerRows = registerMembers.resolve(measurements)
-        val registerMeshes = ArrayList<ArtworkObject>()
-        for ((index, member) in plan.members(registerName).withIndex()) {
-            val part = createMember(schema, plan, member, materials, registerMembers, index, register)
-            if (member.dataName in sharedNames) check(shared.put(member.dataName, part) == null)
-            registerMeshes.add(part)
-        }
-        check(registerRows.rows.count == registerMeshes.size.toLong())
-        recalculateFriezeNormals(registerMeshes)
+        val storage = DescriptorRowAccess.storage(measurements)
+        FriezePrototypeMeshes(storage.capacity).use { prototypes ->
+            val register = assemblies.collection(registerRoot)
+            assemblies.applyProperties(register, rootProperties(registerName))
+            val standaloneParts = plan.members(unitName).toList()
+            val sharedNames = standaloneParts.filter { it.sharesRegisterData }.map { it.dataName }.toSet()
+            val shared = LinkedHashMap<String, ArtworkObject>()
+            val registerRows = registerMembers.resolve(measurements)
+            var registerCount = 0L
 
-        val standalone = assemblies.collection(unitRoot)
-        assemblies.applyProperties(standalone, rootProperties(unitName))
-        val unitRows = unitMembers.resolve(measurements)
-        val privateMeshes = ArrayList<ArtworkObject>()
-        val context = DescriptorRowAccess.context(measurements)
-        val registry = requireNotNull(context.registry)
-        val identity = PlacementSpec.DeclaredMatrix(ArtistValues.literal(Affine3.identity(space), Types.affine3, registry, context))
-        for ((index, member) in standaloneParts.withIndex()) {
-            if (member.sharesRegisterData) {
-                val role = unitMembers.at(measurements, index.toLong())
-                placements.sharedMeshCopy(shared.getValue(member.dataName), register, identity, role, standalone)
-            } else {
-                privateMeshes.add(createMember(schema, plan, member, materials, unitMembers, index, standalone))
+            // Write the register in its original unit and member order using the corresponding source prototype.
+            for ((index, member) in plan.members(registerName).withIndex()) {
+                val part = createMember(schema, plan, member, prototypes, materials, registerMembers, index, register)
+                if (member.dataName in sharedNames) check(shared.put(member.dataName, part) == null)
+                registerCount++
             }
-        }
-        check(unitRows.rows.count == standaloneParts.size.toLong())
-        recalculateFriezeNormals(privateMeshes)
+            check(registerRows.rows.count == registerCount)
 
-        output(out_frieze_register, assemblies.finishCollection(register))
-        output(out_frieze_unit, assemblies.finishCollection(standalone))
+            val standalone = assemblies.collection(unitRoot)
+            assemblies.applyProperties(standalone, rootProperties(unitName))
+            val unitRows = unitMembers.resolve(measurements)
+            val context = DescriptorRowAccess.context(measurements)
+            val registry = requireNotNull(context.registry)
+            val identity = PlacementSpec.DeclaredMatrix(
+                ArtistValues.literal(Affine3.identity(space), Types.affine3, registry, context)
+            )
+
+            // Keep the source's mesh sharing rule when the unit and register use the same fitted data.
+            for ((index, member) in standaloneParts.withIndex()) {
+                if (member.sharesRegisterData) {
+                    val role = unitMembers.at(measurements, index.toLong())
+                    placements.sharedMeshCopy(shared.getValue(member.dataName), register, identity, role, standalone)
+                } else {
+                    createMember(schema, plan, member, prototypes, materials, unitMembers, index, standalone)
+                }
+            }
+            check(unitRows.rows.count == standaloneParts.size.toLong())
+
+            output(out_frieze_register, assemblies.finishCollection(register))
+            output(out_frieze_unit, assemblies.finishCollection(standalone))
+        }
     }
 
     /** Retain the original collection metadata so either published result can supply its measured parameters. */
@@ -181,21 +183,31 @@ private suspend fun BlenderArtwork.createMember(
     schema: FriezeMeasurements,
     plan: FriezeRepeatPlan,
     occurrence: FriezeOccurrence,
+    prototypes: FriezePrototypeMeshes,
     materials: Map<String, ArtworkMaterial>,
     family: RoleFamily,
     ordinal: Int,
     parent: OwnedCollectionRef,
 ): ArtworkObject {
     val part = occurrence.prototype
-    val geometry = plan.geometry(occurrence, part.geometry())
+    val role = family.at(measurements, ordinal.toLong())
+    val fit = plan.fitPosition(occurrence)
+    val existing = prototypes.get(part.name)
+
+    // Each copy receives its own native datablock and exact fitted positions, with the original winding.
+    if (existing != null) {
+        return copyMeshPositions(existing.objectView, existing.mesh.mapPositions(fit), role, parent)
+    }
+
+    // Orient the prototype before the first width fit, in the same order as the source Blender builder.
+    val geometry = part.geometry()
     val shade = if (part.smooth) FaceShade.Smooth else FaceShade.Flat
-    val mesh = meshData(DescriptorRowAccess.storage(measurements), space) {
+    val basis = meshData(DescriptorRowAccess.storage(measurements), space) {
         vertices(geometry.vertices.size.toLong()) { index ->
             val point = geometry.vertices[Math.toIntExact(index)]
             Point3.meters(space, point.x, point.y, point.z)
         }
         edges(0L) { error("Blender derives edges from the supplied source polygon loops.") }
-        // Supply the authored loop count so the SDK can write the packed face columns directly.
         faces(geometry.faces.size.toLong(), geometry.faces.sumOf { it.size.toLong() }) { index ->
             Face(geometry.faces[Math.toIntExact(index)], 0, shade)
         }
@@ -207,16 +219,10 @@ private suspend fun BlenderArtwork.createMember(
             attributes(1L) { TypedAttribute(attribute, AttributeDomain.FACE, AttributeValues.Scalars(values), attribute) }
         }
     }
-    return createMesh(mesh, space, family.at(measurements, ordinal.toLong()), parent, materials.getValue(part.material))
-}
 
-/** Apply the source's BMesh exterior orientation to owned parts without welding or dissolving faces. */
-private suspend fun BlenderArtwork.recalculateFriezeNormals(meshes: List<ArtworkObject>) {
-    if (meshes.isEmpty()) return
-    val normals = listOf(BlenderScriptCleanupStage(TopologyCleanupKind.RecalculateExterior, null))
-    for (batch in meshes.chunked(64)) {
-        details.editOwnedGeometry(SpecList.inline(batch), OwnedNativeGeometryPlan { builder, origin, targets, _ ->
-            for (target in targets) builder.topologyCleanup(origin, target, normals)
-        })
+    val prepared = prepareMeshPositions(basis, space)
+    val authored = createMesh(prepared, space, role, parent, materials.getValue(part.material))
+    return preparePositionCopyPrototype(authored, prepared.mapPositions(fit)).also {
+        prototypes.add(part.name, prepared, it)
     }
 }
