@@ -7,9 +7,9 @@ import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderA
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.MeshAttributeBuffers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.captureUVCoordinates
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.RadialContourFitSpec
@@ -109,13 +109,10 @@ internal class PortalFrameArtwork(
             return Vec3(p.x.toFloat().toDouble(), p.y.toFloat().toDouble(), p.z.toFloat().toDouble())
         }
 
-        val starts = LongArray(Math.incrementExact(geometry.faces.size))
-        for ((index, face) in geometry.faces.withIndex()) starts[index + 1] = Math.addExact(starts[index], face.size.toLong())
-        val corners = LargeSequence.borrowed(starts.last(), storage::checkActive) { index ->
-            val found = starts.binarySearch(index)
-            val face = if (found >= 0) found else -found - 2
-            val point = position(geometry.faces[face][Math.toIntExact(index - starts[face])].toLong())
-            UV2(point.x, point.z)
+        val sourceFaces = geometry.faces
+        val cornerCount = sourceFaces.fold(0L) { total, face ->
+            storage.checkLifetime()
+            Math.addExact(total, face.size.toLong())
         }
         val pointCount = geometry.points.size.toLong()
         val metric = MeshAttributeBuffers.vectors(storage, pointCount, ::position)
@@ -123,8 +120,8 @@ internal class PortalFrameArtwork(
         val channels = buildList {
             if (part.material == bluePart || part.material == tealPart) {
                 val finish = values[if (part.material == bluePart) schema.blueFinish else schema.tealFinish].value.value
-                val selected = LargeSequence.borrowed(geometry.faces.size.toLong(), storage::checkActive) { finish }
-                add(TypedAttribute(finishAttribute, AttributeDomain.FACE, AttributeValues.Scalars(selected), finishAttribute))
+                val selected = MeshAttributeBuffers.scalars(storage, sourceFaces.size.toLong()) { finish }
+                add(TypedAttribute(finishAttribute, AttributeDomain.FACE, selected, finishAttribute))
             }
 
             // Both the stone and artwork fields use the original full 3D metre point.
@@ -138,11 +135,24 @@ internal class PortalFrameArtwork(
             Point3(portalSpace, Length.meters(p.x), Length.meters(p.y), Length.meters(p.z))
         }
         edges(0L) { error("The SDK derives the edges from the supplied polygon loops.") }
-        // UV projection already supplies the exact loop count for the packed face writer.
-        faces(geometry.faces.size.toLong(), starts.last()) { index ->
-            Face(geometry.faces[Math.toIntExact(index)], 0, if (part.smooth) FaceShade.Smooth else FaceShade.Flat)
+        // The exact face-loop count supplies both the packed face and XZ coordinate streams.
+        faces(sourceFaces.size.toLong(), cornerCount) { index ->
+            Face(sourceFaces[Math.toIntExact(index)], 0, if (part.smooth) FaceShade.Smooth else FaceShade.Flat)
         }
-        uvMaps(1L) { UVMap(NativeId("portal-xz"), corners, portalMetricUv) }
+        uvMaps(1L) {
+            var faceIndex = 0
+            var cornerIndex = 0
+            val coordinates = captureUVCoordinates(storage, cornerCount) {
+                val face = sourceFaces[faceIndex]
+                val point = position(face[cornerIndex++].toLong())
+                if (cornerIndex == face.size) {
+                    faceIndex++
+                    cornerIndex = 0
+                }
+                UV2(point.x, point.z)
+            }
+            UVMap(NativeId("portal-xz"), coordinates, portalMetricUv)
+        }
         attributes(channels.size.toLong()) { index -> channels[Math.toIntExact(index)] }
     }
 }
