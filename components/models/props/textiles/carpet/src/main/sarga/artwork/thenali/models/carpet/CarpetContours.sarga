@@ -3,6 +3,7 @@ package artwork.thenali.models.carpet
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.CapacityExceeded
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.CapacityLease
 import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.CanonicalElements
 import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
 import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.TypedIndex
@@ -295,16 +296,44 @@ internal fun carpetEmbroidery(
                                 }
                                 val patchRows = patches.sequence(storage)
                                 val edgeRows = boundary.sequence(storage)
+                                var developedLease: CapacityLease? = null
                                 try {
                                     val depth = (rise + embed).toFloat().toDouble()
                                     val count = Math.toIntExact(vertexCount)
-                                    fun developed(index: Int): UV2 {
-                                        val record = 2L * (index % count)
+                                    fun develop(index: Int): UV2 {
+                                        val record = 2L * index
                                         val s = (pointRows[record + 1].toDouble() + surface.length / 2.0).coerceIn(0.0, surface.length)
                                         val halfWidth = surface.width(s) / 2.0
                                         val u = pointRows[record].toDouble().coerceIn(-halfWidth + inset, halfWidth - inset)
                                         return UV2(u, s)
                                     }
+
+                                    // The bottom, top, and side loops use the same developed coordinate at a contour vertex.
+                                    val coordinateCount = 2L * count
+                                    if (coordinateCount <= Int.MAX_VALUE) {
+                                        developedLease = try {
+                                            storage.capacity.reserve("resident", 32L + coordinateCount * Double.SIZE_BYTES)
+                                        } catch (failure: CapacityExceeded) {
+                                            if (failure.resource != "resident") throw failure
+                                            null
+                                        }
+                                    }
+                                    val developedCoordinates = developedLease?.let {
+                                        DoubleArray(Math.toIntExact(coordinateCount)).also { samples ->
+                                            for (index in 0 until count) {
+                                                storage.checkLifetime()
+                                                val coordinate = develop(index)
+                                                samples[2 * index] = coordinate.u
+                                                samples[2 * index + 1] = coordinate.v
+                                            }
+                                        }
+                                    }
+                                    fun developed(index: Int): UV2 {
+                                        val vertex = index % count
+                                        val samples = developedCoordinates ?: return develop(vertex)
+                                        return UV2(samples[2 * vertex], samples[2 * vertex + 1])
+                                    }
+
                                     fun polygon(index: Long): List<Int> {
                                         if (index < 2 * patchCount) {
                                             val record = 5 * (index / 2)
@@ -334,6 +363,7 @@ internal fun carpetEmbroidery(
                                     ))
                                     return CarpetEmbroideryMesh(relief, patchCount, activeCells, maskCells)
                                 } finally {
+                                    developedLease?.close()
                                     (edgeRows as? AutoCloseable)?.close()
                                     (patchRows as? AutoCloseable)?.close()
                                     (pointRows as? AutoCloseable)?.close()
