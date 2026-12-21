@@ -2,6 +2,7 @@ package artwork.thenali.models.carpet
 
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.CapacityExceeded
 import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.CanonicalElements
 import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
 import kotlin.math.abs
@@ -16,6 +17,47 @@ internal data class CarpetEmbroideryMesh(
 
 /** One marching-cell sample in padded image coordinates. */
 private data class ContourSample(val key: Long, val x: Double, val y: Double, val value: Double)
+
+/**
+ * A padded raster corner can appear in the cell row above it and in its own row. A fan centre is
+ * unique to one cell. Intersections and polygon edges therefore share keys at most across two
+ * consecutive scan rows. Keep this frontier in the existing capacity scope and spill through
+ * the original index when a resident frontier cannot be reserved.
+ */
+private class CarpetContourKeys(storage: OwnedBufferStore, width: Int) : AutoCloseable {
+    // Each cell emits at most four polygons with four directed edges and uses fewer vertex keys.
+    // Charge both rows for the string keys, boxed ordinals, and hash-table entries.
+    private val resident = try {
+        storage.capacity.reserve("resident", Math.multiplyExact(width.toLong() - 1L, 2L * 16L * 192L))
+    } catch (_: CapacityExceeded) {
+        null
+    }
+    private val spilled = if (resident == null) storage.index<String, Long>({ it }, CanonicalElements.u32) else null
+    private var current = HashMap<String, Long>()
+    private var previous = HashMap<String, Long>()
+
+    operator fun get(key: String): Long? =
+        if (spilled != null) spilled[key] else current[key] ?: previous[key]
+
+    operator fun set(key: String, value: Long) {
+        if (spilled != null) spilled[key] = value else current[key] = value
+    }
+
+    fun advance() {
+        if (spilled != null) return
+        previous.clear()
+        val reusable = previous
+        previous = current
+        current = reusable
+    }
+
+    override fun close() {
+        current.clear()
+        previous.clear()
+        spilled?.close()
+        resident?.close()
+    }
+}
 
 /**
  * Traces the source's row-major centre-fan contour. Grid corners and unordered intersections have
@@ -46,11 +88,11 @@ internal fun carpetEmbroidery(
     require(threshold > 0.0 && saddleMargin > 0.0)
 
     fun ordered(index: Long) = index.toString().padStart(20, '0')
-    // Typed scratch storage can spill without bringing all detected polygons into the resident working set.
-    storage.index<String, Long>({ it }, indices).use { vertexIds ->
+    // Patch and boundary ordinals retain their original order after the key frontiers advance.
+    CarpetContourKeys(storage, width).use { vertexIds ->
         storage.index<Long, Float>(::ordered, coordinates).use { points ->
             storage.index<Long, Long>(::ordered, indices).use { patches ->
-                storage.index<String, Long>({ it }, indices).use { edgeStarts ->
+                CarpetContourKeys(storage, width).use { edgeStarts ->
                     storage.index<Long, Long>(::ordered, indices).use { boundary ->
                         val rowBytes = Math.multiplyExact(width.toLong(), 2L * Float.SIZE_BYTES)
                         storage.capacity.reserve("resident", rowBytes).use {
@@ -132,6 +174,7 @@ internal fun carpetEmbroidery(
                             /** Use the Float32 admission test first, then promote for the source contour arithmetic. */
                             fun scanRow(row: Int) {
                                 for (column in 0 until width - 1) {
+                                    storage.checkLifetime()
                                     val a = current[column]
                                     val b = current[column + 1]
                                     val c = next[column + 1]
@@ -173,6 +216,8 @@ internal fun carpetEmbroidery(
                                     }
                                 }
                                 scanRow(row)
+                                vertexIds.advance()
+                                edgeStarts.advance()
                                 val previous = current
                                 current = next
                                 next = previous
