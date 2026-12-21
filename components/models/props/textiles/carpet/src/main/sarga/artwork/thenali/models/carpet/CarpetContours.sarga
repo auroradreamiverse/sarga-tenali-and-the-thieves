@@ -4,6 +4,7 @@ import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshDat
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.CapacityExceeded
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.CapacityLease
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.CanonicalElements
 import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.OwnedBufferStore
 import aurora.dreamiverse.sarga.libraries.foundation.buffers.operation.TypedIndex
@@ -19,6 +20,60 @@ internal data class CarpetEmbroideryMesh(
 
 /** One marching-cell sample in padded image coordinates. */
 private data class ContourSample(val key: Long, val x: Double, val y: Double, val value: Double)
+
+/** Ordered scratch words for contours. Each full page is written once through the owned U32 writer. */
+private class CarpetContourWords(private val storage: OwnedBufferStore) : AutoCloseable {
+    private val memory = storage.capacity.reserve("resident", PAGE_WORDS * Int.SIZE_BYTES.toLong() + 128L)
+    private val tail = IntArray(PAGE_WORDS)
+    private val pages = ArrayList<LargeSequence<Long>>()
+    private var count = 0L
+
+    fun append(value: Long) {
+        storage.checkLifetime()
+        require(value in 0L..0xffff_ffffL)
+        val offset = (count % PAGE_WORDS).toInt()
+        tail[offset] = value.toInt()
+        count = Math.incrementExact(count)
+        if (offset == tail.lastIndex) {
+            memory.grow(256)
+            val page = storage.writer(CanonicalElements.u32, emptyMap(), PAGE_WORDS.toLong()).use { writer ->
+                for (word in tail) writer.append(word.toUInt().toLong())
+                storage.readWrittenU32(writer.finish())
+            }
+            pages.add(page)
+        }
+    }
+
+    operator fun get(index: Long): Long {
+        storage.checkLifetime()
+        require(index in 0L until count)
+        val page = Math.toIntExact(index / PAGE_WORDS)
+        val offset = (index % PAGE_WORDS).toInt()
+        return if (page == pages.size) tail[offset].toUInt().toLong() else pages[page][offset.toLong()]
+    }
+
+    override fun close() {
+        var failure: Throwable? = null
+        try {
+            for (page in pages) {
+                try {
+                    (page as? AutoCloseable)?.close()
+                } catch (problem: Throwable) {
+                    val primary = failure
+                    if (primary == null) failure = problem else if (primary !== problem) primary.addSuppressed(problem)
+                }
+            }
+        } finally {
+            pages.clear()
+            memory.close()
+        }
+        failure?.let { throw it }
+    }
+
+    private companion object {
+        const val PAGE_WORDS = 8192
+    }
+}
 
 /**
  * A padded raster corner can appear in the cell row above it and in its own row. A fan centre is
@@ -144,7 +199,6 @@ internal fun carpetEmbroidery(
     val width = Math.addExact(imageWidth, 2)
     val height = Math.addExact(imageHeight, 2)
     val gridCount = width.toLong() * height
-    val coordinates = CanonicalElements.exactFiniteBinary32
     val indices = CanonicalElements.u32
     val threshold32 = threshold.toFloat()
     require(imageWidth > 0 && imageHeight > 0 && physicalWidth > 0.0 && rise > 0.0 && embed >= 0.0 && inset >= 0.0)
@@ -153,8 +207,8 @@ internal fun carpetEmbroidery(
     fun ordered(index: Long) = index.toString().padStart(20, '0')
     // Patch and boundary ordinals retain their original order after the key frontiers advance.
     CarpetContourKeys(storage, width).use { vertexIds ->
-        storage.index<Long, Float>(::ordered, coordinates).use { points ->
-            storage.index<Long, Long>(::ordered, indices).use { patches ->
+        CarpetContourWords(storage).use { points ->
+            CarpetContourWords(storage).use { patches ->
                 CarpetContourKeys(storage, width).use { edgeStarts ->
                     storage.index<Long, Long>(::ordered, indices).use { boundary ->
                         CarpetBoundaryFrontier(storage, width, boundary).use { frontier ->
@@ -173,8 +227,11 @@ internal fun carpetEmbroidery(
                                     vertexIds[key]?.let { return it }
                                     val index = vertexCount++
                                     vertexIds[key] = index
-                                    points[2 * index] = ((x / imageWidth - 0.5) * physicalWidth).toFloat()
-                                    points[2 * index + 1] = ((0.5 - y / imageHeight) * surface.length).toFloat()
+                                    val pointX = ((x / imageWidth - 0.5) * physicalWidth).toFloat()
+                                    val pointY = ((0.5 - y / imageHeight) * surface.length).toFloat()
+                                    require(pointX.isFinite() && pointY.isFinite())
+                                    points.append(pointX.toRawBits().toUInt().toLong())
+                                    points.append(pointY.toRawBits().toUInt().toLong())
                                     return index
                                 }
 
@@ -193,10 +250,10 @@ internal fun carpetEmbroidery(
 
                                 /** Save each patch once and pair its directed edges with neighbouring patches. */
                                 fun append(polygon: List<Long>) {
-                                    val offset = 5 * patchCount++
-                                    patches[offset] = polygon.size.toLong()
+                                    patchCount++
+                                    patches.append(polygon.size.toLong())
                                     polygon.forEachIndexed { index, a ->
-                                        patches[offset + index + 1] = a
+                                        patches.append(a)
                                         val b = polygon[(index + 1) % polygon.size]
                                         val key = "${minOf(a, b)}-${maxOf(a, b)}"
                                         val previous = edgeStarts[key]
@@ -210,7 +267,7 @@ internal fun carpetEmbroidery(
                                             edgeStarts[key] = 0L
                                         }
                                     }
-                                    for (index in polygon.size + 1..4) patches[offset + index] = 0L
+                                    for (index in polygon.size + 1..4) patches.append(0L)
                                 }
 
                                 fun clip(first: ContourSample, second: ContourSample, centre: ContourSample) {
@@ -285,16 +342,6 @@ internal fun carpetEmbroidery(
 
                                 frontier.finish()
                                 require(patchCount > 0 && boundary.count > 0) { "The selected gold mask has no closed relief." }
-                                // The authoring index retains signed zero. Use the same exact layout in the paged sequence.
-                                val pointRows = storage.writer(
-                                    coordinates,
-                                    mapOf("signedZero" to "preserve", "precision" to "Binary32"),
-                                    points.count,
-                                ).use { writer ->
-                                    points.forEach(writer::append)
-                                    storage.sequence(writer.finish(), coordinates)
-                                }
-                                val patchRows = patches.sequence(storage)
                                 val edgeRows = boundary.sequence(storage)
                                 var developedLease: CapacityLease? = null
                                 try {
@@ -302,9 +349,11 @@ internal fun carpetEmbroidery(
                                     val count = Math.toIntExact(vertexCount)
                                     fun develop(index: Int): UV2 {
                                         val record = 2L * index
-                                        val s = (pointRows[record + 1].toDouble() + surface.length / 2.0).coerceIn(0.0, surface.length)
+                                        val pointX = Float.fromBits(points[record].toInt()).toDouble()
+                                        val pointY = Float.fromBits(points[record + 1].toInt()).toDouble()
+                                        val s = (pointY + surface.length / 2.0).coerceIn(0.0, surface.length)
                                         val halfWidth = surface.width(s) / 2.0
-                                        val u = pointRows[record].toDouble().coerceIn(-halfWidth + inset, halfWidth - inset)
+                                        val u = pointX.coerceIn(-halfWidth + inset, halfWidth - inset)
                                         return UV2(u, s)
                                     }
 
@@ -337,8 +386,8 @@ internal fun carpetEmbroidery(
                                     fun polygon(index: Long): List<Int> {
                                         if (index < 2 * patchCount) {
                                             val record = 5 * (index / 2)
-                                            val polygon = List(patchRows[record].toInt()) { corner ->
-                                                Math.toIntExact(patchRows[record + corner + 1])
+                                            val polygon = List(patches[record].toInt()) { corner ->
+                                                Math.toIntExact(patches[record + corner + 1])
                                             }
                                             // Raster Y runs opposite to physical developed arc. Bottom and top have opposite winds.
                                             return if (index % 2 == 0L) polygon else polygon.asReversed().map { it + count }
@@ -365,8 +414,6 @@ internal fun carpetEmbroidery(
                                 } finally {
                                     developedLease?.close()
                                     (edgeRows as? AutoCloseable)?.close()
-                                    (patchRows as? AutoCloseable)?.close()
-                                    (pointRows as? AutoCloseable)?.close()
                                 }
                             }
                         }
