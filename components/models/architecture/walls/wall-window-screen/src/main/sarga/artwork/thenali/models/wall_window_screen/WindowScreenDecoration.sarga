@@ -58,6 +58,8 @@ internal class WindowScreenDecoration(
     private val dome = values[fields.dome].value.map { ScreenLeafStation(it[0].value, it[1].value) }
     private val petalOutline = values[fields.petalOutline].value.map { ScreenLeafOutline(it[0].value, it[1].value) }
     private val lotusOutline = values[fields.lotusOutline].value.map { ScreenLeafOutline(it[0].value, it[1].value) }
+    // Repeated motifs share the immutable samples of their exact measurement field within this window plan.
+    private val measuredProfiles = mutableMapOf<SchemaField<ConfigurationRecord>, ScreenCarvingData>()
 
     fun length(field: SchemaField<Length>) = values[field].value.inMeters()
     fun checkActive() = DescriptorRowAccess.check(values)
@@ -95,13 +97,39 @@ internal class WindowScreenDecoration(
         height: Double,
         source: ConfigurationRecord,
         fields: ScreenCarving,
+    ) {
+        val data = readScreenCarving(fields, source, null, null, ::checkActive)
+        placeMeasured(name, at, height, data, 1.0)
+    }
+
+    /**
+     * Read a repeated profile the first time its field is used.
+     * An individually traced replacement still supplies its own samples and source metadata.
+     */
+    fun measuredProfile(
+        name: String,
+        at: Vec3,
+        height: Double,
+        field: SchemaField<ConfigurationRecord>,
         overrideFields: ScreenCarvingOverride? = null,
         replacement: ConfigurationRecord? = null,
         widthScale: Double = 1.0,
     ) {
-        val data = readScreenCarving(fields, source, overrideFields, replacement, widthScale, ::checkActive)
+        checkActive()
+        val data = if (replacement == null) {
+            measuredProfiles.getOrPut(field) {
+                readScreenCarving(carvings.fields, values[field].value, null, null, ::checkActive)
+            }
+        } else {
+            readScreenCarving(carvings.fields, values[field].value, overrideFields, replacement, ::checkActive)
+        }
+        placeMeasured(name, at, height, data, widthScale)
+    }
+
+    private fun placeMeasured(name: String, at: Vec3, height: Double, data: ScreenCarvingData, widthScale: Double) {
         val smooth = values[carvings.shadeFront].value
-        fun carving(samples: ScreenReliefSamples) = screenOrnamentRelief(samples, at, height, data.widthRatio,
+        val widthRatio = data.widthRatio * widthScale
+        fun carving(samples: ScreenReliefSamples) = screenOrnamentRelief(samples, at, height, widthRatio,
             data.right, data.up, data.backing, smooth, ::checkActive)
 
         val identity = mapOf("approved_sculpture_source_sha256" to data.digest)
@@ -123,8 +151,8 @@ internal class WindowScreenDecoration(
         val radius = diameter / 2.0
         val gap = values[fields.rosetteCentre].value.value * radius
         if (petals == 8) {
-            measured(name + "_eight_petal", Vec3(at.x, at.y, at.z - diameter / 2.0), diameter,
-                values[carvings.rosettes[variant]].value, carvings.fields)
+            measuredProfile(name + "_eight_petal", Vec3(at.x, at.y, at.z - diameter / 2.0), diameter,
+                carvings.rosettes[variant])
         } else {
             for (index in 0 until petals) {
                 val angle = 2.0 * PI * index / petals
@@ -149,7 +177,7 @@ internal class WindowScreenDecoration(
     fun lotus(name: String, at: Vec3, width: Double, height: Double) {
         if (variant != ScreenVariant.Lower) {
             val field = if (variant == ScreenVariant.Upper) carvings.palmette else carvings.middleLotus
-            measured(name, at, height, values[field].value, carvings.fields)
+            measuredProfile(name, at, height, field)
             return
         }
 
