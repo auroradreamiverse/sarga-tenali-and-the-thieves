@@ -15,9 +15,10 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Art
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.MeshAttributeBuffers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.captureUVCoordinates
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
@@ -160,19 +161,23 @@ internal class TiedDrapesStock(private val art: BlenderArtwork, private val root
         return indexed(TiedDrapesIndexedPart(shape.name, vertices, faces, shape.material, smooth = shape.smooth), properties)
     }
 
-    fun capture(shape: TiedDrapesIndexedPart): MeshData =
-        meshData(DescriptorRowAccess.storage(values), tiedDrapesSpace) {
+    fun capture(shape: TiedDrapesIndexedPart): MeshData {
+        val storage = DescriptorRowAccess.storage(values)
+        val cornerCount = shape.faces.sumOf { it.size.toLong() }
+        return meshData(storage, tiedDrapesSpace) {
             vertices(shape.vertices.size.toLong()) { i ->
                 val p = shape.vertices[Math.toIntExact(i)]
                 Point3.meters(tiedDrapesSpace, p.x, p.y, p.z)
             }
             edges(0L) { error("Edges are derived from indexed drape faces.") }
-            faces(shape.faces.size.toLong()) { i ->
+            faces(shape.faces.size.toLong(), cornerCount) { i ->
                 Face(shape.faces[Math.toIntExact(i)], 0, if (shape.smooth) FaceShade.Smooth else FaceShade.Flat)
             }
-            val corners = shape.faces.flatten()
-            val map = LargeSequence.borrowed(corners.size.toLong(), { DescriptorRowAccess.check(values) }) {
-                if (shape.uv.isEmpty()) UV2(0.0, 0.0) else shape.uv[corners[Math.toIntExact(it)]]
+            // Both named silk channels use the same UV sample at each ordered face corner.
+            val corners = shape.faces.asSequence().flatten().iterator()
+            val map = captureUVCoordinates(storage, cornerCount) {
+                val vertex = corners.next()
+                if (shape.uv.isEmpty()) UV2(0.0, 0.0) else shape.uv[vertex]
             }
             val silk = shape.material == "crimson_silk"
             uvMaps(if (silk) 2L else 1L) { layer ->
@@ -180,17 +185,18 @@ internal class TiedDrapesStock(private val art: BlenderArtwork, private val root
                 else UVMap(NativeId("metric-embroidery"), map, NativeName(region.get(regionKeys.embroideryUv)))
             }
             if (silk) {
+                val zero = MeshAttributeBuffers.scalars(storage, shape.vertices.size.toLong()) { 0.0 }
                 attributes(3L) { channel ->
                     val name = when (channel) {
                         0L -> region.get(regionKeys.lining)
                         1L -> region.get(regionKeys.embroidery)
                         else -> region.get(regionKeys.raisedGeometry)
                     }
-                    val zero = LargeSequence.borrowed(shape.vertices.size.toLong(), { DescriptorRowAccess.check(values) }) { 0.0 }
-                    TypedAttribute(NativeName(name), AttributeDomain.POINT, AttributeValues.Scalars(zero))
+                    TypedAttribute(NativeName(name), AttributeDomain.POINT, zero)
                 }
             }
         }
+    }
 
     /** The rear carrier is baked around the shaft first. Rotate its complete installed assembly as separate objects last. */
     suspend fun rotateRear(first: Int) {
