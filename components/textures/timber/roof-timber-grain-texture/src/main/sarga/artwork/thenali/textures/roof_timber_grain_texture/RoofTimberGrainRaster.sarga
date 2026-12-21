@@ -134,12 +134,6 @@ internal fun roofTimberRaster(
                 scaled(figureLength, 0.4)), values[schema.figureWarp]),
             spanX,
         ))
-        val tanhFine = images.tanh(fine, evaluation)
-        val heightField = images.multiply(tanhFine, scaled(amplitude, 0.5))
-        val normal = images.normalFromHeight(HeightNormalSpec(
-            heightField, domain, HeightNormalBoundary.Periodic, HeightNormalEncoding.HalfBiasRGB,
-        ))
-
         // Preserve the source's paint-independent roughness and the normalized height stored in the fourth image.
         val roughness = values[schema.roughness].value.value
         val variation = values[schema.variation].value.value
@@ -161,14 +155,42 @@ internal fun roofTimberRaster(
             val mask = (0.5 + 0.22 * ((1.0 - weight) * fine[r, c].value + weight * figure[r, c].value)).coerceIn(0.0, 1.0)
             (roughness + (mask * 2.0 - 1.0) * variation).coerceIn(0.0, 1.0)
         }
-        val encodedHeight = scalar { r, c -> heightField[r, c].inMeters() / heightMetres + 0.5 }
-        linkedMapOf(
-            "base_color" to baseColor,
-            "roughness" to packTimberImage(images, grid, "roughness", PixelMeaning.MaskData, ChannelEncoding.RawScalar, rough),
-            "normal" to packTimberImage(images, grid, "normal", PixelMeaning.NormalData, ChannelEncoding.RawScalar,
-                images.channel(normal, RasterChannel.R), images.channel(normal, RasterChannel.G), images.channel(normal, RasterChannel.B)),
-            "height" to packTimberImage(images, grid, "height", PixelMeaning.MaskData, ChannelEncoding.RawScalar, encodedHeight),
-        )
+        val roughnessImage = packTimberImage(images, grid, "roughness", PixelMeaning.MaskData,
+            ChannelEncoding.RawScalar, rough)
+
+        // The original normal and height image both consume this one metric height field.
+        val authoredHeight = images.multiply(images.tanh(fine, evaluation), scaled(amplitude, 0.5))
+        val heightBytes = Math.multiplyExact(count, Double.SIZE_BYTES.toLong())
+        storage.capacity.reserve("resident", heightBytes).use {
+            val metres = DoubleArray(Math.toIntExact(count))
+            for (row in 0L until height) {
+                storage.checkActive()
+                for (column in 0L until width) {
+                    metres[Math.toIntExact(row * width + column)] = authoredHeight[row, column].inMeters()
+                }
+            }
+
+            // Attach the metre unit to the captured words. The normal stencil can now reuse its neighbours.
+            val metre = ArtistValues.literal(Length.meters(1.0), Types.length, registry, context)
+            val heightField = images.multiply(scalar { row, column ->
+                metres[Math.toIntExact(row * width + column)]
+            }, metre)
+            val normal = images.normalFromHeight(HeightNormalSpec(
+                heightField, domain, HeightNormalBoundary.Periodic, HeightNormalEncoding.HalfBiasRGB,
+            ))
+            val encodedHeight = scalar { row, column ->
+                metres[Math.toIntExact(row * width + column)] / heightMetres + 0.5
+            }
+            linkedMapOf(
+                "base_color" to baseColor,
+                "roughness" to roughnessImage,
+                "normal" to packTimberImage(images, grid, "normal", PixelMeaning.NormalData, ChannelEncoding.RawScalar,
+                    images.channel(normal, RasterChannel.R), images.channel(normal, RasterChannel.G),
+                    images.channel(normal, RasterChannel.B)),
+                "height" to packTimberImage(images, grid, "height", PixelMeaning.MaskData,
+                    ChannelEncoding.RawScalar, encodedHeight),
+            )
+        }
     }
 }
 
