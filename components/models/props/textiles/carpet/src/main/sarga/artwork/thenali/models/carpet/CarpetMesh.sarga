@@ -1,6 +1,7 @@
 package artwork.thenali.models.carpet
 
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.captureUVCoordinates
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
@@ -39,29 +40,41 @@ internal class CarpetMesh(
      * channels. UVs are attached to loop ordinals so a rolled seam may use two values at one vertex.
      */
     fun capture(storage: OwnedBufferStore, pointScalars: Map<String, (Long) -> Double> = emptyMap()): MeshData {
-        val count = Math.toIntExact(faceCount)
         val channels = pointScalars.entries.toList()
-        return storage.capacity.reserve("resident", Math.multiplyExact(faceCount + 1L, Long.SIZE_BYTES.toLong())).use {
-            val starts = LongArray(count + 1)
-            for (face in 0 until count) {
+        return storage.withVerifiedBufferReads {
+            var cornerCount = 0L
+            for (face in 0L until faceCount) {
                 storage.checkActive()
-                starts[face + 1] = Math.addExact(starts[face], polygon(face.toLong()).size.toLong())
+                cornerCount = Math.addExact(cornerCount, polygon(face).size.toLong())
             }
+
             val shade = if (smooth) FaceShade.Smooth else FaceShade.Flat
-            val loops = LargeSequence.borrowed(starts.last(), storage::checkActive) { index ->
-                val found = starts.binarySearch(index)
-                val face = if (found >= 0) found else -found - 2
-                val corner = Math.toIntExact(index - starts[face])
-                uv(face.toLong(), corner, polygon(face.toLong())[corner])
-            }
             meshData(storage, carpetSpace) {
                 vertices(vertexCount) { index ->
                     val point = position(index)
                     Point3(carpetSpace, Length.meters(point.x), Length.meters(point.y), Length.meters(point.z))
                 }
                 edges(0L) { error("The source supplies polygon edges through its ordered loops.") }
-                faces(faceCount) { index -> Face(polygon(index), slot(index), shade) }
-                uvMaps(1L) { UVMap(NativeId("metric-uv"), loops, NativeName("metric UV metres")) }
+                faces(faceCount, cornerCount) { index -> Face(polygon(index), slot(index), shade) }
+
+                // Emit each authored corner once in face order, including different UVs on opposite seam faces.
+                uvMaps(1L) {
+                    var face = 0L
+                    var corner = 0
+                    var vertices = emptyList<Int>()
+                    val loops = captureUVCoordinates(storage, cornerCount) {
+                        if (corner == 0) vertices = polygon(face)
+                        val coordinate = uv(face, corner, vertices[corner])
+                        corner++
+                        if (corner == vertices.size) {
+                            face++
+                            corner = 0
+                        }
+                        coordinate
+                    }
+                    UVMap(NativeId("metric-uv"), loops, NativeName("metric UV metres"))
+                }
+
                 attributes(channels.size.toLong()) { index ->
                     val (name, valueAt) = channels[Math.toIntExact(index)]
                     val nativeName = NativeName(name)
