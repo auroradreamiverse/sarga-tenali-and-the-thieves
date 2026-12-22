@@ -135,14 +135,21 @@ internal class ThroneNativeStock(
             val parts = batch.map { it.value }
             art.details.editOwnedGeometry(SpecList.inline(parts), OwnedNativeGeometryPlan.withMaterialSlots { plan, origin, meshes, coordinates ->
                 require(coordinates == NativeCoordinatePolicy.Metres)
-                val native = ThroneNativeApi(plan, origin)
-                for ((index, target) in meshes.withIndex()) {
-                    val name = names[index]
-                    when {
-                        name.endsWith(".reference_fitted_head") ||
+                with(ThroneNativeApi(plan, origin)) {
+                    // Keep the original finish order and author one Blender loop body per batch.
+                    val work = list(*meshes.mapIndexed { index, target ->
+                        val name = names[index]
+                        val orientOnly = name.endsWith(".reference_fitted_head") ||
                             name.startsWith("sculpture.arm_head.") && name.endsWith(".anatomical_sculpture") ||
-                            name.contains(".flowing_mane_") -> native.orientSolid(target)
-                        else -> native.cleanSurface(target)
+                            name.contains(".flowing_mane_")
+                        tuple(ref(target), bool(orientOnly))
+                    }.toTypedArray())
+
+                    plan.forEachApi(origin, work) { member ->
+                        val target = item(member, 0)
+                        val orientOnly = item(member, 1)
+                        plan.whenApi(origin, orientOnly) { orientSolid(target) }
+                        plan.whenApi(origin, call(orientOnly, "__eq__", bool(false))) { cleanSurface(target) }
                     }
                 }
             })

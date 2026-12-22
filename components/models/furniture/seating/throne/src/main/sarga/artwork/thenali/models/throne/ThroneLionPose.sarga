@@ -158,7 +158,9 @@ internal class ThroneLionPose(
             set(owner, text("actual_closed_csg_triangulated_before_deformation"), bool(true))
             val matrix = plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Matrix", "Diagonal"),
                 arguments(listOf(tuple(number(horizontal), number(1.0), number(1.0), number(1.0)))))
-            for (target in refs) {
+
+            // Apply one copy of the exact deformation body to each owned part in source order.
+            plan.forEachApi(origin, list(*refs.map(::ref).toTypedArray())) { target ->
                 val data = mesh(target)
                 call(data, "transform", ref(matrix))
                 plan.forEachApi(origin, read(data, "vertices")) { vertex ->
@@ -200,7 +202,7 @@ internal class ThroneLionPose(
     suspend fun apply(head: ArtworkObject, parts: List<ArtworkObject>, spec: ThroneLionPoseSpec, features: List<String>) {
         native(listOf(head) + parts) { refs ->
             val owner = refs.first()
-            for (target in refs) {
+            plan.forEachApi(origin, list(*refs.map(::ref).toTypedArray())) { target ->
                 val data = mesh(target)
                 plan.forEachApi(origin, read(data, "vertices")) { vertex ->
                     val point = read(vertex, "co")
@@ -218,7 +220,11 @@ internal class ThroneLionPose(
             set(owner, text("actual_final_posed_closed_positive"), bool(true))
             ThroneFaceNative(this).updateView()
             val surface = plan.snapshotSurface(origin, owner, world = true)
-            for (target in refs.drop(1)) registerManeContacts(target, surface)
+            if (refs.size > 1) {
+                plan.forEachApi(origin, list(*refs.drop(1).map(::ref).toTypedArray())) { target ->
+                    registerManeContacts(target, surface)
+                }
+            }
         }
     }
 
