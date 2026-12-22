@@ -3,6 +3,7 @@ package artwork.thenali.models.throne
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkModel
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiNumericType
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
@@ -361,11 +362,15 @@ internal class ThroneLionFace(
         set(head, text(throneFaceCoordinates), ref(coordinates))
     }
 
-    /** Apply the measured recess only inside each carved physical region on the final retained skin. */
+    /** Write the measured recess weights in vertex order from the final retained skin. */
     private fun ThroneNativeApi.applyPatina(head: BlenderScriptRef<*>, cavities: List<ThroneCavity>, mouthY: Double) {
         val data = mesh(head)
         val fit = ThroneFaceNative(this)
-        val matching = cavities.map { cavity -> cavity to if (cavity.key == "mouth") null else fit.contactY(head, cavity.key) }
+        val matching = cavities.map { cavity ->
+            val contact = if (cavity.key == "mouth") number(mouthY) else ref(fit.contactY(head, cavity.key))
+            tuple(number(cavity.x), number(cavity.z), number(cavity.radii.x), number(cavity.radii.y),
+                number(cavity.radii.z), contact, bool(cavity.almond))
+        }
         val attributes = read(data, "attributes")
         val key = text(stock.giltFinishAttribute)
         plan.whenApi(origin, call(call(attributes, "__contains__", key), "__eq__", bool(false))) {
@@ -375,32 +380,61 @@ internal class ThroneLionFace(
         val tolerance = values[fields.cavityY].value.inMeters()
         val limit = values[fields.cavityLimit].value.value
         val gain = values[fields.cavityGain].value.value
-        plan.forEachApi(origin, read(data, "vertices")) { vertex ->
-            val point = read(vertex, "co")
-            val weight = list(number(0.0))
-            for ((cavity, contact) in matching) {
-                val centreY = contact?.let(::ref) ?: number(mouthY)
-                val qx = call(call(item(point, 0), "__sub__", number(cavity.x)), "__truediv__", number(cavity.radii.x))
-                val rz = if (cavity.almond) ref(call(fit.almondFactor(qx, socketEdge), "__mul__", number(cavity.radii.z)))
-                    else number(cavity.radii.z)
-                val qz = call(call(item(point, 2), "__sub__", number(cavity.z)), "__truediv__", rz)
-                val radial = call(call(qx, "__mul__", ref(qx)), "__add__", ref(call(qz, "__mul__", ref(qz))))
-                val y = item(point, 1)
-                val bottom = call(call(y, "__sub__", centreY), "__gt__", number(-cavity.radii.y * 1.2))
-                val top = call(call(y, "__sub__", centreY), "__lt__", number(tolerance))
-                val bounds = call(bottom, "__and__", ref(top))
-                val applies = call(call(radial, "__lt__", number(limit)), "__and__", ref(bounds))
-                whenApi(origin, applies) {
-                    val decay = call(call(call(radial, "__mul__", number(0.25)), "__neg__"), "__add__", number(1.0))
-                    val remaining = builtin(BlenderScriptApiBuiltin.Max, number(0.0), ref(decay))
-                    val sample = call(remaining, "__mul__", number(gain))
-                    val result = builtin(BlenderScriptApiBuiltin.Max, ref(item(weight, 0)), ref(sample))
-                    set(weight, integer(0L), ref(result))
+        val regions = list(*matching.toTypedArray())
+
+        // Keep the live coordinate and arithmetic buffers inside one Blender callback.
+        // Read Blender's stored Float32 coordinates once and keep the original Double math until the final write.
+        val writeWeights = plan.defineApiCallback(origin, 0) {
+            val vertices = read(data, "vertices")
+            val count = call(vertices, "__len__")
+            val coordinateBytes = call(count, "__mul__", integer(12))
+            val coordinateBuffer = plan.createApiByteBuffer(origin, ref(coordinateBytes))
+            val raw = call(plan.viewApiBuffer(origin, coordinateBuffer), "cast", text("f"))
+            call(vertices, "foreach_get", text("co"), ref(raw))
+            val coordinates = plan.createApiNumericArray(origin, ref(raw), BlenderScriptApiNumericType.Float64)
+            val xyz = call(coordinates, "reshape", integer(-1), integer(3))
+            fun axis(index: Long) = item(xyz, tuple(BlenderScriptApiValue.Slice(), integer(index)))
+            val x = axis(0)
+            val y = axis(1)
+            val z = axis(2)
+
+            val weightBytes = call(count, "__mul__", integer(8))
+            val weightBuffer = plan.createApiByteBuffer(origin, ref(weightBytes))
+            val doubles = call(plan.viewApiBuffer(origin, weightBuffer), "cast", text("d"))
+            val accumulated = plan.createApiNumericArray(origin, ref(doubles), BlenderScriptApiNumericType.Float64)
+
+            // Each cavity visits the same vertices and only replaces a strictly smaller weight.
+            plan.forEachApi(origin, regions) { region ->
+                val qx = call(call(x, "__sub__", ref(item(region, 0))), "__truediv__", ref(item(region, 2)))
+                val radiusZ = item(region, 4)
+                val depth = list(ref(radiusZ))
+                whenApi(origin, item(region, 6)) {
+                    val square = call(qx, "__mul__", ref(qx))
+                    val remaining = call(call(square, "__neg__"), "__add__", number(1.0))
+                    val bounded = call(remaining, "clip", number(0.0), BlenderScriptApiValue.None)
+                    val root = call(bounded, "__pow__", number(0.5))
+                    val factor = call(call(root, "__mul__", number(1.0 - socketEdge)), "__add__", number(socketEdge))
+                    set(depth, integer(0), ref(call(factor, "__mul__", ref(radiusZ))))
                 }
+                val qz = call(call(z, "__sub__", ref(item(region, 1))), "__truediv__", ref(item(depth, 0)))
+                val radial = call(call(qx, "__mul__", ref(qx)), "__add__", ref(call(qz, "__mul__", ref(qz))))
+                val deltaY = call(y, "__sub__", ref(item(region, 5)))
+                val bottomLimit = call(call(item(region, 3), "__neg__"), "__mul__", number(1.2))
+                val bottom = call(deltaY, "__gt__", ref(bottomLimit))
+                val top = call(deltaY, "__lt__", number(tolerance))
+                val within = call(call(radial, "__lt__", number(limit)), "__and__", ref(call(bottom, "__and__", ref(top))))
+                val decay = call(call(call(radial, "__mul__", number(0.25)), "__neg__"), "__add__", number(1.0))
+                val positive = call(decay, "clip", number(0.0), BlenderScriptApiValue.None)
+                val sample = call(positive, "__mul__", number(gain))
+                val update = call(within, "__and__", ref(call(sample, "__gt__", ref(accumulated))))
+                set(accumulated, ref(update), ref(item(sample, ref(update))))
             }
-            val index = ref(read(vertex, "index"))
-            write(item(weights, index), "value", ref(item(weight, 0)))
+
+            val final = call(accumulated, "astype", text("float32"))
+            call(weights, "foreach_set", text("value"), ref(final))
+            BlenderScriptApiValue.None
         }
+        plan.callApi(origin, BlenderScriptApiTarget.Result(writeWeights))
     }
 
     private suspend fun native(

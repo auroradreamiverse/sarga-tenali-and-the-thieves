@@ -132,16 +132,17 @@ internal class ThroneNativeApi(val plan: BlenderScriptPlan.Builder, val origin: 
             val signed = call(body, "calc_volume", keywords = mapOf("signed" to bool(true)))
             val physical = call(signed, "__abs__")
             requireApi(origin, call(physical, "__gt__", number(1e-12)), "An anatomical operand has no physical volume")
+            set(volume, integer(0L), ref(signed))
             whenApi(origin, call(signed, "__lt__", number(0.0))) {
                 val faces = builtin(BlenderScriptApiBuiltin.List, ref(read(body, "faces")))
                 plan.callApi(origin, qualified(BlenderScriptApiModule.Bmesh, "ops", "reverse_faces"),
                     arguments(listOf(ref(body)), mapOf("faces" to ref(faces))))
                 call(body, "to_mesh", ref(data))
                 call(data, "update")
+                val actual = call(body, "calc_volume", keywords = mapOf("signed" to bool(true)))
+                requireApi(origin, call(actual, "__gt__", number(0.0)), "An anatomical operand is not outward")
+                set(volume, integer(0L), ref(actual))
             }
-            val actual = call(body, "calc_volume", keywords = mapOf("signed" to bool(true)))
-            requireApi(origin, call(actual, "__gt__", number(0.0)), "An anatomical operand is not outward")
-            set(volume, integer(0L), ref(actual))
             set(target, text("actual_input_signed_volume_before_orientation_m3"), ref(signed))
         }
         return item(volume, 0)
