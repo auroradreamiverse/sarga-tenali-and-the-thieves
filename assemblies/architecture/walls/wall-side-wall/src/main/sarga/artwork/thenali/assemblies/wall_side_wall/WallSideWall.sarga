@@ -212,18 +212,31 @@ class WallSideWall : ArtistBlenderComponent<WallSideWallSchema>(WallSideWallSche
             add(singleton("trim", schema.trim))
         }
 
+        // Declare the holders in the original order, including their measured records.
         val lowerWindows = ArrayList<OwnedCollectionRef>()
-        val entity = values[schema.entity].value
-        val dot = ArtistValues.literal(".")
-        val separator = ArtistValues.literal("__")
-        for ((ordinal, place) in placements.withIndex()) {
+        val mounts = placements.mapIndexed { ordinal, place ->
             val inputId = place.values.get(keys.input)
             val holder = assemblies.collection(holders.at(measurements, ordinal.toLong()), root)
-            val prefix = "$entity.${place.id}"
             assemblies.applyProperties(holder, roleProperties(
                 property("aurora_source_entity_id", NativeMetadataType.Text, constant(sources.records[inputId].entityId)),
                 property("aurora_child_instance_json", NativeMetadataType.Text, constant(place.snapshot)),
             ))
+            if (inputId == "window_lower") lowerWindows += holder
+            place to holder
+        }
+
+        // The first use appends a source archive in Blender. Copy each source once
+        // before expanding repeated placements, so the frieze imports before the
+        // thousands of additional window objects populate the scene.
+        val usedSources = HashSet<String>()
+        val (firstUses, repeats) = mounts.partition { (place, _) -> usedSources.add(place.values.get(keys.input)) }
+
+        val entity = values[schema.entity].value
+        val dot = ArtistValues.literal(".")
+        val separator = ArtistValues.literal("__")
+        for ((place, holder) in firstUses + repeats) {
+            val inputId = place.values.get(keys.input)
+            val prefix = "$entity.${place.id}"
             assets.copySavedObjects(sources[inputId], holder, SavedObjectCopySpec(
                 SavedObjectCopyHierarchy.PreserveCollections, pose(values, place.values),
                 CopiedSourceIdentitySpec(
@@ -236,7 +249,6 @@ class WallSideWall : ArtistBlenderComponent<WallSideWallSchema>(WallSideWallSche
                 naming = SavedObjectNamingSpec.DestinationSource(separator),
                 descendantNames = CopiedCollectionNameSpec(separator = dot),
             ))
-            if (inputId == "window_lower") lowerWindows += holder
         }
 
         // Test the saved lower-window crowns in their actual final placements.
