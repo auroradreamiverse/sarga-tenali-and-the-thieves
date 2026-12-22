@@ -4,6 +4,7 @@ import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptAp
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiModule
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiName
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiNumericType
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptOrigin
@@ -70,6 +71,31 @@ internal class ThroneNativeApi(val plan: BlenderScriptPlan.Builder, val origin: 
     fun vector(point: Vec3) = vector(number(point.x), number(point.y), number(point.z))
     fun vector(x: BlenderScriptApiValue, y: BlenderScriptApiValue, z: BlenderScriptApiValue) =
         plan.callApi(origin, qualified(BlenderScriptApiModule.Mathutils, "Vector"), arguments(listOf(tuple(x, y, z))))
+
+    /** Read Blender's native vertex order and promote stored coordinates for the measured formulas. */
+    fun vertexCoordinates(vertices: BlenderScriptRef<*>, count: BlenderScriptRef<*>): BlenderScriptRef<*> {
+        val bytes = call(count, "__mul__", integer(12))
+        val buffer = plan.createApiByteBuffer(origin, ref(bytes))
+        val raw = call(plan.viewApiBuffer(origin, buffer), "cast", text("f"))
+        call(vertices, "foreach_get", text("co"), ref(raw))
+        val coordinates = plan.createApiNumericArray(origin, ref(raw), BlenderScriptApiNumericType.Float64)
+        return call(coordinates, "reshape", integer(-1), integer(3))
+    }
+
+    fun coordinateKey(axis: Long) = tuple(BlenderScriptApiValue.Slice(), integer(axis))
+
+    /** Scope working arrays to one native transform and write coordinates through Blender once. */
+    fun editVertexCoordinates(data: BlenderScriptRef<*>, edit: ThroneNativeApi.(BlenderScriptRef<*>) -> Unit) {
+        val transform = plan.defineApiCallback(origin, 1) { args ->
+            val vertices = read(args.single(), "vertices")
+            val coordinates = vertexCoordinates(vertices, call(vertices, "__len__"))
+            edit(coordinates)
+            val stored = call(coordinates, "astype", text("float32"))
+            call(vertices, "foreach_set", text("co"), ref(call(stored, "ravel")))
+            BlenderScriptApiValue.None
+        }
+        plan.callApi(origin, BlenderScriptApiTarget.Result(transform), arguments(listOf(ref(data))))
+    }
 
     /**
      * Copy actual owned mesh layers through BMesh. For a curve use Blender's
@@ -144,6 +170,20 @@ internal class ThroneNativeApi(val plan: BlenderScriptPlan.Builder, val origin: 
                 set(volume, integer(0L), ref(actual))
             }
             set(target, text("actual_input_signed_volume_before_orientation_m3"), ref(signed))
+        }
+        return item(volume, 0)
+    }
+
+    /** Measure a completed union using the source's unsigned volume calculation. */
+    fun physicalSolidVolume(target: BlenderScriptRef<*>): BlenderScriptRef<*> {
+        val data = mesh(target)
+        val volume = list(number(0.0))
+        plan.withApiBMesh(origin) { body ->
+            call(body, "from_mesh", ref(data))
+            val signed = call(body, "calc_volume", keywords = mapOf("signed" to bool(true)))
+            val actual = call(signed, "__abs__")
+            plan.requireApi(origin, call(actual, "__gt__", number(0.0)), "An anatomical result has no physical volume")
+            set(volume, integer(0L), ref(actual))
         }
         return item(volume, 0)
     }

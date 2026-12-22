@@ -163,9 +163,14 @@ internal class ThroneLionPose(
             plan.forEachApi(origin, list(*refs.map(::ref).toTypedArray())) { target ->
                 val data = mesh(target)
                 call(data, "transform", ref(matrix))
-                plan.forEachApi(origin, read(data, "vertices")) { vertex ->
-                    val point = read(vertex, "co")
-                    write(point, "z", ref(upperZ(item(point, 2))))
+                editVertexCoordinates(data) { coordinates ->
+                    val z = item(coordinates, coordinateKey(2))
+                    val input = call(call(z, "__sub__", number(start)), "__truediv__", number(full - start))
+                    val t = call(input, "clip", number(0.0), number(1.0))
+                    val amount = call(call(t, "__mul__", number(drop)), "__mul__", ref(t))
+                    val ease = call(call(call(t, "__mul__", number(2.0)), "__neg__"), "__add__", number(3.0))
+                    set(coordinates, coordinateKey(2),
+                        ref(call(z, "__sub__", ref(call(amount, "__mul__", ref(ease))))))
                 }
                 call(data, "update")
                 transformContacts(target, overwritePrototype = true) { x, y, z -> upperPoint(x, y, z, horizontal) }
@@ -204,10 +209,8 @@ internal class ThroneLionPose(
             val owner = refs.first()
             plan.forEachApi(origin, list(*refs.map(::ref).toTypedArray())) { target ->
                 val data = mesh(target)
-                plan.forEachApi(origin, read(data, "vertices")) { vertex ->
-                    val point = read(vertex, "co")
-                    val changed = place(item(point, 0), item(point, 1), item(point, 2), spec)
-                    write(vertex, "co", ref(changed))
+                editVertexCoordinates(data) { coordinates ->
+                    placeMeshCoordinates(coordinates, spec)
                 }
                 call(data, "update")
                 transformContacts(target, overwritePrototype = false) { x, y, z -> place(x, y, z, spec) }
@@ -382,6 +385,38 @@ internal class ThroneLionPose(
             }
         }
         return item(selected, 0)
+    }
+
+    /** Apply the same measured pose to the vertex arrays without changing the feature-point path. */
+    private fun ThroneNativeApi.placeMeshCoordinates(coordinates: BlenderScriptRef<*>, pose: ThroneLionPoseSpec) {
+        val x = item(coordinates, coordinateKey(0))
+        val y = item(coordinates, coordinateKey(1))
+        val z = item(coordinates, coordinateKey(2))
+
+        val mappedX = if (pose.metricX == null) call(x, "__truediv__", number(2.0 * requireNotNull(pose.halfWidth)))
+            else call(x, "__mul__", number(pose.metricX / pose.size.x))
+        val signed = if (pose.mirror) call(mappedX, "__neg__") else mappedX
+        val u = call(call(signed, "__mul__", number(pose.size.x)), "__add__", number(pose.base.x))
+        val centreY = (pose.yMinimum + pose.yMaximum) / 2.0
+        val relativeY = call(call(y, "__sub__", number(centreY)), "__truediv__", number(pose.yMaximum - pose.yMinimum))
+        val w = call(call(relativeY, "__mul__", number(pose.size.y)), "__add__", number(pose.base.y))
+        val relativeZ = call(call(z, "__sub__", number(pose.zMinimum)), "__truediv__", number(pose.zMaximum - pose.zMinimum))
+        val shaped = call(relativeZ, "copy")
+        call(shaped, "fill", number(pose.knots.last().second))
+
+        // The scalar path selects the first upper bound that contains the point.
+        // Later segments are written first so earlier segments take precedence at their exact boundary.
+        for ((lower, upper) in pose.knots.zipWithNext().asReversed()) {
+            val belongs = call(relativeZ, "__le__", number(upper.first))
+            val section = item(relativeZ, ref(belongs))
+            val at = call(call(section, "__sub__", number(lower.first)), "__truediv__", number(upper.first - lower.first))
+            val mapped = call(call(at, "__mul__", number(upper.second - lower.second)), "__add__", number(lower.second))
+            set(shaped, ref(belongs), ref(mapped))
+        }
+        val t = call(call(shaped, "__mul__", number(pose.size.z)), "__add__", number(pose.base.z))
+        set(coordinates, coordinateKey(0), ref(u))
+        set(coordinates, coordinateKey(1), ref(w))
+        set(coordinates, coordinateKey(2), ref(t))
     }
 
     private fun ThroneNativeApi.tupleRef(x: BlenderScriptRef<*>, y: BlenderScriptRef<*>, z: BlenderScriptRef<*>) =
