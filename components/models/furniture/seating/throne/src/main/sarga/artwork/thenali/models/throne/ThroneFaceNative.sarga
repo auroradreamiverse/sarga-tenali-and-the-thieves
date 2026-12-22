@@ -111,9 +111,17 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
     fun beforeCut(head: BlenderScriptRef<*>, cutter: BlenderScriptRef<*>, x: Double, z: Double, radii: Vec3,
         sampleX: List<Double>, sampleZ: List<Double>, margin: Double) = with(native) {
         updateView()
-        val before = orientSolid(head)
+        // Between consecutive cuts only the new cutter and other parts can change.
+        // Reuse a positive signed volume only when the previous scan did not rewrite the head.
+        val work = state(head)
+        val previous = call(work, "get", text(unchangedCutVolumeKey), number(0.0))
+        set(work, text(unchangedCutVolumeKey), number(0.0))
+        val before = list(ref(previous))
+        plan.whenApi(origin, call(previous, "__le__", number(0.0))) {
+            set(before, integer(0L), ref(orientSolid(head)))
+        }
         val tool = orientSolid(cutter)
-        val saved = list(ref(before), ref(tool))
+        val saved = list(ref(item(before, 0)), ref(tool))
         for (u in sampleX) for (v in sampleZ) {
             val a = (u - x) / (radii.x + margin)
             val b = (v - z) / (radii.z + margin)
@@ -156,6 +164,8 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
         val rays = call(remaining, "__floordiv__", integer(3L))
         increment(head, "actual_closed_cutter_count", integer(1L))
         increment(head, "actual_independent_csg_front_retention_ray_count", ref(rays))
+        val signed = item(head, text("actual_input_signed_volume_before_orientation_m3"))
+        set(state(head), text(unchangedCutVolumeKey), ref(signed))
     }
 
     fun beforeUnion(head: BlenderScriptRef<*>, part: BlenderScriptRef<*>) = with(native) {
@@ -261,5 +271,6 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
     private companion object {
         const val workKey = "tenali_throne_face_work"
         const val csgKey = "before_csg"
+        const val unchangedCutVolumeKey = "unchanged_volume_after_cut"
     }
 }
