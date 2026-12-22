@@ -32,8 +32,12 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
         call(read(context, "view_layer"), "update")
     }
 
-    fun frontRay(head: BlenderScriptRef<*>, x: Double, z: Double, distance: Double = 4.0) = with(native) {
-        val from = vector(Vec3(x, 2.0, z))
+    fun frontRay(head: BlenderScriptRef<*>, x: Double, z: Double, distance: Double = 4.0): BlenderScriptRef<*> =
+        with(native) { frontRay(head, number(x), number(z), distance) }
+
+    private fun frontRay(head: BlenderScriptRef<*>, x: BlenderScriptApiValue, z: BlenderScriptApiValue,
+        distance: Double = 4.0): BlenderScriptRef<*> = with(native) {
+        val from = vector(x, number(2.0), z)
         val direction = vector(Vec3(0.0, -1.0, 0.0))
         call(head, "ray_cast", ref(from), ref(direction), keywords = mapOf("distance" to number(distance)))
     }
@@ -122,14 +126,22 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
         }
         val tool = orientSolid(cutter)
         val saved = list(ref(item(before, 0)), ref(tool))
-        for (u in sampleX) for (v in sampleZ) {
-            val a = (u - x) / (radii.x + margin)
-            val b = (v - z) / (radii.z + margin)
-            if (a * a + b * b <= 1.0) continue
+        // Keep the original station filter in the authoring calculation. Pass its ordered results to one ray loop.
+        val stations = buildList {
+            for (u in sampleX) for (v in sampleZ) {
+                val a = (u - x) / (radii.x + margin)
+                val b = (v - z) / (radii.z + margin)
+                if (a * a + b * b <= 1.0) continue
+                add(tuple(number(u), number(v)))
+            }
+        }
+        plan.forEachApi(origin, list(*stations.toTypedArray())) { station ->
+            val u = ref(item(station, 0))
+            val v = ref(item(station, 1))
             val hit = frontRay(head, u, v)
-            plan.whenApi(origin, item(hit, 0)) {
-                call(saved, "append", number(u))
-                call(saved, "append", number(v))
+            whenApi(origin, item(hit, 0)) {
+                call(saved, "append", u)
+                call(saved, "append", v)
                 call(saved, "append", ref(item(item(hit, 1), 1)))
             }
         }

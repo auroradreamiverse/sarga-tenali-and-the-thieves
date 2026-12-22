@@ -2,6 +2,8 @@ package artwork.thenali.models.throne
 
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiBuiltin
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
+import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
@@ -55,13 +57,22 @@ internal class ThroneManeRootFit(
                 ThroneFaceNative(native).updateView()
                 val surface = plan.snapshotSurface(origin, meshes.first(), world = true)
                 with(native) {
-                    for ((index, lock) in locks.withIndex()) fit(surface, meshes[index + 1], lock.columns)
+                    // Compile the ordered fit once. Each call keeps its own buffers and the original lock's columns.
+                    val fitRoot = plan.defineApiCallback(origin, 3) { parameters ->
+                        fit(parameters[0], parameters[1], ref(parameters[2]))
+                        BlenderScriptApiValue.None
+                    }
+                    for ((index, lock) in locks.withIndex()) {
+                        plan.callApi(origin, BlenderScriptApiTarget.Result(fitRoot),
+                            arguments(listOf(ref(surface), ref(meshes[index + 1]), integer(lock.columns.toLong()))))
+                    }
                 }
             })
     }
 
     /** Read both cap skins before editing either one, matching the source's paired outward frame. */
-    private fun ThroneNativeApi.fit(surface: BlenderScriptRef<*>, hair: ThroneBlenderObjectRef, columns: Int) {
+    private fun ThroneNativeApi.fit(surface: BlenderScriptRef<*>, hair: BlenderScriptRef<*>,
+        columns: BlenderScriptApiValue) {
         val data = mesh(hair)
         val vertices = read(data, "vertices")
         val count = call(vertices, "__len__")
@@ -70,7 +81,7 @@ internal class ThroneManeRootFit(
         val inverse = call(world, "inverted")
         val front = list()
         val back = list()
-        val range = builtin(BlenderScriptApiBuiltin.Range, integer(columns.toLong()))
+        val range = builtin(BlenderScriptApiBuiltin.Range, columns)
         plan.forEachApi(origin, range) { column ->
             val other = call(half, "__add__", ref(column))
             val near = read(item(vertices, ref(column)), "co")
