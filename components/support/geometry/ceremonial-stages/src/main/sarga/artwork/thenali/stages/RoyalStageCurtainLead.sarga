@@ -6,6 +6,8 @@ import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedRoleSnapshotSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.ClothTieResult
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.FittedTextileTubeRoute
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.FittedTextileTubeSpec
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
@@ -32,8 +34,6 @@ import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValu
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
-import kotlin.math.sqrt
 
 /**
  * Connects the fitted cloth tie to the front rosette on the same post. The
@@ -54,20 +54,12 @@ internal suspend fun BlenderArtwork.buildRoyalStageClothTieLead(
     val context = DescriptorRowAccess.context(measurements)
     val registry = requireNotNull(context.registry)
     val coordinates = registry.providedBlenderArtistProfile().coordinates
-    val knot = AuthoredMeshSurfaceCoordinates(coordinates, null).local(fittedTie.knot)
-    val anchor = nearestRoyalStageBezelPoint(collection, bezelId, knot, coordinates)
-
-    val fraction = measurements[schema.textileGeometryTieBindingLeadMidFraction].value.value.toFloat()
-    val sag = NativeCoordinates.writeLength(measurements[schema.textileGeometryTieBindingLeadSagM].value, coordinates).toFloat()
-    fun mix(start: Double, end: Double): Float = start.toFloat() * (1f - fraction) + end.toFloat() * fraction
-    val middle = Vec3(mix(knot.x, anchor.x).toDouble(), mix(knot.y, anchor.y).toDouble(),
-        (mix(knot.z, anchor.z) - sag).toDouble())
-    val world = CoordinateSpaceId("world")
-    val path = LargeSequence.of(knot, middle, anchor).mapValues { point ->
-        Point3(world, NativeCoordinates.readLength(point.x, coordinates),
-            NativeCoordinates.readLength(point.y, coordinates), NativeCoordinates.readLength(point.z, coordinates))
-    }
-
+    val sites = royalStageBezelSites(collection, bezelId, coordinates)
+    val route = FittedTextileTubeRoute.ConnectStart(
+        sites,
+        measurements[schema.textileGeometryTieBindingLeadMidFraction],
+        measurements[schema.textileGeometryTieBindingLeadSagM],
+    )
     val resolution = DescriptorRowAccess.value(measurements,
         nativeIntegerBindingFromLong(from(schema.textileGeometryTieBindingCurveResolution)))
     val tieProperty = fittedTie.body.descriptor.properties.properties.single { it.name == "aurora_entity_id" }
@@ -76,8 +68,11 @@ internal suspend fun BlenderArtwork.buildRoyalStageClothTieLead(
         property("start_support_entity_id", NativeMetadataType.Text, constant(tieId)),
         property("end_support_entity_id", NativeMetadataType.Text, constant(bezelId)),
     )
-    createRoyalStageCord(collection, role, gilt, path, measurements[schema.textileGeometryTieBindingLeadRadiusM],
-        resolution, properties)
+    textiles.fittedTube(
+        FittedTextileTubeSpec(fittedTie.path, measurements[schema.textileGeometryTieBindingLeadRadiusM],
+            resolution, NativeTubeSpline.AutoBezier, route),
+        role, collection, gilt, properties,
+    )
 }
 
 /**
@@ -91,7 +86,7 @@ internal suspend fun BlenderArtwork.buildRoyalStageTieHangingCord(
     schema: RoyalStageTextileFields,
     fittedTie: ClothTieResult,
     tasselHeadId: String,
-    path: LargeSequence<Point3>,
+    route: FittedTextileTubeRoute.HangFromLoop,
 ) {
     val tieProperty = fittedTie.body.descriptor.properties.properties.single { it.name == "aurora_entity_id" }
     val tieId = (tieProperty.value as NativeMetadataValue.Text).value
@@ -101,20 +96,22 @@ internal suspend fun BlenderArtwork.buildRoyalStageTieHangingCord(
         property("hanging_from_entity_id", NativeMetadataType.Text, constant(tieId)),
         property("supporting_entity_id", NativeMetadataType.Text, constant(tasselHeadId)),
     )
-    createRoyalStageCord(collection, role, gilt, path, measurements[schema.textileGeometryTieHangingCordRadiusM],
-        resolution, properties)
+    textiles.fittedTube(
+        FittedTextileTubeSpec(fittedTie.path, measurements[schema.textileGeometryTieHangingCordRadiusM],
+            resolution, NativeTubeSpline.AutoBezier, route),
+        role, collection, gilt, properties,
+    )
 }
 
 /**
- * Selects the observed front bezel by its stage entity identity. The nearest point
- * uses the ordered native control points, including the bezel's saved world transform.
+ * Supplies the bezel's control points in world space, in the order Blender will
+ * consider them when it finds the closest point to the fitted knot.
  */
-internal suspend fun BlenderArtwork.nearestRoyalStageBezelPoint(
+private suspend fun BlenderArtwork.royalStageBezelSites(
     collection: OwnedCollectionRef,
     bezelId: String,
-    origin: Vec3,
     coordinates: NativeCoordinatePolicy,
-): Vec3 {
+): LargeSequence<Point3> {
     val identity = MetadataKey.text("aurora_entity_id")
     val selection = assemblies.objects(collection, OwnedRoleSnapshotSpec(identity, ArtistValues.literal(bezelId)))
     val bezel = selection.entries.single { it.role == bezelId }.`object`
@@ -122,11 +119,11 @@ internal suspend fun BlenderArtwork.nearestRoyalStageBezelPoint(
     require(source.spline == NativeTubeSpline.Poly && source.cyclic) { "A stage cord requires the post's closed polyline bezel" }
     val mapping = AuthoredMeshSurfaceCoordinates(coordinates, requireNotNull(bezel.matrixWorld).value)
 
-    return source.points.mapValues { mapping.world(mapping.local(it.position)) }.minBy { point ->
-        val dx = point.x.toFloat() - origin.x.toFloat()
-        val dy = point.y.toFloat() - origin.y.toFloat()
-        val dz = point.z.toFloat() - origin.z.toFloat()
-        sqrt((dx * dx).toDouble() + (dy * dy).toDouble() + (dz * dz).toDouble())
+    val world = CoordinateSpaceId("world")
+    return source.points.mapValues { point ->
+        val position = mapping.world(mapping.local(point.position))
+        Point3(world, NativeCoordinates.readLength(position.x, coordinates),
+            NativeCoordinates.readLength(position.y, coordinates), NativeCoordinates.readLength(position.z, coordinates))
     }
 }
 
