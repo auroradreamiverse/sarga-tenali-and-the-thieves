@@ -1,24 +1,23 @@
 package artwork.thenali.models.tied_drapes
 
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.AuthoredClothTie
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.FittedTextileStrandSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.OwnedPointPath
+import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.ClothTieSpec
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ListType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.SchemaScope
-import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeMatrixWorld
+import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
 import kotlin.math.PI
-import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 internal val drapeIdentityMatrix = NativeMatrixWorld(List(16) { i -> if (i % 5 == 0) "3f800000" else "00000000" })
 
@@ -40,63 +39,35 @@ internal class TiedDrapesRopeFields(values: SchemaScope) {
     init { rope.metadata("strand_contact_policy") }
 }
 
-internal data class TiedDrapesBraid(val strands: List<TiedDrapesTube>, val knot: Vec3, val length: Double, val pitch: Double)
+/** Submit the measured rope controls so Blender fits and winds each loop against the cloth. */
+internal class TiedDrapesRope(values: Measurements, fields: TiedDrapesRopeFields) {
+    private val height = values[fields.height].value
+    private val radius = values[fields.radius]
+    private val spacing = values[fields.spacing]
+    private val offsets = values[fields.levels].value
+    private val orbit = values[fields.orbit]
+    private val strand = values[fields.strand]
+    private val pitch = values[fields.pitch]
+    private val bend = values[fields.bend]
+    private val embed = values[fields.embed]
+    private val caps = values[fields.caps]
+    private val spans = values[fields.spans]
+    val loopCount get() = Math.toIntExact(offsets.count)
 
-/** Fit the actual occupied section through the SDK's cloth capsule before laying out the original helix. */
-internal class TiedDrapesRope(private val values: Measurements, fields: TiedDrapesRopeFields) {
-    private val height = values[fields.height].value.inMeters()
-    private val radius = values[fields.radius].value.inMeters()
-    private val maxSpacing = values[fields.spacing].value.inMeters()
-    private val offsets = values[fields.levels].value.map { it.inMeters() }
-    private val orbit = values[fields.orbit].value.inMeters()
-    private val strand = values[fields.strand].value.inMeters()
-    private val pitch = values[fields.pitch].value.inMeters()
-    private val bend = values[fields.bend].value.inMeters()
-    private val embed = values[fields.embed].value.inMeters()
-    private val caps = values[fields.caps].value
-    private val spans = values[fields.spans].value
-    val loopCount get() = offsets.size
-
-    fun fit(name: String, mesh: MeshData, cloth: ArtworkObject, loop: Int): TiedDrapesBraid {
-        val controls = AuthoredClothTie.Controls(cloth.address, height + offsets[loop], radius, embed, bend, 0.00002,
-            ScalarVector3(1.0, 0.0, 0.0), 0.0, 1.0, caps, spans)
-        val fitted = AuthoredClothTie.prepare(mesh, drapeIdentityMatrix, NativeCoordinatePolicy.Metres, null, controls,
-            cloth.descriptor.id.value, DescriptorRowAccess.storage(values).capacity) { DescriptorRowAccess.check(values) }
-        val points = fitted.points.map { Vec3(it.x.inMeters(), it.y.inMeters(), it.z.inMeters()) }
-        val knot = Vec3(fitted.knot.x.inMeters(), fitted.knot.y.inMeters(), fitted.knot.z.inMeters())
-        val guides = points + points.first()
-        val arc = DoubleArray(guides.size)
-        for (i in 1 until guides.size) arc[i] = arc[i - 1] + drapeDistance(guides[i - 1], guides[i])
-        val span = arc.last()
-        val count = maxOf(guides.size, ceil(span / maxSpacing).toInt())
-        val origin = drapeNativeMean(points)
-
-        // Resample the closed guide by arc, including the final knot. Lay both gold-thread
-        // strands along the same stations with the authored half-period phase difference.
-        val first = ArrayList<Vec3>(count + 1)
-        val second = ArrayList<Vec3>(count + 1)
-        var segment = 0
-        for (i in 0..count) {
-            DescriptorRowAccess.check(values)
-            val s = span * i / count
-            while (segment < arc.lastIndex - 1 && arc[segment + 1] <= s) segment++
-            val t = (s - arc[segment]) / (arc[segment + 1] - arc[segment])
-            val from = guides[segment]
-            val to = guides[segment + 1]
-            val p = drapeMix(from, to, t)
-            val dx = p.x - origin.x
-            val dy = p.y - origin.y
-            val norm = sqrt(dx * dx + dy * dy)
-            val radial = Vec3(dx / norm, dy / norm, 0.0)
-            val angle = 2.0 * PI * s / pitch
-            fun position(phase: Double) = p + radial * (orbit * cos(phase)) + Vec3(0.0, 0.0, orbit * sin(phase))
-            first.add(position(angle))
-            second.add(position(angle + PI))
+    suspend fun fit(name: String, cloth: ArtworkObject, loop: Int, stock: TiedDrapesStock): OwnedPointPath {
+        val controls = ClothTieSpec(
+            ArtistValues.literal(height + offsets[loop.toLong()]), radius, embed, bend,
+            ArtistValues.literal(Length.meters(.00002)), ArtistValues.literal(ScalarVector3(1.0, 0.0, 0.0)),
+            ArtistValues.scalar(0.0), ArtistValues.scalar(1.0), caps, spans, stock.curveResolution,
+        )
+        val guide = stock.textiles.fitTieGuide(cloth, controls)
+        // The paired strands share the same fitted stations and keep their original opposing phases.
+        for (index in 0..1) {
+            val spec = FittedTextileStrandSpec(guide, strand, stock.curveResolution, spacing, orbit, pitch,
+                ArtistValues.scalar(index * PI))
+            stock.fittedStrand("$name.strand.$index", spec, drapeProperties(drapeCount("actual_braid_strand_index", index.toLong())))
         }
-        val strands = listOf(first, second).mapIndexed { index, path ->
-            TiedDrapesTube("$name.strand.$index", path, strand, "gold_thread")
-        }
-        return TiedDrapesBraid(strands, knot, span, pitch)
+        return guide
     }
 }
 
@@ -187,19 +158,6 @@ internal class TiedDrapesTassels(values: Measurements, fields: TiedDrapesTasselF
         }
         return TiedDrapesTasselParts(cord, lathes, stones, paths)
     }
-}
-
-/** Native vector addition stores each intermediate coordinate at Blender precision. */
-internal fun drapeNativeMean(points: List<Vec3>): Vec3 {
-    var x = 0f
-    var y = 0f
-    var z = 0f
-    for (point in points) {
-        x += point.x.toFloat()
-        y += point.y.toFloat()
-        z += point.z.toFloat()
-    }
-    return Vec3((x / points.size).toDouble(), (y / points.size).toDouble(), (z / points.size).toDouble())
 }
 
 internal fun drapeMix(a: Vec3, b: Vec3, t: Double): Vec3 =

@@ -151,32 +151,25 @@ internal class TiedDrapesConstruction(private val values: Measurements, private 
             roses.build(tab.rose(), stock, entity)
         }
 
-        // Fit each parallel rope independently. Both tassels and the central setting
-        // use the float-accumulated mean of the real capsule exits.
-        val knots = ArrayList<Vec3>()
+        // Blender fits each parallel rope and places the setting and tassels at the mean knot.
         val stem = "tieback.$label"
-        for (index in 0 until rope.loopCount) {
-            val fit = rope.fit("$stem.loop.$index", mesh, cloth, index)
-            knots.add(fit.knot)
-            for ((strand, tube) in fit.strands.withIndex()) {
-                stock.tube(tube, drapeProperties(drapeNumber("actual_continuous_twist_pitch_m", fit.pitch),
-                    drapeNumber("actual_loop_guide_length_m", fit.length), drapeCount("actual_braid_strand_index", strand.toLong())))
-            }
-        }
-        val knot = drapeNativeMean(knots)
-        roses.build(roses.tieback("$stem.emerald_rosette", knot), stock, entity)
-        for ((index, side) in listOf(-1, 1).withIndex()) {
-            val name = "$stem.tassel.$index"
-            val parts = tassels.at(name, knot, side)
-            stock.tube(parts.cord)
-            stock.lathe(parts.lathes.first())
-            for ((offset, stone) in parts.stones.withIndex()) {
-                stock.lathe(parts.lathes[offset + 1])
-                stock.ellipsoid(stone)
-            }
-            for ((thread, tube) in parts.threads.withIndex()) {
-                stock.tube(tube, drapeProperties(drapeCount("actual_tassel_thread_index", thread.toLong()),
-                    drapeText("actual_tassel_owner", name)))
+        val guides = (0 until rope.loopCount).map { index -> rope.fit("$stem.loop.$index", cloth, index, stock) }
+        stock.atFittedMean(guides) {
+            val origin = Vec3(0.0, 0.0, 0.0)
+            roses.build(roses.tieback("$stem.emerald_rosette", origin), stock, entity)
+            for ((index, side) in listOf(-1, 1).withIndex()) {
+                val name = "$stem.tassel.$index"
+                val parts = tassels.at(name, origin, side)
+                stock.tube(parts.cord)
+                stock.lathe(parts.lathes.first())
+                for ((offset, stone) in parts.stones.withIndex()) {
+                    stock.lathe(parts.lathes[offset + 1])
+                    stock.ellipsoid(stone)
+                }
+                for ((thread, tube) in parts.threads.withIndex()) {
+                    stock.tube(tube, drapeProperties(drapeCount("actual_tassel_thread_index", thread.toLong()),
+                        drapeText("actual_tassel_owner", name)))
+                }
             }
         }
         if (panel == 1) stock.rotateRear(firstMember)
