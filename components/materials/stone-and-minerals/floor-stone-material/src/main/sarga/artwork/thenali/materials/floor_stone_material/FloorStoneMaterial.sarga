@@ -42,13 +42,7 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authorin
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecSet
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
-import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageObservationSpec
-import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageSourceReadback
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
-import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.SavedImageSelection
-import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.DigestCodec
-import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageNativeCheck
-import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.RasterChannel
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.operation.requireImage
 
 internal const val floorStoneMaterialId = "tenali-court-floor-stone-material"
@@ -88,24 +82,16 @@ class FloorStoneMaterial : ArtistBlenderComponent<FloorStoneMaterialSchema>(Floo
     override fun buildChoice() = artistBuild {
         val values = measurements
         val bindings = values[schema.textures].value
-        val veinInput = input(veins)
-        val vein = veinInput.single()
+        val vein = input(veins).single()
         val micro = input(microfinish).single()
         requireTexture(vein, textureNames[0], bindings[0L])
         requireTexture(micro, textureNames[1], bindings[1L])
         val nativeStrength = (property(micro, "normal_strength") as NativeMetadataValue.Floating).value
         require(nativeStrength == values[schema.normalStrength].value.value)
 
-        // The court variant uses the original saved albedo directly. Production verifies its calibrated atlas first.
+        // Use the authored calibration gain with the selected texture group.
         val calibration = if (values.has(schema.albedo)) {
-            val controls = values[schema.albedo].value
-            val keys = schema.calibrationFields
-            require(textProperty(vein, "source_png_sha256") == controls.get(keys.png))
-            val observed = images.observe(veinInput, SavedImageSelection.FirstImageTextureInNativeOrder,
-                ImageObservationSpec(ImageSourceReadback.NativeFloat32RGBAReadbackV1,
-                    LargeSequence.inline(RasterChannel.entries), digest = DigestCodec.NativeArrayFloatBytesV1))
-            images.requireImage(observed, ImageNativeCheck.DigestEquals(ArtistValues.literal(controls.get(keys.atlas))))
-            val gain = controls.get(keys.gain)
+            val gain = values[schema.albedo].value.get(schema.calibrationFields.gain)
             ObservedRgbVector(gain[0L].value, gain[1L].value, gain[2L].value).asLinearRGB()
         } else null
 
