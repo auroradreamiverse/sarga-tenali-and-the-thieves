@@ -34,6 +34,7 @@ import aurora.dreamiverse.sarga.libraries.video.timeline.composition.model.*
 import aurora.dreamiverse.sarga.libraries.video.timeline.delivery.model.*
 import aurora.dreamiverse.sarga.libraries.video.timeline.processing.model.*
 import aurora.dreamiverse.sarga.libraries.video.timeline.profile.authoring.videoProfile
+import aurora.dreamiverse.sarga.libraries.video.timeline.profile.model.VideoProfileRef
 import aurora.dreamiverse.sarga.libraries.video.timeline.profile.model.VideoWorkingColor
 import aurora.dreamiverse.sarga.libraries.video.timeline.signal.model.*
 import aurora.dreamiverse.sarga.libraries.video.timeline.source.model.RenderSequenceUse
@@ -63,13 +64,8 @@ internal fun CreativeModelBuilder.addRoyalCourtDelivery(
     val sourceTime = VideoTimeRange(clock.mapping.timeAt(videoFrame(1)), clock.mapping.timeAt(videoFrame(145)))
 
     // Preserve the approved display values. Delivery packs them to limited-range Y′CbCr.
-    val working = VideoWorkingColor.Srgb
-    val processing = VideoVisualProcessing(
-        VideoOrientationPolicy.ApplyDeclared, VideoColorConversion.MatchWorking,
-        VideoImageRegion.FullDisplay(VideoMissingPixels.Reject),
-        VideoPlacement.NativeAt(VideoPixelPoint(0.0, 0.0)), VideoScalarAnimation.Constant(1.0),
-    )
-    val canvas = VideoCanvas(geometry, working, VideoBackground.Solid(0.0, 0.0, 0.0))
+    val picture = royalCourtDeliveryPicture(geometry)
+    val (canvas, processing) = picture
     val clip = VideoClip(
         VideoClipId("tour"),
         VideoVisualSource.Sequence(
@@ -101,10 +97,37 @@ internal fun CreativeModelBuilder.addRoyalCourtDelivery(
             outputOf(timelineInstance, tourOutput(timeline, "timelines", VideoTimelineContracts.timelines), OutputSelection.Scalar)))
     }
 
+    val profile = royalCourtMovieProfile(picture).first
+    val deliveryDefinition = define("court-movie-definition", delivery.definitionType) {
+        VideoDeliveryDefinition(
+            composition = Default.Value(VideoCompositionUse("composition", 0, VideoCompositionId("main"))),
+            profile = Default.Value(profile),
+        )
+    }
+    val deliveryInstance = instantiate("court-movie", deliveryDefinition)
+    configure("court-movie-config", deliveryInstance, delivery) {
+        bind(tourInput(delivery, "composition", VideoCompositionContracts.compositions), InputBinding.FromOutput(
+            outputOf(compositionInstance, tourOutput(composition, "compositions", VideoCompositionContracts.compositions), OutputSelection.Scalar)))
+    }
+}
+
+internal fun royalCourtDeliveryPicture(geometry: ImageGeometry): VideoDeliveryPicture {
+    val working = VideoWorkingColor.Srgb
+    val processing = VideoVisualProcessing(
+        VideoOrientationPolicy.ApplyDeclared, VideoColorConversion.MatchWorking,
+        VideoImageRegion.FullDisplay(VideoMissingPixels.Reject),
+        VideoPlacement.NativeAt(VideoPixelPoint(0.0, 0.0)), VideoScalarAnimation.Constant(1.0),
+    )
+    val canvas = VideoCanvas(geometry, working, VideoBackground.Solid(0.0, 0.0, 0.0))
+    return VideoDeliveryPicture(canvas, processing)
+}
+
+internal fun CreativeModelBuilder.royalCourtMovieProfile(picture: VideoDeliveryPicture):
+    Pair<VideoProfileRef<VideoDeliveryProfile>, VideoDeliveryProfile> {
     // Match libx264's original constant quality, medium preset, yuv420p and fast-start MP4.
     val container = VideoContainerSettings.Mp4(1000, 12288, true)
     val signal = VideoSignalSpec(
-        geometry, VideoPixelEncoding.Ycbcr(8, VideoChromaSubsampling.S420),
+        picture.canvas.geometry, VideoPixelEncoding.Ycbcr(8, VideoChromaSubsampling.S420),
         H273Color(VideoPrimaries.Bt709, VideoTransfer.Srgb, VideoMatrix.Smpte170M, VideoRange.Limited, VideoChromaLocation.Left),
         ImageAlpha.Absent, VideoScan.Progressive,
     )
@@ -120,22 +143,12 @@ internal fun CreativeModelBuilder.addRoyalCourtDelivery(
         VideoEncoderIdentity("thenali.royal-court-h264", 1),
         LargeSequence.of(VideoEncoderAdmission(container, x264, signal, pixels, VideoCadenceKind.Cfr, LargeSequence.empty())),
     ))
-    val profile = videoProfile("tour-mp4", VideoTypes.deliveryProfile, VideoDeliveryProfile(
-        VideoDeliveryPicture(canvas, processing), VideoDeliverySampling.Preserve, signal, x264, pixels, container,
+    val profile = VideoDeliveryProfile(
+        picture, VideoDeliverySampling.Preserve, signal, x264, pixels, container,
         VideoTimestampPolicy(VideoTimestampQuantization.Exact, VideoTimestampQuantization.Exact),
         LargeSequence.empty(), encoder, VideoDeliveryMetadata(null, null),
-    ))
-    val deliveryDefinition = define("court-movie-definition", delivery.definitionType) {
-        VideoDeliveryDefinition(
-            composition = Default.Value(VideoCompositionUse("composition", 0, VideoCompositionId("main"))),
-            profile = Default.Value(profile),
-        )
-    }
-    val deliveryInstance = instantiate("court-movie", deliveryDefinition)
-    configure("court-movie-config", deliveryInstance, delivery) {
-        bind(tourInput(delivery, "composition", VideoCompositionContracts.compositions), InputBinding.FromOutput(
-            outputOf(compositionInstance, tourOutput(composition, "compositions", VideoCompositionContracts.compositions), OutputSelection.Scalar)))
-    }
+    )
+    return videoProfile("tour-mp4", VideoTypes.deliveryProfile, profile) to profile
 }
 
 /** Recover the installed schema's generic types after checking both of its exact type keys. */

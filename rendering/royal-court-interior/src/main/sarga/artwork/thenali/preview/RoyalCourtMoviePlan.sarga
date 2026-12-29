@@ -1,0 +1,65 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.contracts.core.identity.model.InstanceId
+import aurora.dreamiverse.sarga.contracts.core.plan.model.CompiledPlanEmission
+import aurora.dreamiverse.sarga.contracts.core.plan.operation.PlanRequest
+import aurora.dreamiverse.sarga.execution.video.delivery.operation.authoring.renderedPngMovie
+import aurora.dreamiverse.sarga.libraries.components.schema.authoring.registerComponentBuiltins
+import aurora.dreamiverse.sarga.libraries.core.references.model.InstanceRef
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeContext
+import aurora.dreamiverse.sarga.libraries.foundation.plan.operation.CompiledPlanEntry
+import aurora.dreamiverse.sarga.libraries.foundation.plan.operation.PlanEntryContext
+import aurora.dreamiverse.sarga.libraries.foundation.registry.FoundationRegistry
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.authoring.registerRenderingSources
+import aurora.dreamiverse.sarga.libraries.video.delivery.composition.authoring.registerVideoComposition
+import aurora.dreamiverse.sarga.libraries.video.delivery.delivery.authoring.registerVideoDelivery
+import aurora.dreamiverse.sarga.libraries.video.delivery.delivery.model.DeclaredVideoDelivery
+import aurora.dreamiverse.sarga.libraries.video.delivery.delivery.model.DeclaredVideoDeliveryBundle
+import aurora.dreamiverse.sarga.libraries.video.delivery.delivery.model.VideoDeliveryAddress
+import aurora.dreamiverse.sarga.libraries.video.delivery.delivery.model.VideoDeliveryId
+import aurora.dreamiverse.sarga.libraries.video.delivery.delivery.model.VideoDeliveryTypes
+import aurora.dreamiverse.sarga.libraries.video.delivery.source.authoring.registerVideoAudioExtract
+import aurora.dreamiverse.sarga.libraries.video.delivery.source.authoring.registerVideoSource
+import aurora.dreamiverse.sarga.libraries.video.delivery.timeline.authoring.registerVideoTimeline
+import aurora.dreamiverse.sarga.libraries.video.timeline.composition.model.VideoCompositionAddress
+import aurora.dreamiverse.sarga.libraries.video.timeline.composition.model.VideoCompositionId
+import aurora.dreamiverse.sarga.libraries.video.timeline.composition.model.VideoCompositionTypes
+import aurora.dreamiverse.sarga.libraries.video.timeline.timeline.authoring.videoFrame
+import aurora.dreamiverse.sarga.libraries.video.timeline.timeline.authoring.videoMapping
+import aurora.dreamiverse.sarga.libraries.video.timeline.timeline.model.VideoFrameRange
+import aurora.dreamiverse.sarga.libraries.video.timeline.timeline.model.VideoPresentationSchedule
+
+class RoyalCourtMoviePlan : CompiledPlanEntry {
+    override fun plan(context: PlanEntryContext): PlanRequest<*, *, CompiledPlanEmission> {
+        val version = context.productVersion
+        val registry = FoundationRegistry.withBuiltins().apply {
+            registerComponentBuiltins()
+            registerRenderingSources(version)
+            registerVideoSource(version)
+            registerVideoAudioExtract(version)
+            registerVideoTimeline(version)
+            registerVideoComposition(version)
+            registerVideoDelivery(version)
+        }.freeze()
+        val authoring = context.own(CreativeContext(registry, context.workspace, capacity = context.buffers.capacity.policy))
+        val picture = royalCourtDeliveryPicture(royalCourtImageGeometry())
+        lateinit var delivery: DeclaredVideoDelivery
+        val model = authoring.model("tenali-court-interior-video") {
+            val (profile, settings) = royalCourtMovieProfile(picture)
+            val composition = InstanceRef(modelId, InstanceId("tour-composition"), VideoCompositionTypes.definition)
+            val movie = InstanceRef(modelId, InstanceId("court-movie"), VideoDeliveryTypes.definition)
+            val schedule = VideoPresentationSchedule.Cfr(videoMapping("royal-court-edit", "12"),
+                VideoFrameRange(videoFrame(0), videoFrame(144)))
+            delivery = DeclaredVideoDelivery(
+                VideoDeliveryAddress(modelId, movie, "deliveries", VideoDeliveryId("main")),
+                VideoCompositionAddress(modelId, composition, "compositions", VideoCompositionId("main")),
+                profile.identity(), settings.encoder.identity(), schedule, picture, settings.signal, settings.video,
+                settings.pixelConversion, settings.container, settings.timestamps, LargeSequence.empty(),
+                settings.metadata, LargeSequence.empty(),
+            )
+        }
+        return context.renderedPngMovie(DeclaredVideoDeliveryBundle(delivery), model.codecContext,
+            threads = minOf(2, context.planningWorkers))
+    }
+}
