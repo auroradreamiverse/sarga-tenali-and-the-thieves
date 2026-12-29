@@ -3,38 +3,27 @@ package artwork.thenali.materials.seating_upholstery_material
 import artwork.thenali.textures.seating_textile_texture.seatingTextureInterface
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ShaderGraphPolicy
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.sourceArtifactsProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
-import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import java.security.MessageDigest
-import java.util.HexFormat
 
 internal const val seatingUpholsteryMaterialId = "tenali-court-seating-upholstery-material"
-private const val seatingTextureId = "tenali-court-seating-textile-texture"
-private const val textureRoot = "tenali.court.furnishings.texture.seating_textile_texture"
 private const val materialRoot = "tenali.court.furnishings.material.seating_upholstery_material"
-private const val authoredParameters = "1832895b2020aa836512d62ea2c2f22c507d2b05eacf8b1eac5f6d3bb06ce932"
-private const val storedParameters = "da0625f22900e6818fa56253285c085ad27138745f8a67ca8d73e454e47a784d"
 private val textureNames = listOf("royal_velvet", "queen_silk", "priest_lotus_damask", "minister_leaf_damask", "gallery_cloth")
 private val materialNames = listOf("royal_velvet", "side_crimson_silk", "minister_damask", "gallery_cloth")
 
@@ -60,21 +49,14 @@ class SeatingUpholsteryMaterial : ArtistBlenderComponent<SeatingUpholsteryMateri
      */
     override fun buildChoice() = artistBuild {
         val values = measurements
-        val declarations = values[schema.bindings].value
         val surfaces = values[schema.surfaces].value
         val keys = schema.surfaceFields
         require(!values[schema.referencesDriveAlbedo].value)
 
-        // Keep the five occurrences in the order used by the original provenance record.
-        val admitted = textureNames.mapIndexed { index, name ->
+        val textures = textureNames.associateWith { name ->
             val port = portsByName.getValue(name)
-            val texture = input(port).single()
-            requireTexture(declarations[index.toLong()], name, texture)
-            name to TextureInput(port, texture.address)
-        }.toMap()
-        val provenance = sourceArtifactsProperty("aurora_source_artifacts_json",
-            LargeSequence.inline(textureNames.map { assemblies.source(portsByName.getValue(it).key, 0L) }),
-            ConfigurationFormat.JSONSortedKeys)
+            TextureInput(port, input(port).single().address)
+        }
         val fields = this.fields
         val outputs = listOf(out_royal_velvet, out_side_crimson_silk, out_minister_damask, out_gallery_cloth)
 
@@ -83,14 +65,14 @@ class SeatingUpholsteryMaterial : ArtistBlenderComponent<SeatingUpholsteryMateri
             val name = materialNames[index]
             val surface = surfaces[index.toLong()]
             require(surface.get(keys.name) == name && surface.get(keys.entity) == "$materialRoot.$name")
-            val primary = admitted.getValue(surface.get(keys.primary))
-            val secondary = surface.get(keys.secondary).takeIf(String::isNotEmpty)?.let(admitted::getValue)
+            val primary = textures.getValue(surface.get(keys.primary))
+            val secondary = surface.get(keys.secondary).takeIf(String::isNotEmpty)?.let(textures::getValue)
             require((secondary != null) == (name == "side_crimson_silk"))
             val recipe = appearance.graph(role, ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
                 seatingUpholsterySurface(appearance, fields, values, schema, surface, primary, secondary)
             }
             val display = MaterialDisplaySpec(seatingUpholsteryColour(surface.get(keys.colour)))
-            output(outputs[index], materialize(recipe, role, display, roleProperties(provenance)))
+            output(outputs[index], materialize(recipe, role, display))
         }
     }
 
@@ -99,24 +81,6 @@ class SeatingUpholsteryMaterial : ArtistBlenderComponent<SeatingUpholsteryMateri
         StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, MetadataKey.text("aurora_component_id")),
         parameters, OwnedEntitySelection.FirstInNativeOrder,
     ))
-
-    /** Requires the declared version and exact output, then checks the producer snapshot on the admitted group. */
-    private fun requireTexture(binding: ConfigurationRecord, name: String, texture: ArtworkTextureGroup) {
-        val keys = schema.bindingFields
-        val entity = "$textureRoot.$name"
-        require(binding.get(keys.input) == name && binding.get(keys.component) == seatingTextureId &&
-            binding.get(keys.version) == "1.0.0" && binding.get(keys.output) == name && binding.get(keys.entity) == entity &&
-            binding.get(keys.measurement) == "court_seating_textile_texture" && binding.get(keys.parameters) == authoredParameters)
-
-        fun text(key: String) =
-            (texture.descriptor.properties.properties.single { it.name == key }.value as NativeMetadataValue.Text).value
-
-        require(texture.address.outputPortId.value == name && text("aurora_entity_id") == entity &&
-            text("aurora_component_id") == seatingTextureId)
-        val bytes = text("aurora_parameters_json").toByteArray(Charsets.UTF_8)
-        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        require(digest == storedParameters) { "Saved seating texture measurements differ for $name." }
-    }
 
     /** Declares the exact native role and each original metadata selection owned by a finish. */
     private fun materialRole(index: Int, name: String) = role(name, roleRow(

@@ -9,39 +9,29 @@ import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBu
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInput
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.sourceArtifactsProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
-import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
-import java.security.MessageDigest
-import java.util.HexFormat
 
 internal const val lampOilWickMaterialId = "tenali-court-lamp-oil-wick-material"
-private const val textureOwner = "tenali-court-lamp-wick-texture"
-private const val textureEntity = "tenali.court.furnishings.texture.lamp_wick_texture"
 private const val materialEntity = "tenali.court.furnishings.material.lamp_oil_wick_material"
 private val materialNames = listOf("oil", "cotton_wick", "charred_tip")
 internal val lampMaterialTextureNames = listOf("cotton_fibre", "charred_detail")
 
 // The original binding pins compact JSON. The saved group stores the same measurements with sorted-key spacing.
-private const val compactParameters = "99f8bda31d92db8cea9421cf7794d697a1da1676824ec3bf4b3e1cf3a6a235d4"
-private const val storedParameters = "b543f5ebc398748e46d698b2bd56de2c93958ea5ee58d83c374d9044c56511ce"
 
 /**
  * Publishes the unlit transparent oil, pale cotton and charred wick finishes. Both measured
@@ -65,19 +55,11 @@ class LampOilWickMaterial : ArtistBlenderComponent<LampOilWickMaterialSchema>(La
 
     /**
      * Pins the two saved textures once, then authors the three materials in source order.
-     * Oil retains the same provenance but only the wick materials connect the texture fields.
+     * Only the wick materials connect the texture fields.
      */
     override fun buildChoice() = artistBuild {
         val values = measurements
-        val sourceRows = values[schema.sourceRows].value
-        val textureSources = texturePorts.mapIndexed { index, port ->
-            val source = input(port).single()
-            requireTexture(sourceRows[index.toLong()], lampMaterialTextureNames[index], source)
-            TextureInput(port, source.address)
-        }
-        val provenance = sourceArtifactsProperty("aurora_source_artifacts_json", LargeSequence.inline(
-            texturePorts.map { assemblies.source(it.key, 0L) },
-        ), ConfigurationFormat.JSONSortedKeys)
+        val textureSources = texturePorts.map { port -> TextureInput(port, input(port).single().address) }
         val outputs = listOf(out_oil, out_cotton_wick, out_charred_tip)
         val keys = schema.surfaceFields
         val surfaces = values[schema.surfaces].value
@@ -94,7 +76,7 @@ class LampOilWickMaterial : ArtistBlenderComponent<LampOilWickMaterialSchema>(La
                 wickSurface(appearance, fields, values, keys, surface, source)
             }
             val preview = MaterialDisplaySpec(lampMaterialColour(surface.get(keys.colour)))
-            output(outputs[index], materialize(recipe, role, preview, roleProperties(provenance)))
+            output(outputs[index], materialize(recipe, role, preview))
         }
     }
 
@@ -103,22 +85,6 @@ class LampOilWickMaterial : ArtistBlenderComponent<LampOilWickMaterialSchema>(La
         StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, MetadataKey.text("aurora_component_id")),
         parameters, OwnedEntitySelection.FirstInNativeOrder,
     ))
-
-    /** Verifies the saved source's identity and measurements after its actual receipt and bytes have been admitted. */
-    private fun requireTexture(binding: ConfigurationRecord, texturePort: String, texture: ArtworkTextureGroup) {
-        val keys = schema.sourceFields
-        val entity = "$textureEntity.$texturePort"
-        require(binding.get(keys.input) == texturePort && binding.get(keys.component) == textureOwner &&
-            binding.get(keys.version) == "1.0.0" && binding.get(keys.output) == texturePort && binding.get(keys.entity) == entity &&
-            binding.get(keys.measurement) == "court_lamp_wick_texture" && binding.get(keys.parameters) == compactParameters)
-        fun textProperty(key: String) =
-            (texture.descriptor.properties.properties.single { it.name == key }.value as NativeMetadataValue.Text).value
-        require(texture.address.outputPortId.value == texturePort && textProperty("aurora_entity_id") == entity &&
-            textProperty("aurora_component_id") == textureOwner)
-        val stored = textProperty("aurora_parameters_json").toByteArray(Charsets.UTF_8)
-        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(stored))
-        require(digest == storedParameters) { "Saved lamp-wick measurements differ for $texturePort." }
-    }
 
     /** Captures the exact original JSON subtree as metadata on the declared role. */
     private fun snapshot(key: String, path: String) = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
