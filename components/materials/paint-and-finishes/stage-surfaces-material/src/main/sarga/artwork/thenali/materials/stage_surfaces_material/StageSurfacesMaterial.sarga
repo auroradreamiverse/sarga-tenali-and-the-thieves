@@ -1,6 +1,5 @@
 package artwork.thenali.materials.stage_surfaces_material
 
-import artwork.thenali.materials.floor_stone_material.floorStoneParametersHash
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjections
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
@@ -8,8 +7,6 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.model.EntityRol
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.contracts.core.identity.model.InstanceId
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.ArtworkInputSource
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.ArtworkSourceAuthority
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
@@ -31,21 +28,13 @@ import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeAddress
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
-import aurora.dreamiverse.sarga.libraries.components.component.model.ComponentContractRef
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
-import aurora.dreamiverse.sarga.libraries.components.component.model.SourceCheck
-import aurora.dreamiverse.sarga.libraries.components.component.model.SourceExpectations
-import aurora.dreamiverse.sarga.libraries.components.component.model.registeredCanonicalConfigurationHash
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
-import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
 import aurora.dreamiverse.sarga.libraries.components.port.model.PortCategory
 import aurora.dreamiverse.sarga.libraries.components.port.model.PortContract
-import aurora.dreamiverse.sarga.libraries.components.port.model.SchemaOutputRef
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentOwner
 import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationParameterContracts
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
@@ -67,7 +56,7 @@ private val stageSurfaceNames = listOf("crimson_silk", "crimson_lacquer", "emera
 /**
  * Build the six saved stage materials in their source order. The stone output
  * owns the copied field group as a private dependency. All other source assets
- * remain bound to their original receipts.
+ * use their original producer outputs.
  */
 class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(StageSurfaceMeasurements::class) {
     private val paintInput = textureInput("brocade_paint", stageBrocadeContract())
@@ -109,7 +98,7 @@ class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(S
     val out_pearl = outputs.getValue("pearl")
     val out_stage_stone = outputs.getValue(stoneName)
 
-    /** Admit the exact source groups and measurement hash before assembling their derived stage finishes. */
+    /** Assemble the stage finishes from the bound brocade and Floor Stone material outputs. */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
         val values = measurements
@@ -129,41 +118,11 @@ class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(S
 
         val paintGroup = paint.single()
         val stoneMaterial = stone.single()
-        val paintBound = paint.sources.single()
-        val stoneBound = stone.sources.single()
-
-        require(values[schema.paintInput].value == paintInput.key.id && values[schema.stoneInput].value == stoneInput.key.id)
-        val paintOutput = requireSavedOutput(paintBound, values[schema.paintComponent].value,
-            values[schema.paintVersion].value, values[schema.paintOutput].value)
-        val stoneOutput = requireSavedOutput(stoneBound, values[schema.stoneComponent].value,
-            values[schema.stoneVersion].value, values[schema.stoneOutput].value)
-
-        // The paint owns its exact 1.5 m repeat. Material UV coordinates enter the saved group unchanged.
-        val properties = paintGroup.descriptor.properties.properties
-        require(paintGroup.address.outputPortId.value == paintOutput.portId &&
-            (properties.single { it.name == "aurora_entity_id" }.value as NativeMetadataValue.Text).value ==
-                values[schema.paintEntity].value)
-        val repeat = (properties.single { it.name == "physical_repeat_m" }.value as NativeMetadataValue.Text).value
-        require(repeat.filterNot(Char::isWhitespace) == "[1.5,1.5]") { "Saved brocade changes its exact physical repeat" }
-
-        // Hash the actual material's retained production settings under the floor owner's sorted JSON policy.
-        val context = DescriptorRowAccess.context(values)
-        val registry = requireNotNull(context.registry)
-        val codec = registeredCanonicalConfigurationHash(registry, floorStoneParametersHash)
-        val stoneSchema = (stoneOutput.producer.contract as ComponentContractRef.SchemaBacked).schema
-        require(codec.schema == stoneSchema)
-        require((stoneMaterial.descriptor.properties.properties.single { it.name == "aurora_entity_id" }.value
-            as NativeMetadataValue.Text).value == values[schema.stoneEntity].value)
-        val key = MetadataKey.configurationSnapshot(MetadataKey.text("aurora_parameters_json"), ConfigurationFormat.JSONSortedKeys)
-        requireSource(stone, SourceExpectations(LargeSequence.of(SourceCheck.ConfigurationHash(key,
-            values[schema.stoneParametersHash], codec))))
-
-        val reference = stoneOutput.producer.reference
+        val reference = requireNotNull(stone.sources.single().output).producer.reference
         val owner = InstanceRef(reference.modelId, InstanceId(reference.targetId), ComponentTypes.schemaDefinition)
         val group = NativeAddress(owner.modelId.value, owner, NativeId("stone-material-bsdf"),
             NativeId(values[schema.stoneFieldEntity].value), NativeKind.NODE_GROUP)
-        val artifact = (stoneBound.authority as ArtworkSourceAuthority.CapturedArtifact).captured
-        val projection = projectStageStone(preparedFields, stoneMaterial, group, artifact.contentDigest.value)
+        val projection = projectStageStone(preparedFields, stoneMaterial, group)
         val privateGroup = realizeSurfaceGroup(projection, stoneFields)
         val stoneCall = SurfaceGroupCallInput.Recipe(projection, SourceGroupSelection(privateGroup.address))
         val paintCall = TextureInput(paintInput, paintGroup.address)
@@ -201,19 +160,6 @@ class StageSurfacesMaterial : ArtistBlenderComponent<StageSurfaceMeasurements>(S
             )))
         }
         check(built == stageSurfaceNames.toSet())
-    }
-
-    /** Require the same bound producer, version and selected saved output as the source builder. */
-    private fun requireSavedOutput(source: ArtworkInputSource, component: String, version: String, output: String): SchemaOutputRef {
-        val captured = (source.authority as? ArtworkSourceAuthority.CapturedArtifact)?.captured
-            ?: error("Stage finishes require an admitted saved source artifact")
-        val selected = requireNotNull(source.output)
-        val producer = (selected.producer.contract as ComponentContractRef.SchemaBacked).schema
-
-        require(captured.output == selected && captured.selectedCount == 1L && source.selectedCount == 1L)
-        require(producer.id == component && (producer.owner as ComponentOwner.ProjectLocal).version == version &&
-            selected.portId == output) { "Saved stage source differs from the declared producer or output" }
-        return selected
     }
 
     /** Restore the original measurement packet from the first source-ordered material. */
