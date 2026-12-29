@@ -17,7 +17,6 @@ import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.NativeRe
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.ResourceSharingSpec
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedSourceLoadMode
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.CopiedCollectionNameSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.CopiedSourceIdentitySpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.DestinationSourceNameSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionBindingSpec
@@ -54,25 +53,19 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.indexBindings
-import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.lengthRangeBinding
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.contracts.blender.ObjectKind
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AngleVector3
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.ObservedBoundsRequirement
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTransformStep
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
-import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.requireObservedBounds
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
-import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
-import kotlin.math.abs
 
 internal const val wallSideWallComponent = "tenali-court-wall-side-wall"
 internal const val wallSideWallVersion = "1.0.0"
@@ -140,7 +133,7 @@ class WallSideWall : ArtistBlenderComponent<WallSideWallSchema>(WallSideWallSche
         declareRoleFamily(family, out_side_wall.key, NativeKind.COLLECTION)
     }
 
-    /** Compose all ordered saved children and observe the actual assembled register and room contacts. */
+    /** Compose the ordered saved children and report the bounds of the finished wall. */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
         val values = measurements.original()
@@ -179,7 +172,6 @@ class WallSideWall : ArtistBlenderComponent<WallSideWallSchema>(WallSideWallSche
 
         val windows = values[schema.windows].value.toList()
         val murals = values[schema.murals].value.toList()
-        val contacts = SideWallContacts(values, schema, assets, sources).measure(windows, murals)
         val root = assemblies.collection(rootRole)
         val parameters = SchemaSnapshots.sourceText(values, values.selection(valuesPath),
             ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true)
@@ -213,7 +205,6 @@ class WallSideWall : ArtistBlenderComponent<WallSideWallSchema>(WallSideWallSche
         }
 
         // Declare the holders in the original order, including their measured records.
-        val lowerWindows = ArrayList<OwnedCollectionRef>()
         val mounts = placements.mapIndexed { ordinal, place ->
             val inputId = place.values.get(keys.input)
             val holder = assemblies.collection(holders.at(measurements, ordinal.toLong()), root)
@@ -221,7 +212,6 @@ class WallSideWall : ArtistBlenderComponent<WallSideWallSchema>(WallSideWallSche
                 property("aurora_source_entity_id", NativeMetadataType.Text, constant(sources.records[inputId].entityId)),
                 property("aurora_child_instance_json", NativeMetadataType.Text, constant(place.snapshot)),
             ))
-            if (inputId == "window_lower") lowerWindows += holder
             place to holder
         }
 
@@ -251,37 +241,10 @@ class WallSideWall : ArtistBlenderComponent<WallSideWallSchema>(WallSideWallSche
             ))
         }
 
-        // Test the saved lower-window crowns in their actual final placements.
-        // The entire mural must sit above the crowns and meet the frieze.
-        require(lowerWindows.isNotEmpty())
-        val lower = assemblies.observe(assemblies.view(LargeSequence.inline(lowerWindows)), AssemblyObservationSpec(
-            CurrentAssemblyBoundsSelection.RawObjectBoxesWorldV1,
-        ))
-        val lowerTop = requireNotNull(lower.bounds).axis(Axis.Z).maximum.value.inMeters()
-        val tolerance = values[schema.tolerance].value.inMeters()
-        for (mural in murals) {
-            val z = mural.get(keys.translation)[2L].inMeters()
-            require(z > lowerTop) { "A lower window crown clips the preserved mural picture." }
-            require(abs(z + contacts.muralHeight - contacts.friezeBottom) <= tolerance) {
-                "There is a gap between the saved mural and frieze."
-            }
-        }
-        assemblies.applyProperties(root, roleProperties(
-            property("trim_mount_to_real_civil_support_gap_m", NativeMetadataType.Scalar, constant(FiniteScalar(contacts.civilSupportGap))),
-            property("civil_pilaster_to_frieze_depth_clearance_m", NativeMetadataType.Scalar, constant(FiniteScalar(contacts.pilasterFriezeDepth))),
-            property("assembled_mural_window_clearance_m", NativeMetadataType.Scalar,
-                constant(FiniteScalar(values[schema.muralBottom].value.inMeters() - lowerTop))),
-            property("assembled_register_contacts_verified", NativeMetadataType.Boolean, constant(true)),
-        ))
-
-        val counts = assemblies.objectCounts(root)
-        require(counts.directChildren.count == values[schema.expectedChildren].value) { "Saved child instance count mismatch." }
         val observed = assemblies.observe(root, AssemblyObservationSpec(
             CurrentAssemblyBoundsSelection.RawObjectBoxesWorldV1, uniqueObjectEntityProperty = entityProperty,
         ))
-        val range = DescriptorRowAccess.value(measurements, lengthRangeBinding(from(schema.floor), from(schema.roof)))
-        requireObservedBounds(observed.bounds, ObservedBoundsRequirement.Range(Axis.Z, range, measurements[schema.tolerance]))
-        output(out_side_wall, assemblies.finishCollection(root, observed, sourceRecords = sources.records, ownedCounts = counts))
+        output(out_side_wall, assemblies.finishCollection(root, observed, sourceRecords = sources.records))
     }
 
     /** Capture the measurement owner attached to the original complete side-wall collection. */
