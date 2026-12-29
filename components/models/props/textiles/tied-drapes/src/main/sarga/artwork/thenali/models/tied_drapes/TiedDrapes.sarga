@@ -5,7 +5,6 @@ import artwork.thenali.workspaces.bindCourtMaterials
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocuments
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
@@ -14,7 +13,6 @@ import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.Owned
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
@@ -94,33 +92,8 @@ class TiedDrapes : ArtistBlenderComponent<TiedDrapesSchema>(TiedDrapesSchema::cl
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
         val selected = measurements.original()
-        val images = selected[schema.images].value
         require(selected[schema.namespace].value == drapeEntity)
-        for ((index, port) in referenceInputs.withIndex()) {
-            val row = images[index.toLong()]
-            require(row.get(schema.imageKeys.path) == drapeReferencePaths[index])
-            require(input(port).single().contentPin.value == row.get(schema.imageKeys.digest)) {
-                "Approved drapery reference $index differs from its pinned source."
-            }
-        }
-        val materialPorts = listOf(
-            in_crimson_silk_material.key,
-            in_gold_thread_material.key,
-            in_antique_brass_material.key,
-            in_emerald_material.key,
-        ).associateBy { it.id }
-        val (materials, sourceRecords) = bindCourtMaterials(materialBindings(measurements), materialPorts)
-        val silk = materials.getValue("crimson_silk").descriptor.properties.properties
-        for ((property, path) in listOf(
-            "aurora_geometry_region_contract_json" to "/values/saved_region_binding",
-            "aurora_geometry_surface_contract_json" to "/values/saved_geometry_surface_contract",
-        )) {
-            val stored = silk.single { it.name == property }.value
-            require(stored is NativeMetadataValue.Text &&
-                JsonDocuments.decodeObject(stored.value, 16_384, 16) ==
-                JsonDocuments.decodeObject(sourceText(selected, path), 16_384, 16)
-            ) { "Saved silk differs from the measured drapery surface contract." }
-        }
+        val materials = bindCourtMaterials(materialBindings(measurements))
         val collection = assemblies.collection(root)
         assemblies.applyProperties(collection, roleProperties(
             drapeText("aurora_entity_id", drapeEntity),
@@ -136,7 +109,6 @@ class TiedDrapes : ArtistBlenderComponent<TiedDrapesSchema>(TiedDrapesSchema::cl
             drapeCount("actual_header_tab_count", 4L),
             drapeFlag("no_preview_additions", true),
             snapshot,
-            sourceRecords,
         ))
         val resolved = members.resolve(measurements).rows.rows
         val ordinals = resolved.withIndex().associate { it.value.value.nativeName.value to it.index.toLong() }

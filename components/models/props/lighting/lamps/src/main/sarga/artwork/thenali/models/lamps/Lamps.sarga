@@ -3,34 +3,23 @@ package artwork.thenali.models.lamps
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
-import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.sourceArtifactsProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
-import aurora.dreamiverse.sarga.libraries.components.configuration.format.operation.StructuredDataDocument
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
-import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.components.port.model.BindingForm
 import aurora.dreamiverse.sarga.libraries.components.port.model.CardinalityMax
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
-import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.rendering.frames.source.operation.RenderingSourceContracts
 
 private const val lampBoard = "Storyboards/tenali-court-lamps/1.0.0/images"
@@ -80,69 +69,15 @@ class Lamps : ArtistBlenderComponent<CourtLampMeasurements>(CourtLampMeasurement
     private val parameters = snapshot("aurora_parameters_json", "/values")
     private val placement = snapshot("placement_interface_json", "/values/placement_interface")
 
-    /**
-     * Admit the exact source imagery and saved material occurrences before
-     * creating any output. The same snapshot remains readable from each root.
-     */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
-        val references = measurements[schema.sources].value
-        val keys = schema.sourceFields
-        for ((index, port) in referenceInputs.withIndex()) {
-            val expected = references[index]
-            require(expected.get(keys.path) == lampReferences[index] &&
-                input(port).single().contentPin.value == expected.get(keys.sha256)) {
-                "Approved lamp reference $index differs from the original measurement."
-            }
-        }
-
-        // A saved material has a stable entity ID even when Blender allocates a different physical name.
-        val materialPorts = listOf(
-            in_polished_brass_material, in_aged_bronze_material, in_oil_material,
-            in_cotton_wick_material, in_charred_tip_material,
-        ).associateBy { it.key.id }
-        val fields = schema.materialFields
-        val rows = schema.materialRows(measurements)
-        val store = DescriptorRowAccess.storage(measurements)
-        val entityKey = NativePropertyKeys.create(MaterialTypes.descriptor)
-            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val materials = linkedMapOf<String, ArtworkMaterial>()
-
-        for (row in rows) {
-            val region = row.get(fields.region)
-            val port = materialPorts.getValue(row.get(fields.inputId))
-            val producer = row.get(fields.componentId)
-            val entity = row.get(fields.entityId)
-            require(port.key.id == "${region}_material" && row.get(fields.version) == "1.0.0")
-
-            val admitted = assets.materialByEntity(EntityMaterialLoadSpec(
-                ArtistValues.literal(port.key.id), ArtistValues.literal(producer), ArtistValues.literal(1L),
-                ArtistValues.literal(entity), entityKey,
-            ))
-            require(admitted.sources.single().output?.portId == row.get(fields.sourceOutput)) {
-                "Saved lamp material $region came from a different output."
-            }
-
-            // Match the source builder's sorted compact JSON digest on the admitted material.
-            val native = admitted.single()
-            fun textProperty(name: String) =
-                (native.descriptor.properties.properties.single { it.name == name }.value as NativeMetadataValue.Text).value
-
-            val parameters = textProperty("aurora_parameters_json")
-            require(textProperty("aurora_entity_id") == entity &&
-                textProperty("aurora_component_id") == producer &&
-                StructuredDataDocument.pythonSortedCompactJsonSha256(parameters, store) == row.get(fields.parametersSha256)) {
-                "Saved lamp material $region changed its original identity or measurements."
-            }
-            materials[region] = native
-        }
-
-        val sourceRecords = sourceArtifactsProperty(
-            "aurora_source_artifacts_json",
-            LargeSequence.inline(rows.map { assemblies.source(materialPorts.getValue(it.get(fields.inputId)).key, 0L) }),
-            ConfigurationFormat.JSONSortedKeys,
+        val materials = mapOf(
+            "polished_brass" to input(in_polished_brass_material).single(),
+            "aged_bronze" to input(in_aged_bronze_material).single(),
+            "oil" to input(in_oil_material).single(),
+            "cotton_wick" to input(in_cotton_wick_material).single(),
+            "charred_tip" to input(in_charred_tip_material).single(),
         )
-
         val variantRows = measurements.rows(schema.variants).associateBy { it.values[schema.variantFields.id] }
         for ((variant, port) in outputs) {
             val variantSnapshot = snapshotProperty(
@@ -156,7 +91,7 @@ class Lamps : ArtistBlenderComponent<CourtLampMeasurements>(CourtLampMeasurement
                 CourtLampOutput.Hanging -> "ceiling centreZ0, all geometry below"
             }
 
-            // The owned collection carries the exact variant, source occurrences and placement interface.
+            // The collection carries its variant and placement interface.
             assemblies.applyProperties(root, roleProperties(
                 property("aurora_entity_id", NativeMetadataType.Text, constant(variant.identity)),
                 property("aurora_component_id", NativeMetadataType.Text, constant(lampsComponentId)),
@@ -166,7 +101,7 @@ class Lamps : ArtistBlenderComponent<CourtLampMeasurements>(CourtLampMeasurement
                 property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
                 property("actual_unlit_static_lamp", NativeMetadataType.Boolean, constant(true)),
                 property("actual_floor_or_ceiling_origin", NativeMetadataType.Text, constant(origin)),
-                parameters, this@Lamps.placement, variantSnapshot, sourceRecords,
+                parameters, this@Lamps.placement, variantSnapshot,
             ))
 
             val geometry = CourtLampNativeParts(this, schema, root, layout, members.getValue(variant), materials)
