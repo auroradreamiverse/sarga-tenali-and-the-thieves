@@ -5,28 +5,16 @@ import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.Artis
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
 import aurora.dreamiverse.sarga.authoring.blender.core.component.model.EntityRoleMember
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.DeclaredCollectionOutputs
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionBindingSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionInputs
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionInstanceSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionVariantSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionVariantsSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedParameterDigestCodec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedParameterDigestSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceAdmission
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceBundle
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceLoadSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceOffsetSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourcesSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SourceArtifactRecordProjection
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SourceBoundsFallback
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SourceBoundsObservationSpec
-import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyCountSpec
-import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyStorageSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.AssemblyObservationSpec
+import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.CurrentAssemblyBoundsSelection
 import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SavedSourceLoadMode
-import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.SceneUnitSpec
-import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.StaticAssemblySceneOrdering
-import aurora.dreamiverse.sarga.execution.blender.assembly.artist.model.StaticAssemblySceneSpec
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.AssemblyValues
@@ -41,9 +29,7 @@ import aurora.dreamiverse.sarga.libraries.components.blender.authoring.rolePrope
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
-import aurora.dreamiverse.sarga.libraries.components.component.operation.ComponentAuthors
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
-import aurora.dreamiverse.sarga.libraries.components.configuration.operation.ConfigurationFieldOrigin
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.SchemaSnapshots
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.SchemaField
@@ -56,28 +42,19 @@ import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationPara
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AngleVector3
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.CountComparisonSpec
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantComparison
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeDeterminantKind
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativePlacementCheck
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeTranslationSpec
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.PlacementSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementMethod
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SavedRigidPlacementSpec
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
-import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
-import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthRange
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
-import java.math.BigInteger
 
 internal const val enclosureComponent = "tenali-court-enclosure"
 internal const val enclosureVersion = "1.0.0"
 
-private const val formalPath = "assets/thenali/royal_court/assembly/1.0.0/assemblies"
 private val valuesPath = FieldPath.parse("/values")
 private val sourceIds = listOf("side_walls", "entry_closed", "entry_front_open", "entry_both_open")
 private val occurrenceIds = listOf("side_wall_pair", "entry_wall_pair")
@@ -86,8 +63,8 @@ private val ownerProperty = MetadataKey.text("aurora_component_id")
 
 /**
  * Compose the saved side-wall pair and the matching entry-wall pair for each
- * door state. Each output has its own metric scene with native collection
- * instances that retain the original wall hierarchy and materials.
+ * door state. Each named blend contains its native collection instances
+ * with the original wall hierarchy and materials.
  */
 class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosureSchema::class) {
     private val inputsById = sourceIds.associateWith(::collectionInput)
@@ -101,17 +78,17 @@ class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosu
         role(entity, name, identityProperties(entity) + roleProperties(
             property("aurora_component_type", NativeMetadataType.Text, constant("assembly")),
             property("variant", NativeMetadataType.Text, constant(name)),
-            property("representation", NativeMetadataType.Text, constant("native_packed_saved_collection_instances")),
+            property("representation", NativeMetadataType.Text, constant("native_saved_collection_instances")),
             property("saved_child_content_preserved", NativeMetadataType.Boolean, constant(true)),
             property("bounds_method", NativeMetadataType.Text,
-                constant("Conservative bounds of verified saved-child geometry at proper unit poses.")),
+                constant("World-space bounds of saved child geometry at the authored poses.")),
             property("logical_mesh_identity_rule", NativeMetadataType.Text,
                 constant("Ordered placement identity path followed by the unchanged saved source mesh entity identity.")),
             resultProperty("aurora_source_artifacts_json", AssemblyValues.sourceRecords,
                 NativeMetadataType.recipeJson(AssemblyValues.sourceRecords, ConfigurationFormat.JSONSortedKeys)),
-            resultProperty("actual_bounds_xyz_m", AssemblyValues.sourceBounds,
-                NativeMetadataType.recipeJson(AssemblyValues.sourceBounds, ConfigurationFormat.JSON)),
-            resultProperty("saved_child_count", AssemblyValues.savedChildCount, NativeMetadataType.Integer),
+            resultProperty("actual_bounds_xyz_m", AssemblyValues.currentBoundsIntervals,
+                NativeMetadataType.recipeJson(AssemblyValues.currentBoundsIntervals, ConfigurationFormat.JSON)),
+            resultProperty("saved_child_count", AssemblyValues.directChildCount, NativeMetadataType.Integer),
             resultProperty("saved_source_mesh_instance_count", AssemblyValues.sourceMeshCount, NativeMetadataType.Integer),
             resultProperty("expected_evaluated_mesh_instances", AssemblyValues.sourceMeshCount, NativeMetadataType.Integer),
             snapshot,
@@ -146,15 +123,11 @@ class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosu
         artworkOutputKey(port) { ArtworkProjections(it).collection(contract) }
     }
 
-    /**
-     * Admit the exact four sources in authored order, then assemble and pack
-     * the three door states using the same two independent wall producers.
-     */
+    /** Place the selected wall pairs in each of the three authored door states. */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
 
         val original = measurements.original()
-        val tolerance = original[schema.tolerance]
         val placementSpace = assemblies.placementSpace
         val context = DescriptorRowAccess.context(original)
         val registry = requireNotNull(context.registry)
@@ -162,56 +135,32 @@ class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosu
         val rows = original.rows(schema.sources)
         require(rows.map { it.values[fields.input] } == sourceIds) { "Unexpected saved enclosure sources." }
 
-        fun count(expected: Long) = CountComparisonSpec(ArtistValues.literal(
-            OriginalNumericValue.Integer(BigInteger.valueOf(expected)), Types.originalNumericValue, registry, context,
-        ))
-
-        // Group the actual archived libraries by content and measure each
-        // selected collection before creating any scene variant.
-        val meshCounting = AssemblyCountSpec.MeshOnlyCollectionInstancesV1
-        // Entry Walls publishes its three door states in one library.
-        val entryArchive = rows.single { it.values[fields.input] == "entry_closed" }
         val sources = assets.savedCollections(SavedSourcesSpec(
             SavedCollectionInputs.of(*sourceIds.map { input(inputsById.getValue(it)) }.toTypedArray()),
             LargeSequence.inline(rows.map { row ->
                 fun text(field: SchemaField<String>) = DescriptorRowAccess.value(original, row.binding(field))
-                val path = row.values[fields.path]
                 SavedCollectionBindingSpec(
                     text(fields.input), text(fields.component), text(fields.version),
                     text(fields.output), text(fields.name), text(fields.entity),
-                    measurementId = text(fields.measurement), logicalPath = ArtistValues.literal("Blender/$path"),
-                    parameterDigest = text(fields.parameters), expectedMeshCount = count(row.values[fields.meshes]),
-                    storageLogicalPath = DescriptorRowAccess.value(original,
-                        (if (row.values[fields.input] == "side_walls") row else entryArchive).binding(fields.path)),
+                    measurementId = text(fields.measurement), logicalPath = ArtistValues.literal("Blender/${row.values[fields.path]}"),
                 )
             }),
             SavedSourceLoadSpec(
-                SavedSourceLoadMode.Link, SavedSourceBundle.ContentDigest, SavedSourceAdmission.ExactOutputRequiredDigest,
-                parameterSnapshot = SavedParameterDigestSpec(parameterProperty, SavedParameterDigestCodec.PythonSortedCompactJsonUtf8V1),
+                SavedSourceLoadMode.Append, SavedSourceBundle.PerBinding, SavedSourceAdmission.ExactOutputComputedDigest,
                 rejectKinds = LargeSequence.empty(), temporarySceneLinks = ArtistValues.literal(false),
                 updateAfterLinks = ArtistValues.literal(false), records = SourceArtifactRecordProjection.BindingIdentityLogicalPath,
-                counting = meshCounting, offset = SavedSourceOffsetSpec.NearZero(tolerance),
             ),
         ))
 
-        // Compute the exact native translation × XYZ Euler pose and reject
-        // changes to scale or handedness before Blender links the copy.
         val keys = schema.occurrenceKeys
         val unit = ArtistValues.literal(ScalarVector3(1.0, 1.0, 1.0), Types.scalarVector3, registry, context)
-        val determinantCheck = LargeSequence.of(NativePlacementCheck.Determinant(
-            NativeDeterminantKind.Basis3, ArtistValues.scalar(1.0),
-            ArtistValues.scalar(tolerance.value.inMeters()), NativeDeterminantComparison.RejectOnlyGreaterV1,
-        ))
-        val z = original[schema.vertical].value
-        val vertical = ArtistValues.literal(LengthRange(z[0L], z[1L]), Types.lengthRange, registry, context)
         val parameters = SchemaSnapshots.sourceText(original, original.selection(valuesPath),
             ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true)
 
-        val planned = enclosureVariants.map { name ->
-            require(original[schema.entities.getValue(name)].value == "tenali.court.assembly.$name")
-            val entries = original.rows(schema.instances.getValue(name))
-
-            val occurrences = entries.map { row ->
+        for (name in enclosureVariants) {
+            val root = assemblies.collection(roots.getValue(name))
+            assemblies.applyProperties(root, roleProperties(property(parameterProperty, constant(parameters))))
+            for (row in original.rows(schema.instances.getValue(name))) {
                 val id = row.values[keys.id]
                 val inputId = row.values[keys.input]
                 val translation = row.values[keys.translation]
@@ -226,56 +175,22 @@ class CourtEnclosure : ArtistBlenderComponent<CourtEnclosureSchema>(CourtEnclosu
                     NativeTranslationSpec.Single(ArtistValues.literal(point, Types.point3, registry, context)),
                     ArtistValues.literal(angles, Types.angleVector3, registry, context), unit,
                     method = ArtistValues.literal(SavedRigidPlacementMethod.NativeTranslationEulerXYZV1),
-                )).withNativeChecks(determinantCheck)
+                ))
 
-                // Preserve both provenance records against the observed
-                // source entity, including the original numeric JSON kinds.
                 val occurrence = SchemaSnapshots.sourceText(original,
                     original.selection(row.snapshot(ConfigurationFormat.JSONSortedKeys)),
                     ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true)
-                val childProperties = roleProperties(
+                val properties = roleProperties(
                     property("aurora_source_entity_id", NativeMetadataType.Text, constant(sources.records[inputId].entityId)),
                     property("aurora_child_instance_json", NativeMetadataType.Text, constant(occurrence)),
                 )
-                SavedCollectionInstanceSpec(
-                    ArtistValues.literal(id), ArtistValues.literal(inputId),
-                    holders.getValue(name).getValue(id), instances.getValue(name).getValue(id), placement,
-                    holderProperties = childProperties,
-                    instanceProperties = childProperties + roleProperties(
-                        property("aurora_source_input_id", NativeMetadataType.Text, constant(inputId)),
-                    ),
-                )
+                val holder = assemblies.collection(holders.getValue(name).getValue(id), root)
+                assemblies.applyProperties(holder, properties)
+                assets.instanceSavedCollection(sources[inputId], holder, instances.getValue(name).getValue(id), placement,
+                    properties + roleProperties(property("aurora_source_input_id", NativeMetadataType.Text, constant(inputId))))
             }
-
-            SavedCollectionVariantSpec(
-                ArtistValues.literal(name), roots.getValue(name), ArtistValues.literal("$name.static"),
-                LargeSequence.inline(occurrences), count(original[schema.meshCounts.getValue(name)].value),
-                vertical, tolerance, roleProperties(property(parameterProperty, constant(parameters))),
-            )
-        }
-
-        // Union the original saved boxes at the observed poses, then verify
-        // the embedded library bytes relative to the first formal output.
-        val origin = measurements[schema.tolerance].origin as ConfigurationFieldOrigin<*>
-        val component = ComponentAuthors.registered(registry, origin.schema)
-        val formalPorts = enclosureVariants.map { collectionOutputs.getValue(it).bind(component, registry) }
-        val saved = assemblies.savedCollectionVariants(sources, SavedCollectionVariantsSpec(
-            DeclaredCollectionOutputs.of(*formalPorts.toTypedArray()),
-            LargeSequence.inline(planned),
-            StaticAssemblySceneSpec(
-                ArtistValues.literal(true), ArtistValues.literal("{output}.static"),
-                SceneUnitSpec(ArtistValues.scalar(1.0)), ArtistValues.literal(true),
-                ordering = StaticAssemblySceneOrdering.FormalOutputOrder,
-                formalBlendPath = ArtistValues.literal("$formalPath/${enclosureVariants.first()}.blend"),
-            ),
-            meshCounting,
-            SourceBoundsObservationSpec(MetadataKey.text("actual_bounds_xyz_m"),
-                SourceBoundsFallback.RecursiveNativeBoxesV1, meshCounting),
-            AssemblyStorageSpec.RequirePackedPrimarySources(),
-        ))
-
-        for (name in enclosureVariants) {
-            output(collectionOutputs.getValue(name), saved[name])
+            val observed = assemblies.observe(root, AssemblyObservationSpec(CurrentAssemblyBoundsSelection.RawObjectBoxesWorldV1))
+            output(collectionOutputs.getValue(name), assemblies.finishCollection(root, observed, sourceRecords = sources.records))
         }
     }
 
