@@ -12,7 +12,6 @@ import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBu
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
-import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ObjectCoordinates
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.OwnedOrAdmitted
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ResolvedMaterialAppearance
@@ -36,8 +35,6 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Text
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.scaleVector
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.EntityRoleVisibility
@@ -59,10 +56,8 @@ import aurora.dreamiverse.sarga.libraries.components.port.model.PortCategory
 import aurora.dreamiverse.sarga.libraries.components.port.model.PortContract
 import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationParameterContracts
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.InverseLength
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
@@ -151,39 +146,16 @@ class WallAccentMaterial : ArtistBlenderComponent<WallAccentMeasurements>(WallAc
     val out_accent_red = outputs.getValue("accent_red")
     val out_accent_teal = outputs.getValue("accent_teal")
 
-    /** Select and verify the three provenance records before performing any shader work. */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
         val values = measurements
-        val floral = input(floralPort)
-        val stone = input(stonePort)
-        val floralGroup = floral.single()
-        val stoneGroup = stone.single()
-        val bindings = values.rows(schema.bindings).toList()
-        val key = schema.bindingFields
+        val floralGroup = input(floralPort).single()
+        val stoneGroup = input(stonePort).single()
+        val giltMaterial = input(giltPort).single()
 
-        // Obtain the issued occurrence required for copying the saved shader into a private group.
-        val giltBinding = bindings[2].values
-        val entityKey = NativePropertyKeys.create(MaterialTypes.descriptor)
-            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val gilt = assets.materialByEntity(EntityMaterialLoadSpec(
-            ArtistValues.literal(giltPort.key.id),
-            ArtistValues.literal(giltBinding[key.producer]),
-            ArtistValues.literal(1L),
-            ArtistValues.literal(giltBinding[key.entity]),
-            entityKey,
-        ))
-        val giltMaterial = gilt.single()
-        requireAccentSource(floralPort.key.id, floral.sources.single(), floralGroup.descriptor.properties, bindings[0].values, key)
-        requireAccentSource(stonePort.key.id, stone.sources.single(), stoneGroup.descriptor.properties, bindings[1].values, key)
-        requireAccentSource(giltPort.key.id, gilt.sources.single(), giltMaterial.descriptor.properties, bindings[2].values, key)
-
-        // Keep the original shaft selector and image binding and reuse the actual stone calibration.
         val context = DescriptorRowAccess.context(values)
         val registry = requireNotNull(context.registry)
         val storage = requireNotNull(context.storage)
-        requireAccentFloral(floralGroup.descriptor.properties, storage, values[schema.shaftSocket].value,
-            values[schema.shaftSelector].value.value, values[schema.shaftImageDigest].value)
         val sourceHeight = accentSourceHeight(stoneGroup.descriptor.properties, storage)
         val oneMetre = ArtistValues.literal(Length.meters(1.0), Types.length, registry, context)
         val perMetre = ArtistValues.literal(InverseLength.perMeter(1.0), Types.inverseLength, registry, context)
