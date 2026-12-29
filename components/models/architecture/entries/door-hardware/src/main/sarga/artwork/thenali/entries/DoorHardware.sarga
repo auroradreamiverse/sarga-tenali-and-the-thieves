@@ -11,9 +11,6 @@ import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
-import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.AnnularCollarSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.EllipticalTubeRingSpec
@@ -22,14 +19,12 @@ import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.r
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecords
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.BlenderCollectionAsset
 import aurora.dreamiverse.sarga.libraries.components.blender.model.EntityRole
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeNameBinding
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RolePropertyBinding
@@ -51,8 +46,6 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authorin
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.RowBindingScope
 import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentOwner
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.core.registry.CreativeExtension
 import aurora.dreamiverse.sarga.libraries.core.registry.RegistryBuilder
@@ -160,37 +153,10 @@ class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSche
         val rings: RoleFamily,
     )
 
-    /** Admits the exact gilt producer, then builds each kit in its original part and group order. */
+    /** Build each kit in its authored part and group order with the bound gilt material. */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
-        val authority = measurements.rows(schema.materialBindings).single().values
-        val keys = schema.materialSource.schema
-        val admitted = assemblies.source(gilt.key, 0L)
-        val reference = admitted.record(SourceArtifactRecords.codec).value
-        require(admitted.declaredCount == 1L && reference.inputId == authority[keys.inputId] &&
-            reference.componentId == authority[keys.componentId] && reference.componentVersion == authority[keys.version] &&
-            reference.outputName == authority[keys.outputName] && authority[keys.entity] in reference.entityIds) {
-            "The hardware requires the exact authored roof gilt material output"
-        }
-
-        // Load the admitted gilt into this Blender scene before any kit mesh uses it.
-        val materialEntity = NativePropertyKeys.create(MaterialTypes.descriptor)
-            .property(NativeId(entityKey.name), ParameterContracts.string)
-        val selected = assets.materialByEntity(EntityMaterialLoadSpec(
-            ArtistValues.literal(authority[keys.inputId]),
-            ArtistValues.literal(authority[keys.componentId]),
-            ArtistValues.literal(1L),
-            ArtistValues.literal(authority[keys.entity]),
-            materialEntity,
-        ))
-        require(selected.sources.single().output?.portId == authority[keys.outputName]) {
-            "The loaded gilt material has a different authored roof output"
-        }
-        val material = selected.single()
-        val nativeEntity = material.descriptor.properties.properties.single { it.name == entityKey.name }.value
-        require(nativeEntity == NativeMetadataValue.Text(authority[keys.entity])) {
-            "The loaded gilt material has a different native entity"
-        }
+        val material = input(gilt).single()
 
         val groupNames = measurements[schema.groups].value
         for (kit in kits) {
