@@ -4,13 +4,11 @@ import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObjec
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.FittedTextileTubeSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.OwnedPointPath
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
-import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.ObjectDetails
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshContent
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.authoring.MeasuredTextileGridValues
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.MeasuredCurtainSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.textile.model.NativeTextileSamplingSpec
@@ -145,48 +143,26 @@ internal suspend fun BlenderArtwork.createRoyalStageCurtain(
     ))
 }
 
-/**
- * Follows the curtain's final authored grid row in its existing order. The
- * source uses an open polyline with a constant bevel radius and filled ends.
- * The tube stays separate from the silk mesh and its thickness modifier.
- */
-internal suspend fun BlenderArtwork.buildRoyalStageRearHem(
-    collection: OwnedCollectionRef,
-    role: RoleFamily,
-    gilt: ArtworkMaterial,
-    schema: RoyalStageTextileFields,
-    cloth: ArtworkObject,
-) {
-    val columns = royalStageRearColumns(schema)
-    buildRoyalStageClothHem(collection, role.at(measurements, 0L), gilt, schema, cloth, columns)
-}
-
 /** Retains the original minimum number of columns per rear fold. */
 internal fun BlenderArtwork.royalStageRearColumns(schema: RoyalStageTextileFields): Long =
     maxOf(measurements[schema.resolutionClothU].value,
         Math.multiplyExact(measurements[schema.rearCurtainPleatCount].value, 8L))
 
-/** Uses the original bottom row of a rear or corner curtain as the hem centreline. */
+/**
+ * Builds the open gilt hem along the cloth's exact bottom row inside Blender.
+ * The curve retains its own radius and resolution while sharing the path with the fringe.
+ */
 internal suspend fun BlenderArtwork.buildRoyalStageClothHem(
     collection: OwnedCollectionRef,
     role: CollectionFamilyRole,
     gilt: ArtworkMaterial,
     schema: RoyalStageTextileFields,
-    cloth: ArtworkObject,
-    columns: Long,
+    hem: OwnedPointPath,
 ) {
-    val context = DescriptorRowAccess.context(measurements)
-    val registry = requireNotNull(context.registry)
-    val rowSize = Math.addExact(columns, 1L)
-    val mesh = (cloth.descriptor.details as ObjectDetails.Mesh).content as MeshContent.Authored
-    val vertices = mesh.geometry.vertices
-    val points = vertices.slice(vertices.count - rowSize, vertices.count).mapValues { point ->
-        CurveTubePointSpec(ArtistValues.literal(point, Types.point3, registry, context))
-    }
-
     val resolution = DescriptorRowAccess.value(measurements,
         nativeIntegerBindingFromLong(from(schema.resolutionCurveResolution)))
-    val tube = CurveTubeSpec(points, measurements[schema.textileGeometryBottomHemRopeRadiusM],
-        ArtistValues.literal(false), resolution, ArtistValues.literal(NativeTubeSpline.Poly))
-    forms.curveTube(tube).use { create(it.withMaterial(gilt), role, collection) }
+    val tube = FittedTextileTubeSpec(
+        hem, measurements[schema.textileGeometryBottomHemRopeRadiusM], resolution, NativeTubeSpline.Poly,
+    )
+    textiles.fittedTube(tube, role, collection, gilt)
 }

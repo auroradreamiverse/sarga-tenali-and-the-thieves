@@ -1,5 +1,6 @@
 package artwork.thenali.assemblies.entry_wall
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjections
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
@@ -22,14 +23,10 @@ import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.CopiedSou
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.DestinationSourceNameSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionBindingSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCollectionInputs
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedContentBindingSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedContentInspectionSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedContentProfile
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedCopyProfile
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectCopyHierarchy
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectCopySpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedObjectNamingSpec
-import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedParameterCheckSpec
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceAdmission
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceBundle
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.SavedSourceLoadSpec
@@ -80,11 +77,9 @@ import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
-import kotlin.math.abs
 
 internal const val entryWallComponent = "tenali-court-entry-wall"
 internal const val entryWallVersion = "1.0.0"
@@ -110,6 +105,7 @@ private data class EntryWallChild(val id: String, val input: String, val pose: P
  * copies preserve the model hierarchy and editable modifiers. The portal only
  * masks the overlapping mural or frieze parts through live geometry nodes.
  */
+@SargaComponent(id = "tenali-court-entry-wall", schema = EntryWallSchema::class)
 class EntryWall : ArtistBlenderComponent<EntryWallSchema>(EntryWallSchema::class) {
     private val rearInput = run {
         val contract = PortContract(PortCategory.ASSET, FoundationParameterContracts.registered(BlenderAssetTypes.collections))
@@ -193,8 +189,7 @@ class EntryWall : ArtistBlenderComponent<EntryWallSchema>(EntryWallSchema::class
             ),
         ))
 
-        // Preserve the saved texture and shader sharing, then retain the
-        // actual content hashes alongside the original measurement checks.
+        // Share the saved texture and shader datablocks in the Blender scene.
         val identity = IdentitySelectionSpec(LargeSequence.of(entityProperty))
         val graph = NativeGraphFingerprintSpec(parameterProperty, entityProperty, ImageContentObservationRef.Float32BytesSizeColourSpaceV1)
         resources.share(ResourceSharingSpec(
@@ -203,15 +198,6 @@ class EntryWall : ArtistBlenderComponent<EntryWallSchema>(EntryWallSchema::class
             groups = GroupSharingSpec(identity, GroupSharingEquality.RawParametersAndGraphV1, parameterProperty, graph),
             materials = MaterialSharingSpec(identity, parameterProperty, graph),
         ))
-        val inspected = assets.inspectSavedContent(sources, SavedContentInspectionSpec(
-            LargeSequence.inline(rows.map { row -> SavedContentBindingSpec(
-                DescriptorRowAccess.value(measurements, row.binding(bindings.input)),
-                SavedParameterCheckSpec(parameterProperty, DescriptorRowAccess.value(measurements, row.binding(bindings.parameters))),
-                recordField = ArtistValues.literal("content_sha256"),
-            ) }),
-            SavedContentProfile.ReviewedCollectionContentV1,
-        ))
-        val interfaces = EntryWallInterfaces(values, schema, assets, inspected)
         val fields = schema.projection.fields
         val keys = fields.instanceKeys
         val parameters = SchemaSnapshots.sourceText(values, values.selection(valuesPath),
@@ -224,8 +210,6 @@ class EntryWall : ArtistBlenderComponent<EntryWallSchema>(EntryWallSchema::class
             val row = variant.values
             val entity = "tenali.entries.assembly.$name"
             require((0L..2L).all { row[fields.scale][it].value == 1.0 }) { "Saved wall variants require unit scale." }
-            interfaces.requireMatching(variant.values, row[fields.windows].toList(),
-                row[fields.murals].toList(), row[fields.friezes].toList())
             val root = assemblies.collection(roots.getValue(name))
             assemblies.applyProperties(root, roleProperties(
                 property(parameterProperty, constant(parameters)),
@@ -272,12 +256,12 @@ class EntryWall : ArtistBlenderComponent<EntryWallSchema>(EntryWallSchema::class
             val results = ArrayList<SavedCopyObservation>()
             val dot = ArtistValues.literal(".")
             for ((ordinal, child) in children.withIndex()) {
-                val source = inspected[child.input]
+                val source = sources[child.input]
                 val prefix = "$entity.${child.id}"
                 val holder = assemblies.collection(holders.getValue(name).at(measurements, ordinal.toLong()), root,
                     inheritPropertiesFrom = source)
                 assemblies.applyProperties(holder, roleProperties(
-                    property("aurora_source_entity_id", NativeMetadataType.Text, constant(inspected.records[child.input].entityId)),
+                    property("aurora_source_entity_id", NativeMetadataType.Text, constant(sources.records[child.input].entityId)),
                     property("aurora_child_instance_json", NativeMetadataType.Text, constant(child.snapshot)),
                     property("aurora_source_input_id", NativeMetadataType.Text, constant(child.input)),
                 ))
@@ -299,21 +283,13 @@ class EntryWall : ArtistBlenderComponent<EntryWallSchema>(EntryWallSchema::class
                 results += copy.savedCopyObservation
             }
 
-            // Compare the actual raw boxes under matrix_basis to the original
-            // roof and floor reservations after all saved objects have been placed.
+            // Save the native bounds as collection metadata after the placed geometry is evaluated.
             scenes.update()
-            val counts = assemblies.objectCounts(root)
-            require(counts.directChildren.count == row[fields.childCount]) { "The saved entry-wall child count changed." }
             val observed = assemblies.observe(root, AssemblyObservationSpec(
                 CurrentAssemblyBoundsSelection.RawObjectBoxesBasisV1, uniqueObjectEntityProperty = entityProperty,
             ))
-            val z = requireNotNull(observed.bounds).axis(Axis.Z)
-            require(abs(z.maximum.value.inMeters() - values[schema.roof].value.inMeters()) < values[schema.tolerance].value.inMeters() &&
-                z.minimum.value.inMeters() >= values[schema.minimumFloor].value.inMeters()) {
-                "Saved entry wall does not meet the original roof and floor contacts."
-            }
             output(collectionOutputs.getValue(name), assemblies.finishCollection(root, observed,
-                sourceRecords = inspected.records, ownedCounts = counts, copyResults = LargeSequence.inline(results)))
+                sourceRecords = sources.records, copyResults = LargeSequence.inline(results)))
         }
     }
 

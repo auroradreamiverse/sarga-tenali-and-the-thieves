@@ -79,8 +79,6 @@ import aurora.dreamiverse.sarga.libraries.foundation.temporal.model.TimeSpan
 import aurora.dreamiverse.sarga.libraries.rendering.frames.profile.model.RenderColorProfileSelection
 import aurora.dreamiverse.sarga.libraries.rendering.frames.sequence.model.RenderFileNaming
 import aurora.dreamiverse.sarga.libraries.rendering.frames.sequence.model.RenderIntent
-import aurora.dreamiverse.sarga.libraries.rendering.frames.schema.operation.RenderingCatalog
-import aurora.dreamiverse.sarga.libraries.rendering.frames.source.model.FrameSequenceArtifactSourceSchema
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageAlpha
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColorEncoding
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageGeometry
@@ -121,7 +119,7 @@ class RoyalCourtVideoModel : CreativeModelProvider {
 
         // Match the source frame period exactly. Frame 1 is the beginning of the 12-second deliverable.
         val target = BlenderNativeOperationIds.target
-        val resolution = NativeResolution(960, 640)
+        val resolution = royalCourtResolution
         val space = CoordinateSpaceId("scene-world")
         val domain = TimeDomainId("royal-court-interior")
         val frameZero = TimePoint(domain, TimeSpan.seconds(0))
@@ -156,8 +154,6 @@ class RoyalCourtVideoModel : CreativeModelProvider {
         ))
 
         val request = BlenderRenderRequestSchema.registered(registry)
-        val frameSource = RenderingCatalog.authoring(registry, FrameSequenceArtifactSourceSchema.definitionType,
-            FrameSequenceArtifactSourceSchema::class.java)
         val configuredProfile = courtRenderProfile(context, scene.owner.exactVersion)
         return context.model("tenali-court-interior-video") {
             // Bind Metal on the render machine. The renderer records the exact admitted device IDs.
@@ -234,8 +230,6 @@ class RoyalCourtVideoModel : CreativeModelProvider {
                 bind(request.scenes, InputBinding.FromOutput(sceneOutput))
                 bind(request.renderSettings, InputBinding.FromOutput(settingsOutput))
             }
-            val imported = addRoyalCourtFrameImport(frameSource, request, sceneOutput, intent, expectedColor)
-            addRoyalCourtDelivery(registry, frameSource, imported, clock, intent.products.single().image.geometry)
         }
     }
 }
@@ -288,7 +282,6 @@ private fun CreativeModelBuilder.addTourRenderSettings(
  * The last exclusive index is 145, so the stream contains each frame from 1 through 144.
  */
 private fun tourFrameIntent(clock: SceneClock, resolution: NativeResolution, color: ImageColorEncoding.Color): RenderIntent {
-    val window = PixelWindow(0, 0, resolution.effectiveWidth, resolution.effectiveHeight)
     val plane = RenderPlaneSpec(
         RenderPlaneId("beauty"), RenderPassSemantic.Beauty(),
         listOf(
@@ -301,11 +294,18 @@ private fun tourFrameIntent(clock: SceneClock, resolution: NativeResolution, col
     val png = RenderImageStorage.Png(PngStorage(
         PngLayout.RGB, 8, PngInterlace.None, PngColorMetadata.DeclaredOnly(), OrientationExpectation.AbsentIdentity(),
     ))
-    val image = RenderImageSpec(ImageGeometry(window, window, PixelAspect(1, 1), ImageOrientation.Identity), listOf(plane), png)
+    val image = RenderImageSpec(royalCourtImageGeometry(resolution), listOf(plane), png)
     val mapping = RenderFrameMapping(clock.mapping.domain, clock.mapping.rate, clock.mapping.frameZero)
     return RenderIntent(
         mapping, RenderFrameSelection.Range(FrameIndex(1), FrameIndex(145), 1),
         LargeSequence.of(RenderProductSpec(RenderProductId("main"), image)),
         RenderFileNaming.Standard, RenderColorProfileSelection.None(),
     )
+}
+
+private val royalCourtResolution = NativeResolution(960, 640)
+
+internal fun royalCourtImageGeometry(resolution: NativeResolution = royalCourtResolution): ImageGeometry {
+    val window = PixelWindow(0, 0, resolution.effectiveWidth, resolution.effectiveHeight)
+    return ImageGeometry(window, window, PixelAspect(1, 1), ImageOrientation.Identity)
 }

@@ -31,6 +31,11 @@ import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 import aurora.dreamiverse.sarga.libraries.foundation.registry.storage
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.util.Base64
+import java.util.zip.InflaterInputStream
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -109,17 +114,10 @@ internal class DoorLeafArtwork(
         val width = Math.toIntExact(contour.get(controlsFields.columns))
         val height = Math.toIntExact(contour.get(controlsFields.rows))
         val source = contour.get(controlsFields.relief)
-        require(source.count == height.toLong())
         val rowsBytes = Math.multiplyExact(Math.multiplyExact(width.toLong(), height.toLong()), Double.SIZE_BYTES.toLong())
         storage.capacity.reserve("resident", rowsBytes).use {
-            val field = storage.withVerifiedBufferReads {
-                Array(height) { row ->
-                    storage.checkActive()
-                    val accepted = source[row]
-                    require(accepted.count == width.toLong())
-                    DoubleArray(width) { column -> accepted[column].inMeters() }
-                }
-            }
+            val field = readDoorLeafRelief(source, width, height)
+
             val model = leafRelief(layout.x0, layout.z0, layout.width, layout.height, field, controls.embed, layout::surfaceY)
             val actual = model.reconstructLeafDepth(layout.rayOrigin, layout.front, controls.rayIterations, layout::surfaceY)
             // Blender stores the two computed grid spacings in metres as a floating-point array.
@@ -131,6 +129,26 @@ internal class DoorLeafArtwork(
                 property("geometry_control_pitch_xz_m", NativeMetadataType.primitiveList(carvingPitchType), constant(pitch)),
                 property("source_design_sha256", NativeMetadataType.Text, from(schema.sourceHash)),
             ))
+        }
+    }
+
+    /**
+     * Inflate one leaf's measured offsets directly into the array consumed by the carving algorithm.
+     * Little-endian binary64 preserves the exact metre values and the negative samples that mark gaps.
+     */
+    private fun readDoorLeafRelief(source: String, width: Int, height: Int): Array<DoubleArray> {
+        return storage.capacity.reserve("transient", Math.addExact(source.length.toLong(), 16L * 1024)).use {
+            val compressed = Base64.getDecoder().decode(source)
+            val decoded = InflaterInputStream(ByteArrayInputStream(compressed))
+
+            DataInputStream(BufferedInputStream(decoded)).use { offsets ->
+                val field = Array(height) {
+                    storage.checkActive()
+                    DoubleArray(width) { Double.fromBits(java.lang.Long.reverseBytes(offsets.readLong())) }
+                }
+                require(offsets.read() == -1) { "A door leaf relief grid differs from its declared dimensions." }
+                field
+            }
         }
     }
 

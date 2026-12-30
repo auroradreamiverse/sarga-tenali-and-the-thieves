@@ -1,5 +1,6 @@
 package artwork.thenali.textures.roof_blue_painting_texture
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkOutputKey
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkResource
@@ -100,6 +101,7 @@ private const val photoHeight = 1024L
  * Publishes the original three full blue-painting groups. Each group owns the four
  * approved panel images, and all three select the same measured four-sided rail atlas.
  */
+@SargaComponent(id = "tenali-court-roof-blue-painting-texture", schema = RoofBluePaintingTextureSchema::class)
 class RoofBluePaintingTexture : ArtistBlenderComponent<RoofBluePaintingTextureSchema>(RoofBluePaintingTextureSchema::class) {
     private val sourceContract = RenderingSourceContracts.images
     private val sourcePort = artworkInputKey(
@@ -140,12 +142,13 @@ class RoofBluePaintingTexture : ArtistBlenderComponent<RoofBluePaintingTextureSc
             // Capture the source and build the rail once. Each panel keeps its distinct native image identities.
             val projection = storage.withVerifiedBufferReads { RoofBlueProjection(calculations, source, storage, measurements, schema) }
             val railImages = storage.withVerifiedBufferReads { projection.rail(rail) }
+            val panelRasters = storage.withVerifiedBufferReads { projection.panel() }
             finishes.forEachIndexed { index, finish ->
                 val row = variants[index.toLong()]
                 require(row.get(variantFields.name) == finish.name && row.get(variantFields.entity) == "$groupEntity.${finish.name}") {
                     "Roof blue painting variant does not match its original declared output."
                 }
-                val panel = storage.withVerifiedBufferReads { projection.panel(finish.name) }
+                val panel = storage.withVerifiedBufferReads { projection.pack(finish.name, panelRasters) }
                 val recipe = textures.graph(finish.group, ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
                     textures.group(RoofBluePaintingShader(this@artistBuild.fields).group(
                         finish.name, panel.mapValues { (channel, image) ->

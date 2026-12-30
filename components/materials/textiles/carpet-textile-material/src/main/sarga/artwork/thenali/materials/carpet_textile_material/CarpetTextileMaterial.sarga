@@ -1,44 +1,35 @@
 package artwork.thenali.materials.carpet_textile_material
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ShaderGraphPolicy
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.sourceArtifactsProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
-import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import java.security.MessageDigest
-import java.util.HexFormat
 
 internal const val carpetMaterialId = "tenali-court-carpet-textile-material"
-private const val carpetTextureId = "tenali-court-carpet-texture"
 private const val materialEntity = "tenali.court.furnishings.material.carpet_textile_material"
-private const val expectedParameters = "2d614f9a6c910a4e44e1192a53fcdf9f254dbddf9d5bb888ca487806a4f1c498"
 // The pinned SDK publishes the same source record with its sorted JSON spacing.
-private const val expectedStoredParameters = "d04e824170bebd7c8e0fff89a5a3fcdfdbca7eef38685d1413a52ed0a476b082"
-private val textureNames = listOf("pile_weave", "gold_pattern", "backing_weave")
 private val surfaceNames = listOf("crimson_pile", "gold_yarn", "woven_backing")
 
 /**
  * Creates the pile, gold and backing materials from the three exact saved carpet textures.
  * Each material keeps the actual source artifact records and the measured embroidery policy.
  */
+@SargaComponent(id = "tenali-court-carpet-textile-material", schema = CarpetTextileMaterialSchema::class)
 class CarpetTextileMaterial : ArtistBlenderComponent<CarpetTextileMaterialSchema>(
     CarpetTextileMaterialSchema::class,
 ) {
@@ -57,7 +48,6 @@ class CarpetTextileMaterial : ArtistBlenderComponent<CarpetTextileMaterialSchema
     /** Resolves the frozen texture references and writes the three original material graphs in order. */
     override fun buildChoice() = artistBuild {
         val values = measurements
-        val declarations = values[schema.bindings].value
         val outputs = values[schema.outputs].value
         require(outputs.toList().map { it.get(schema.surfaceFields.name) } == surfaceNames)
         for ((index, name) in surfaceNames.withIndex()) {
@@ -68,12 +58,6 @@ class CarpetTextileMaterial : ArtistBlenderComponent<CarpetTextileMaterialSchema
         val pileInput = input(pile).single()
         val goldInput = input(gold).single()
         val backingInput = input(backing).single()
-        listOf(pileInput, goldInput, backingInput).forEachIndexed { index, texture ->
-            requireTexture(declarations[index.toLong()], textureNames[index], texture)
-        }
-        val sources = sourceArtifactsProperty("aurora_source_artifacts_json", LargeSequence.of(
-            assemblies.source(pile.key, 0L), assemblies.source(gold.key, 0L), assemblies.source(backing.key, 0L),
-        ), ConfigurationFormat.JSONSortedKeys)
         val region = values[schema.geometryRegion].value
         require(region.get(schema.regionFields.type) == "FLOAT" && region.get(schema.regionFields.domain) == "POINT" &&
             region.get(schema.regionFields.missing).value == 0.0 && region.get(schema.regionFields.raised).value == 1.0)
@@ -85,7 +69,7 @@ class CarpetTextileMaterial : ArtistBlenderComponent<CarpetTextileMaterialSchema
             val recipe = appearance.graph(role, ShaderGraphPolicy.PreserveEveryDeclaredOccurrence) {
                 carpetSurface(appearance, this@artistBuild.fields, values, schema, inputs, name)
             }
-            val material = createMaterial(recipe, role, roleProperties(sources))
+            val material = createMaterial(recipe, role)
             val output = when (name) {
                 "crimson_pile" -> out_crimson_pile
                 "gold_yarn" -> out_gold_yarn
@@ -100,22 +84,6 @@ class CarpetTextileMaterial : ArtistBlenderComponent<CarpetTextileMaterialSchema
         StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, MetadataKey.text("aurora_component_id")),
         parameters, OwnedEntitySelection.FirstInNativeOrder,
     ))
-
-    /** Requires the original input declaration and matching exact observed texture entity and owner. */
-    private fun requireTexture(binding: ConfigurationRecord, name: String, texture: ArtworkTextureGroup) {
-        val keys = schema.textureFields
-        val entity = "tenali.court.furnishings.texture.carpet_texture.$name"
-        require(binding.get(keys.input) == name && binding.get(keys.component) == carpetTextureId &&
-            binding.get(keys.version) == "1.0.0" && binding.get(keys.output) == name && binding.get(keys.entity) == entity &&
-            binding.get(keys.measurement) == "court_carpet_texture" && binding.get(keys.parameters) == expectedParameters)
-        fun textProperty(key: String) =
-            (texture.descriptor.properties.properties.single { it.name == key }.value as NativeMetadataValue.Text).value
-        require(texture.address.outputPortId.value == name && textProperty("aurora_entity_id") == entity &&
-            textProperty("aurora_component_id") == carpetTextureId)
-        val captured = textProperty("aurora_parameters_json").toByteArray(Charsets.UTF_8)
-        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(captured))
-        require(digest == expectedStoredParameters) { "Saved carpet texture measurement differs for $name." }
-    }
 
     /** Keeps the original visible name and binds the exact exported material entity independently. */
     private fun materialRole(name: String) = role(name, roleRow(

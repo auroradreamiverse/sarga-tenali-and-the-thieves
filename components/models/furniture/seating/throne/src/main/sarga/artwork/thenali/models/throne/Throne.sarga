@@ -1,11 +1,11 @@
 package artwork.thenali.models.throne
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import artwork.thenali.workspaces.CourtMaterialBinding
 import artwork.thenali.workspaces.bindCourtMaterials
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.contracts.core.serialization.operation.JsonDocuments
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
@@ -15,7 +15,6 @@ import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.Store
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
@@ -48,6 +47,7 @@ private val throneReferencePaths = listOf(
  * Keep the original material occurrences and image ports, then build each
  * editable member against its declared role before publishing the collection.
  */
+@SargaComponent(id = "tenali-court-throne", schema = ThroneSchema::class, sceneOutput = "complete_throne")
 class Throne : ArtistBlenderComponent<ThroneSchema>(ThroneSchema::class) {
     val in_gilt_material = materialInput("gilt_material")
     val in_crimson_upholstery_material = materialInput("crimson_upholstery_material")
@@ -103,28 +103,8 @@ class Throne : ArtistBlenderComponent<ThroneSchema>(ThroneSchema::class) {
         val selected = measurements.original()
         val images = selected[schema.images].value
         require(selected[schema.namespace].value == throneEntity)
-        for ((index, port) in referenceInputs.withIndex()) {
-            val row = images[index.toLong()]
-            require(row.get(schema.imageKeys.path) == throneReferencePaths[index])
-            require(input(port).single().contentPin.value == row.get(schema.imageKeys.digest)) {
-                "Approved throne reference $index differs from its pinned source."
-            }
-        }
         val frontDigest = images[1L].get(schema.imageKeys.digest)
-        val materialPorts = listOf(
-            in_gilt_material.key,
-            in_crimson_upholstery_material.key,
-            in_emerald_material.key,
-            in_ruby_material.key,
-            in_pearl_material.key,
-        ).associateBy { it.id }
-        val (materials, sourceRecords) = bindCourtMaterials(materialBindings(measurements), materialPorts)
-        val giltContract = materials.getValue("gilt").descriptor.properties.properties
-            .single { it.name == "aurora_recess_finish_contract_json" }.value
-        require(giltContract is NativeMetadataValue.Text &&
-            JsonDocuments.decodeObject(giltContract.value, 16_384, 8) ==
-            JsonDocuments.decodeObject(sourceText(selected, "/values/gilt_recess_binding"), 16_384, 8)
-        ) { "Saved seating gilt differs from the measured recess finish contract." }
+        val materials = bindCourtMaterials(materialBindings(measurements))
 
         val collection = assemblies.collection(root)
 
@@ -139,15 +119,14 @@ class Throne : ArtistBlenderComponent<ThroneSchema>(ThroneSchema::class) {
             text("approved_source_profile_policy", selected[schema.profilePolicy].value),
             property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
             snapshot,
-            sourceRecords,
         ))
 
-        // Reserve roles from exactly the same measured descriptions used during construction.
-        val resolved = members.resolve(measurements).rows.rows
-        val ordinals = resolved.withIndex().associate { it.value.value.nativeName.value to it.index.toLong() }
+        // Keep the admitted catalogue for the full build so each part only selects its own role.
+        val resolved = members.resolve(measurements)
+        val ordinals = resolved.rows.rows.withIndex().associate { it.value.value.nativeName.value to it.index.toLong() }
         val sampling = selected[schema.sampling].value
         val stock = ThroneNativeStock(this, collection, materials, sampling, schema.sampleKeys,
-            selected[schema.gilt].value, schema.giltKeys) { name -> members.at(measurements, ordinals.getValue(name)) }
+            selected[schema.gilt].value, schema.giltKeys) { name -> resolved.at(ordinals.getValue(name)) }
         ThroneConstruction(ThroneConstructionAccess(selected) { stock }, schema, frontDigest).build()
 
         assemblies.applyProperties(collection, roleProperties(

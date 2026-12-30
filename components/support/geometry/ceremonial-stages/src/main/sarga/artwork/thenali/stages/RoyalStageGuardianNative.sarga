@@ -163,13 +163,26 @@ private class GuardianNativeGeometry(plan: BlenderScriptPlan.Builder, origin: Bl
         guides: List<ManeGuide>, across: Int, distance: Double, limit: Double, offset: Double) {
         val count = mutableList(listOf(integer(0)))
         val writeLock = sweepWriter(across)
-        for ((index, guide) in guides.withIndex()) {
-            val normal = call(vector(guide.normal), "normalized")
+        val vectorType = qualified(BlenderScriptApiModule.Mathutils, "Vector")
+        fun coordinates(point: GuardianVector) = tuple(listOf(
+            number(point.x.toDouble()), number(point.y.toDouble()), number(point.z.toDouble()),
+        ))
+
+        // Send the measured guides as data. Blender walks both lists in source order using the live body.
+        val measuredLocks = mutableList(guides.mapIndexed { index, guide ->
+            tuple(listOf(
+                ref(locks[index]), coordinates(guide.normal), tuple(guide.points.map(::coordinates)),
+                tuple(guide.widths.map(::number)), number(guide.depth),
+            ))
+        })
+        each(measuredLocks) { lock ->
+            val normal = call(plan.callApi(origin, vectorType, arguments(ref(get(lock, 1)))), "normalized")
             val points = mutableList(emptyList())
-            for (p in guide.points) {
-                val point = vector(p)
-                val from = plus(point, multiply(normal, distance / 2.0))
-                val direction = call(normal, "__neg__")
+            val rayOffset = multiply(normal, distance / 2.0)
+            val direction = call(normal, "__neg__")
+            each(get(lock, 2)) { measured ->
+                val point = plan.callApi(origin, vectorType, arguments(ref(measured)))
+                val from = plus(point, rayOffset)
                 val ray = call(body, "ray_cast", ref(from), ref(direction), keywords = mapOf("distance" to number(distance)))
                 val location = get(ray, 1)
                 val surfaceNormal = get(ray, 2)
@@ -184,10 +197,9 @@ private class GuardianNativeGeometry(plan: BlenderScriptPlan.Builder, origin: Bl
                 val total = call(get(count, 0), "__add__", ref(accepted))
                 put(count, 0, total)
             }
-            val widths = mutableList(guide.widths.map(::number))
-            val mesh = read(locks[index], "data")
+            val mesh = read(get(lock, 0), "data")
             plan.callApi(origin, BlenderScriptApiTarget.Result(writeLock), arguments(
-                ref(mesh), ref(points), ref(widths), ref(normal), number(guide.depth),
+                ref(mesh), ref(points), ref(get(lock, 3)), ref(normal), ref(get(lock, 4)),
             ))
         }
 

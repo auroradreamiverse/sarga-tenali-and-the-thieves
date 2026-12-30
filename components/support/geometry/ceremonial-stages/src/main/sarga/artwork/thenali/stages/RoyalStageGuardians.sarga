@@ -32,11 +32,12 @@ private data class GuardianPose(
     val soleTolerance: Double, val yawDegrees: Double,
 )
 
+private data class UnposedGuardian(val pieces: List<ArtworkObject>, val plinthCount: Int)
+
 /**
- * Build the King's two measured guardians in source order. The same owned
- * body stays live through the union, repeated Boolean cuts, sculpted detail,
- * collar fitting and final normalization. Its editable curves and smaller
- * meshes remain separate in the existing stage collection.
+ * Sculpt the common local guardian body once and copy the native mesh before
+ * either instance is posed. Each guardian receives its declared body, facial
+ * pieces and collar in the stage collection, then receives its own pose.
  */
 suspend fun BlenderArtwork.buildRoyalStageGuardians(root: OwnedCollectionRef, roles: RoyalStageGuardianRoles,
     stage: RoyalStageTextileFields, source: ConfigurationRecord, fields: RoyalStageGuardianSculpture,
@@ -48,20 +49,34 @@ suspend fun BlenderArtwork.buildRoyalStageGuardians(root: OwnedCollectionRef, ro
     val registry = requireNotNull(context.registry)
     require(centres.count == yaws.count && yaws.count == mirrors.count && centres.count == roles.instances.size.toLong())
 
+    // Both instances share these sculpture measurements. The centres, yaws and mirror flags
+    // first affect normalization, which must run after both private body meshes exist.
+    var sculpture: ArtworkObject? = null
+    val unposed = ArrayList<UnposedGuardian>(roles.instances.size)
     for ((i, role) in roles.instances.withIndex()) {
-        val ordinal = i.toLong()
         val prefix = "guardian_lion_${i.toString().padStart(2, '0')}"
         val shape = RoyalStageGuardianConstruction(this, stage, root, role, source, fields, material)
-        val initial = shape.start(prefix, segments, rings)
-        val mane = buildGuardianMane(initial.body, root, role, stage, source, fields, material)
-        val body = shape.carve(mane, prefix, repeat = true)
-        carveGuardianCreases(body, prefix, source, fields)
-        sculptGuardianRelief(body, source, fields)
+        val initial = shape.start(prefix, segments, rings, sculpture)
+        val body = if (sculpture == null) {
+            val mane = buildGuardianMane(initial.body, root, role, stage, source, fields, material)
+            val completed = shape.carve(mane, prefix, repeat = true)
+            carveGuardianCreases(completed, prefix, source, fields)
+            sculptGuardianRelief(completed, source, fields)
+            sculpture = completed
+            completed
+        } else {
+            initial.body
+        }
+
         val tail = shape.tail()
         val collar = buildGuardianCollar(body, root, role, stage, source, fields, material, prefix)
         val anatomy = listOf(body) + initial.anatomyDetails + tail + collar
-        val pieces = initial.plinths + anatomy
+        unposed += UnposedGuardian(initial.plinths + anatomy, initial.plinths.size)
+    }
 
+    for ((i, guardian) in unposed.withIndex()) {
+        val ordinal = i.toLong()
+        val pieces = guardian.pieces
         val centre = centres[ordinal]
         val yaw = source.sourceNumber(fields.yaws, FieldPath.of(listOf(ordinal.toString()))) as Presence.Present
         val yawDegrees = yaw.value.binary64(SourceNumberUnit.Degree)
@@ -71,13 +86,13 @@ suspend fun BlenderArtwork.buildRoyalStageGuardians(root: OwnedCollectionRef, ro
             source.get(fields.soleTolerance).inMeters(), yawDegrees)
         details.editOwnedGeometry(LargeSequence.inline(pieces)) { builder, origin, selected, coordinates ->
             require(coordinates == NativeCoordinatePolicy.Metres)
-            GuardianNormalizePlan(builder, origin).normalize(selected, initial.plinths.size, pose)
+            GuardianNormalizePlan(builder, origin).normalize(selected, guardian.plinthCount, pose)
         }
 
         // Source data is normalized in sculpture coordinates. Retain the separately authored
         // Blender object placements for the sculpture and the plinths.
         for ((index, piece) in pieces.withIndex()) {
-            val rotation = if (index < initial.plinths.size) pose.plinthRotation else pose.rotation
+            val rotation = if (index < guardian.plinthCount) pose.plinthRotation else pose.rotation
             val space = CoordinateSpaceId("world")
             val c = cos(rotation.toFloat()).toDouble()
             val s = sin(rotation.toFloat()).toDouble()

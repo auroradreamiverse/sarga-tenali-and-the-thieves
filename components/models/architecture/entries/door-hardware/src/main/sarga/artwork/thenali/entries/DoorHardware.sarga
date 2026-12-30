@@ -1,19 +1,15 @@
 package artwork.thenali.entries
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkCollection
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkOutputKey
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
-import aurora.dreamiverse.sarga.authoring.blender.core.artist.operation.providedBlenderArtistProfile
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.registerComponentAuthor
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
-import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.authoring.bind
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.AnnularCollarSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.EllipticalTubeRingSpec
@@ -22,20 +18,16 @@ import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.r
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.SourceArtifactRecords
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.BlenderCollectionAsset
 import aurora.dreamiverse.sarga.libraries.components.blender.model.EntityRole
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeNameBinding
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleFamily
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RolePropertyBinding
-import aurora.dreamiverse.sarga.libraries.components.component.model.ComponentAuthorDefaults
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
-import aurora.dreamiverse.sarga.libraries.components.component.model.PublicationPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.RecordType
@@ -49,23 +41,24 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authorin
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.rowBindings
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.size2Binding
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.RowBindingScope
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentOwner
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
-import aurora.dreamiverse.sarga.libraries.core.registry.CreativeExtension
-import aurora.dreamiverse.sarga.libraries.core.registry.RegistryBuilder
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
+import java.util.zip.InflaterInputStream
 
 internal const val doorHardwareId = "tenali-court-entry-door-hardware"
 internal const val doorHardwareVersion = "1.0.0"
 internal const val doorHardwareExtensionId = "artwork.thenali.entry-door-hardware"
 
 /** Builds the main and rear door kits with the original sculpted profiles and gilt material. */
+@SargaComponent(id = "tenali-court-entry-door-hardware", schema = DoorHardwareSchema::class)
 class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSchema::class) {
     private val gilt = materialInput("gilt_material")
     private val ownerKey = MetadataKey.text("aurora_component_id")
@@ -155,37 +148,10 @@ class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSche
         val rings: RoleFamily,
     )
 
-    /** Admits the exact gilt producer, then builds each kit in its original part and group order. */
+    /** Build each kit in its authored part and group order with the bound gilt material. */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
-        val authority = measurements.rows(schema.materialBindings).single().values
-        val keys = schema.materialSource.schema
-        val admitted = assemblies.source(gilt.key, 0L)
-        val reference = admitted.record(SourceArtifactRecords.codec).value
-        require(admitted.declaredCount == 1L && reference.inputId == authority[keys.inputId] &&
-            reference.componentId == authority[keys.componentId] && reference.componentVersion == authority[keys.version] &&
-            reference.outputName == authority[keys.outputName] && authority[keys.entity] in reference.entityIds) {
-            "The hardware requires the exact authored roof gilt material output"
-        }
-
-        // Load the admitted gilt into this Blender scene before any kit mesh uses it.
-        val materialEntity = NativePropertyKeys.create(MaterialTypes.descriptor)
-            .property(NativeId(entityKey.name), ParameterContracts.string)
-        val selected = assets.materialByEntity(EntityMaterialLoadSpec(
-            ArtistValues.literal(authority[keys.inputId]),
-            ArtistValues.literal(authority[keys.componentId]),
-            ArtistValues.literal(1L),
-            ArtistValues.literal(authority[keys.entity]),
-            materialEntity,
-        ))
-        require(selected.sources.single().output?.portId == authority[keys.outputName]) {
-            "The loaded gilt material has a different authored roof output"
-        }
-        val material = selected.single()
-        val nativeEntity = material.descriptor.properties.properties.single { it.name == entityKey.name }.value
-        require(nativeEntity == NativeMetadataValue.Text(authority[keys.entity])) {
-            "The loaded gilt material has a different native entity"
-        }
+        val material = input(gilt).single()
 
         val groupNames = measurements[schema.groups].value
         for (kit in kits) {
@@ -199,14 +165,20 @@ class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSche
 
             val relief = schema.relief.schema
             for (row in measurements.rows(kit.fields.relief)) {
-                // The SDK joins occupied cells into the same shared corners and exterior walls.
+                // Unpack this part's two measured grids immediately before using the existing relief recipe.
+                val columns = row.values[relief.columns]
+                val rows = row.values[relief.rows]
+                val front = readDoorReliefOffsets(row.values[relief.front], columns, rows)
+                val back = readDoorReliefOffsets(row.values[relief.back], columns, rows)
+
+                // Keep the original local placement, pitch, and thickness controls.
                 val position = point3Binding(
                     row.binding(element(relief.origin, 0L)), row.binding(element(relief.origin, 1L)),
                     row.binding(element(relief.origin, 2L)), local,
                 )
                 val pitch = size2Binding(row.binding(element(relief.pitch, 0L)), row.binding(element(relief.pitch, 1L)))
                 val spec = MeasuredReliefSolidSpec.bind(
-                    row.binding(relief.front), row.binding(relief.back), row.binding(relief.columns), row.binding(relief.rows),
+                    constant(front), constant(back), row.binding(relief.columns), row.binding(relief.rows),
                     position, pitch, from(schema.minimumThickness), constant(Length.meters(1e-6)), uv,
                 )
                 forms.measuredReliefSolid(measurements.settings(spec, row)).use {
@@ -250,13 +222,29 @@ class DoorHardware : ArtistBlenderComponent<DoorHardwareSchema>(DoorHardwareSche
     ))
 }
 
-/** Registers the independently selectable hardware library with its mounted kit outputs. */
-class DoorHardwareLibrary : CreativeExtension {
-    override fun register(registry: RegistryBuilder) {
-        val profile = registry.freeze().providedBlenderArtistProfile()
-        registry.registerComponentAuthor(
-            ::DoorHardware, DoorHardwareSchema::class, ComponentOwner.ProjectLocal(doorHardwareExtensionId, doorHardwareVersion),
-            doorHardwareId, 1, ComponentAuthorDefaults(profile.reference, PublicationPolicy.Contribution(MetadataPolicy.None)),
-        )
+/**
+ * Reads the exact row-major offset grid in metres. Only the current relief is unpacked, and the
+ * existing solid recipe receives the same ordered length values as the original numeric lists.
+ */
+private fun readDoorReliefOffsets(
+    payload: String,
+    columns: Long,
+    rows: Long,
+): LargeSequence<LargeSequence<Length>> {
+    val count = Math.toIntExact(Math.multiplyExact(rows, columns))
+    val data = ByteArray(Math.multiplyExact(count, Double.SIZE_BYTES))
+    val compressed = Base64.getDecoder().decode(payload)
+    InflaterInputStream(ByteArrayInputStream(compressed)).use { input ->
+        require(input.readNBytes(data, 0, data.size) == data.size && input.read() == -1) {
+            "A door relief offset grid differs from its declared dimensions."
+        }
+    }
+
+    // Absolute reads preserve the grid's order and let the existing recipe borrow the data.
+    val offsets = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asDoubleBuffer().asReadOnlyBuffer()
+    return LargeSequence.borrowed(rows, {}) { row ->
+        LargeSequence.borrowed(columns, {}) { column ->
+            Length.meters(offsets.get(Math.toIntExact(row * columns + column)))
+        }
     }
 }

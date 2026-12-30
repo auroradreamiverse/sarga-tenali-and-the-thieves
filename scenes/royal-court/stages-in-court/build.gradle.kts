@@ -1,4 +1,3 @@
-import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
@@ -15,7 +14,5 @@ sarga {
         providerClass.set("artwork.thenali.assemblies.stages_in_court.CourtStagesInCourtProvider")
         apiLibraries.add(GradleLibraries.project(":assemblies:furniture:ceremonial-stages:royal-stage-group", "components"))
         apiLibraries.add(GradleLibraries.project(":scenes:royal-court:complete-assembly", "components"))
-        extensions.add(GradleExtensions.project("artwork.thenali.assemblies.stages_in_court.CourtStagesInCourtLibrary",
-            "artwork.thenali.court-stages-in-court", "1.0.0"))
     }
 }

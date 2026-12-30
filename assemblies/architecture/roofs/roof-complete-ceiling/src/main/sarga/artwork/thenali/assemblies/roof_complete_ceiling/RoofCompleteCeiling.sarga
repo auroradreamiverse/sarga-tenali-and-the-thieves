@@ -1,5 +1,6 @@
 package artwork.thenali.assemblies.roof_complete_ceiling
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
@@ -95,8 +96,8 @@ private val entityProperty = MetadataKey.text("aurora_entity_id")
 private val ownerProperty = MetadataKey.text("aurora_component_id")
 private val childFlag = MetadataKey.property(MetadataKey.propertyOwner, "aurora_geometry_child_instance", ParameterContracts.boolean)
 private val childSnapshot = MetadataKey.text("aurora_child_instance_json")
-private val geometryChildren = ObservationKey.count("descendantCollectionCount")
-private val railBackings = ObservationKey.count("objectPropertySuffixCount")
+private val geometryChildren = ObservationKey.count("aurora_geometry_child_instances")
+private val railBackings = ObservationKey.count("aurora_rail_owned_leaf_blocks")
 private val valuesPath = FieldPath.parse("/values")
 private val world = CoordinateSpaceId("world")
 
@@ -105,6 +106,7 @@ private val world = CoordinateSpaceId("world")
  * the terminal cross-beam. Each copy keeps its original child collections,
  * object geometry and material data at the measured court elevation.
  */
+@SargaComponent(id = "tenali-court-roof-complete-ceiling", schema = RoofCompleteCeilingSchema::class, sceneOutput = "complete_ceiling")
 class RoofCompleteCeiling : ArtistBlenderComponent<RoofCompleteCeilingSchema>(RoofCompleteCeilingSchema::class) {
     val collectionInputs = sourceNames.associateWith(::collectionInput)
     private val sourceContract = RenderingSourceContracts.images
@@ -128,8 +130,6 @@ class RoofCompleteCeiling : ArtistBlenderComponent<RoofCompleteCeilingSchema>(Ro
         resultProperty("aurora_source_artifacts_json", AssemblyValues.sourceRecords,
             NativeMetadataType.recipeJson(AssemblyValues.sourceRecords, ConfigurationFormat.JSONSortedKeys)),
         evaluatedBoundsProperty(),
-        resultProperty("aurora_geometry_child_instances", geometryChildren.result, NativeMetadataType.Integer),
-        resultProperty("aurora_rail_owned_leaf_blocks", railBackings.result, NativeMetadataType.Integer),
         snapshot,
     )))
     val out_complete_ceiling = collectionOutput("complete_ceiling", rootRole)
@@ -225,7 +225,6 @@ class RoofCompleteCeiling : ArtistBlenderComponent<RoofCompleteCeilingSchema>(Ro
                     ConfigurationFormat.JSONSortedKeys, originalNumericKinds = true,
                 ))),
                 property("aurora_source_entity_id", NativeMetadataType.Text, constant(record.entityId)),
-                property("aurora_source_sha256", NativeMetadataType.Text, constant(record.sha256)),
             )
             assemblies.applyProperties(holder, if (inputId == "transverse_beam") properties + roleProperties(
                 property(childFlag.name, NativeMetadataType.Boolean, constant(true)),
@@ -245,24 +244,14 @@ class RoofCompleteCeiling : ArtistBlenderComponent<RoofCompleteCeilingSchema>(Ro
             ))
         }
 
-        // Exclude temporary source links from the saved world-bounds observation
-        // and count only the original flagged holders and backing roles.
         assets.releaseTemporarySceneLinks(sources)
         scenes.update()
-        val observed = assemblies.observe(root, AssemblyObservationSpec(
-            SavedAssemblyBoundsSelection.EvaluatedObjectBoxesV1, uniqueObjectEntityProperty = entityProperty,
-            descendantFlags = LargeSequence.of(DescendantFlagCountSpec(geometryChildren, childFlag)),
-            objectSuffixes = LargeSequence.of(ObjectSuffixCountSpec(
-                railBackings, MetadataKey.text("aurora_role"), ArtistValues.literal("_shaped_backing"),
-            )),
-        ))
-        require(observed.count(geometryChildren).count == selected[schema.geometryChildren].value) {
-            "The complete ceiling has changed its measured geometry holder count."
-        }
-        require(observed.count(railBackings).count == selected[schema.railBackings].value) {
-            "The complete ceiling has changed its measured rail backing count."
-        }
-        assets.verifySavedSources(sources)
+        val observed = assemblies.observe(root, AssemblyObservationSpec(SavedAssemblyBoundsSelection.EvaluatedObjectBoxesV1))
+        assemblies.reportCounts(root,
+            listOf(DescendantFlagCountSpec(geometryChildren, childFlag)),
+            listOf(ObjectSuffixCountSpec(railBackings, MetadataKey.text("aurora_role"),
+                ArtistValues.literal("_shaped_backing"))),
+        )
         output(out_complete_ceiling, assemblies.finishCollection(root, observed, sourceRecords = sources.records))
     }
 

@@ -8,6 +8,8 @@ import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptAp
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiTarget
 import aurora.dreamiverse.sarga.authoring.blender.core.execution.BlenderScriptApiValue
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.FittedTextileStrandSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.OwnedPointPath
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.OwnedNativeGeometryPlan
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
@@ -15,9 +17,10 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Art
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.MeshAttributeBuffers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.captureUVCoordinates
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ClosedMeshFinish
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
@@ -31,7 +34,6 @@ import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFam
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeCoordinatePolicy
 import aurora.dreamiverse.sarga.libraries.components.blender.model.RoleProperties
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.ConfigurationSchema
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.IntegerType
@@ -41,6 +43,7 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.De
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeName
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.NativeIntegerAssignment
+import aurora.dreamiverse.sarga.libraries.foundation.artist.model.OriginalNumericValue
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.SpecList
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.FiniteScalar
@@ -85,8 +88,9 @@ internal class TiedDrapesStock(private val art: BlenderArtwork, private val root
     private val role: (String) -> CollectionFamilyRole) {
     private val appearance = DescriptorRowAccess.context(art.measurements)
     private val registry = requireNotNull(appearance.registry)
-    private val resolution = ArtistValues.literal(NativeIntegerAssignment(
+    val curveResolution = ArtistValues.literal(NativeIntegerAssignment(
         OriginalNumericValue.Integer(BigInteger.valueOf(values[fields.curve].value))), Types.nativeIntegerAssignment, registry, appearance)
+    val textiles get() = art.textiles
     private val cleanup = ClosedMeshFinish(values[fields.weld].value, Length.meters(1e-10), 1e-15)
     private val hardFinish: ClosedMeshFinish
     private val objects = ArrayList<ArtworkObject>()
@@ -108,10 +112,22 @@ internal class TiedDrapesStock(private val art: BlenderArtwork, private val root
 
     suspend fun tube(spec: TiedDrapesTube, properties: RoleProperties = RoleProperties.Empty): ArtworkObject {
         val path = SpecList.inline(spec.points.map { CurveTubePointSpec(point(it)) })
-        val recipe = CurveTubeSpec(path, length(spec.radius), ArtistValues.literal(spec.cyclic), resolution,
+        val recipe = CurveTubeSpec(path, length(spec.radius), ArtistValues.literal(spec.cyclic), curveResolution,
             ArtistValues.literal(NativeTubeSpline.Poly))
         return art.createTubeMesh(recipe, role(spec.name), root, materials.getValue(spec.material), finish(spec.material), properties)
             .also(objects::add)
+    }
+
+    suspend fun fittedStrand(name: String, spec: FittedTextileStrandSpec, properties: RoleProperties): ArtworkObject =
+        textiles.createFittedStrandMesh(spec, role(name), root, materials.getValue("gold_thread"), finish("gold_thread"),
+            properties).also(objects::add)
+
+    /** Build the declared parts relative to the origin and position them on the fitted mean before rear rotation. */
+    suspend fun atFittedMean(guides: List<OwnedPointPath>, build: suspend () -> Unit) {
+        val anchor = textiles.meanFittedStarts(guides)
+        val first = objects.size
+        build()
+        for (part in objects.subList(first, objects.size)) textiles.placeAtFittedStart(part, anchor, emptyList())
     }
 
     suspend fun ellipsoid(shape: TiedDrapesEllipsoid, properties: RoleProperties = RoleProperties.Empty): ArtworkObject {
@@ -160,19 +176,23 @@ internal class TiedDrapesStock(private val art: BlenderArtwork, private val root
         return indexed(TiedDrapesIndexedPart(shape.name, vertices, faces, shape.material, smooth = shape.smooth), properties)
     }
 
-    fun capture(shape: TiedDrapesIndexedPart): MeshData =
-        meshData(DescriptorRowAccess.storage(values), tiedDrapesSpace) {
+    fun capture(shape: TiedDrapesIndexedPart): MeshData {
+        val storage = DescriptorRowAccess.storage(values)
+        val cornerCount = shape.faces.sumOf { it.size.toLong() }
+        return meshData(storage, tiedDrapesSpace) {
             vertices(shape.vertices.size.toLong()) { i ->
                 val p = shape.vertices[Math.toIntExact(i)]
                 Point3.meters(tiedDrapesSpace, p.x, p.y, p.z)
             }
             edges(0L) { error("Edges are derived from indexed drape faces.") }
-            faces(shape.faces.size.toLong()) { i ->
+            faces(shape.faces.size.toLong(), cornerCount) { i ->
                 Face(shape.faces[Math.toIntExact(i)], 0, if (shape.smooth) FaceShade.Smooth else FaceShade.Flat)
             }
-            val corners = shape.faces.flatten()
-            val map = LargeSequence.borrowed(corners.size.toLong(), { DescriptorRowAccess.check(values) }) {
-                if (shape.uv.isEmpty()) UV2(0.0, 0.0) else shape.uv[corners[Math.toIntExact(it)]]
+            // Both named silk channels use the same UV sample at each ordered face corner.
+            val corners = shape.faces.asSequence().flatten().iterator()
+            val map = captureUVCoordinates(storage, cornerCount) {
+                val vertex = corners.next()
+                if (shape.uv.isEmpty()) UV2(0.0, 0.0) else shape.uv[vertex]
             }
             val silk = shape.material == "crimson_silk"
             uvMaps(if (silk) 2L else 1L) { layer ->
@@ -180,17 +200,18 @@ internal class TiedDrapesStock(private val art: BlenderArtwork, private val root
                 else UVMap(NativeId("metric-embroidery"), map, NativeName(region.get(regionKeys.embroideryUv)))
             }
             if (silk) {
+                val zero = MeshAttributeBuffers.scalars(storage, shape.vertices.size.toLong()) { 0.0 }
                 attributes(3L) { channel ->
                     val name = when (channel) {
                         0L -> region.get(regionKeys.lining)
                         1L -> region.get(regionKeys.embroidery)
                         else -> region.get(regionKeys.raisedGeometry)
                     }
-                    val zero = LargeSequence.borrowed(shape.vertices.size.toLong(), { DescriptorRowAccess.check(values) }) { 0.0 }
-                    TypedAttribute(NativeName(name), AttributeDomain.POINT, AttributeValues.Scalars(zero))
+                    TypedAttribute(NativeName(name), AttributeDomain.POINT, zero)
                 }
             }
         }
+    }
 
     /** The rear carrier is baked around the shaft first. Rotate its complete installed assembly as separate objects last. */
     suspend fun rotateRear(first: Int) {

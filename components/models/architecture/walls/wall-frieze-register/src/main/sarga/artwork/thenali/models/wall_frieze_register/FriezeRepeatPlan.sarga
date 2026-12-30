@@ -2,7 +2,8 @@ package artwork.thenali.models.wall_frieze_register
 
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
-import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
+import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Point3
 import kotlin.math.abs
 
 /** A source member has an exact emitted object name and native data name. */
@@ -84,13 +85,17 @@ internal class FriezeRepeatPlan(
         }
     }
 
-    /** Bake the selected source mesh coordinate edits while leaving object transforms at identity. */
-    fun geometry(member: FriezeOccurrence, original: FriezeMesh): FriezeMesh {
+    /**
+     * Supply the occurrence's baked positions in the original vertex order. Each position keeps
+     * the source's Float32 rounding after the width fit and after applying the selected X offset.
+     * The artwork writer consumes this projection directly without allocating another vertex list.
+     */
+    fun fitPosition(member: FriezeOccurrence): (Point3) -> Point3 {
         val span = member.prototype.name in spanning
         val register = member.variant == "frieze_register"
         val offset = if (register && isPhased(member.prototype.name)) phase else 0.0
-        val vertices = original.vertices.map { vertex ->
-            val nativeX = vertex.x.toFloat().toDouble()
+        return { vertex ->
+            val nativeX = vertex.x.inMeters().toFloat().toDouble()
             val fit = if (span) nativeX * pitch / reference else nativeX + shift
             val fittedX = fit.toFloat().toDouble()
             val publishedX = when {
@@ -99,9 +104,8 @@ internal class FriezeRepeatPlan(
                 !register && fitStandalone -> fittedX + (standalonePitch - pitch) / 2.0
                 else -> fittedX
             }
-            Vec3(publishedX.toFloat().toDouble(), vertex.y.toFloat().toDouble(), vertex.z.toFloat().toDouble())
+            Point3(vertex.space, Length.meters(publishedX.toFloat().toDouble()), vertex.y, vertex.z)
         }
-        return FriezeMesh(vertices, original.faces)
     }
 
     private fun isPhased(name: String) = phase != 0.0 && name in phased

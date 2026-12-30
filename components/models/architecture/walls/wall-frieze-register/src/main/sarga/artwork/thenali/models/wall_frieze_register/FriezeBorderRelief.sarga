@@ -1,6 +1,7 @@
 package artwork.thenali.models.wall_frieze_register
 
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
+import java.util.Arrays
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -14,6 +15,7 @@ internal data class FriezeLobe(val angle: Double, val lengthFactor: Double, val 
 internal data class FriezePixelScale(val nativeToRecord: Double, val metresPerRecord: Double, val left: Double, val bottom: Double)
 
 private data class FriezeRasterCorner(val x: Int, val y: Int, val front: Boolean, val cell: Int?)
+private data class FriezeLobeBasis(val sine: Double, val cosine: Double, val span: Double, val halfWidth: Double)
 
 /**
  * Construct one closed lotus relief from the union of the measured pixel
@@ -35,11 +37,7 @@ internal fun friezeBorderRelief(
     val width = crop.width
     val height = crop.height
     require(width > 0 && height > 0 && scale.nativeToRecord > 0.0 && scale.metresPerRecord > 0.0)
-    val mask = BooleanArray(Math.multiplyExact(width, height))
-    for (y in 0 until height) {
-        checkActive()
-        for (x in 0 until width) mask[y * width + x] = inside(outlines, x + 0.5, y + 0.5)
-    }
+    val mask = friezePixelMask(width, height, outlines, checkActive)
     fun present(x: Int, y: Int) = x in 0 until width && y in 0 until height && mask[y * width + x]
 
     val vertices = ArrayList<Vec3>()
@@ -47,6 +45,10 @@ internal fun friezeBorderRelief(
     val corners = HashMap<FriezeRasterCorner, Int>()
     val centreX = width / 2.0
     val centreY = height * 0.87
+    // Each lobe uses the same angle and crop scale for every raised corner.
+    val basis = lobes.map { lobe ->
+        FriezeLobeBasis(sin(lobe.angle), cos(lobe.angle), height * lobe.lengthFactor, width * lobe.widthFactor)
+    }
 
     fun corner(x: Int, y: Int, raised: Boolean, active: Int): Int {
         val northWest = present(x - 1, y - 1)
@@ -58,7 +60,7 @@ internal fun friezeBorderRelief(
         return corners.getOrPut(FriezeRasterCorner(x, y, raised, if (split) active else null)) {
             val dx = x - centreX
             val dy = centreY - y
-            val relief = if (raised) lobeRelief(dx, dy, width, height, lobes, foundation, reliefDepth) else 0.0
+            val relief = if (raised) lobeRelief(dx, dy, basis, foundation, reliefDepth) else 0.0
             val recordX = (crop.x + x) / scale.nativeToRecord
             val recordY = (crop.y + y) / scale.nativeToRecord
             vertices.size.also {
@@ -93,34 +95,54 @@ internal fun friezeBorderRelief(
     return FriezeMesh(vertices, faces)
 }
 
-/** Toggle parity for each outline edge crossing the positive horizontal ray. */
-private fun inside(outlines: List<List<FriezePixel>>, x: Double, y: Double): Boolean {
-    var on = false
-    for (ring in outlines) for ((index, a) in ring.withIndex()) {
-        val b = ring[(index + 1) % ring.size]
-        if ((a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) on = !on
+/** Resolve the original ray parity at every pixel centre by sorting each row's crossings once. */
+private fun friezePixelMask(
+    width: Int,
+    height: Int,
+    outlines: List<List<FriezePixel>>,
+    checkActive: () -> Unit,
+): BooleanArray {
+    val mask = BooleanArray(Math.multiplyExact(width, height))
+    val crossings = DoubleArray(Math.toIntExact(outlines.sumOf { it.size.toLong() }))
+    for (y in 0 until height) {
+        checkActive()
+        val centreY = y + 0.5
+        var count = 0
+        for (ring in outlines) for ((index, a) in ring.withIndex()) {
+            val b = ring[(index + 1) % ring.size]
+            if ((a.y > centreY) != (b.y > centreY)) {
+                val crossing = (b.x - a.x) * (centreY - a.y) / (b.y - a.y) + a.x
+                if (!crossing.isNaN()) crossings[count++] = crossing
+            }
+        }
+        Arrays.sort(crossings, 0, count)
+        var passed = 0
+        for (x in 0 until width) {
+            val centreX = x + 0.5
+            // Equal crossings stay outside the positive ray, matching the strict comparison.
+            while (passed < count && crossings[passed] <= centreX) passed++
+            mask[y * width + x] = (count - passed) % 2 == 1
+        }
     }
-    return on
+    return mask
 }
 
 /** Use the analytic measured petal crown with the original strict support bounds. */
 private fun lobeRelief(
     dx: Double,
     dy: Double,
-    width: Int,
-    height: Int,
-    lobes: List<FriezeLobe>,
+    lobes: List<FriezeLobeBasis>,
     foundation: Double,
     depth: Double,
 ): Double {
     var relief = foundation
-    for ((angle, lengthFactor, widthFactor) in lobes) {
-        val along = dx * sin(angle) + dy * cos(angle)
-        val across = dx * cos(angle) - dy * sin(angle)
-        val t = along / (height * lengthFactor)
+    for ((angleSine, angleCosine, span, halfWidth) in lobes) {
+        val along = dx * angleSine + dy * angleCosine
+        val across = dx * angleCosine - dy * angleSine
+        val t = along / span
         if (t <= 0.0 || t >= 1.0) continue
         val sine = sin(PI * t)
-        val radius = width * widthFactor * sine.pow(0.8)
+        val radius = halfWidth * sine.pow(0.8)
         if (abs(across) < radius) {
             relief = maxOf(relief, foundation + depth * sine.pow(0.6) * (1.0 - (across / radius).pow(2)).pow(0.7))
         }

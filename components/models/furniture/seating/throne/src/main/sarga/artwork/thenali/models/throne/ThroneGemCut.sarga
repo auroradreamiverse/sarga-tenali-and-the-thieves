@@ -122,13 +122,22 @@ internal class ThroneGemCut(
     /** Cast each authored ring in order, preserving the source's alternating twist and diamond squaring. */
     private fun ThroneNativeApi.emitRings(points: BlenderScriptRef<*>, centre: BlenderScriptRef<*>,
         radii: List<BlenderScriptRef<*>>, diamond: Boolean) {
-        for ((index, ring) in rings.withIndex()) {
-            val xRadius = call(radii[0], "__mul__", number(ring.scale))
-            val y = call(radii[1], "__mul__", number(ring.y))
-            val zRadius = call(radii[2], "__mul__", number(ring.scale))
-            for (sector in sectors[index % 2]) {
-                val x = call(xRadius, "__mul__", number(if (diamond) sector.diamondX else sector.x))
-                val z = call(zRadius, "__mul__", number(if (diamond) sector.diamondZ else sector.z))
+        val ringRows = list(*rings.mapIndexed { index, ring ->
+            val orderedSectors = sectors[index % 2].map { sector ->
+                tuple(number(if (diamond) sector.diamondX else sector.x),
+                    number(if (diamond) sector.diamondZ else sector.z))
+            }
+            tuple(number(ring.scale), number(ring.y), tuple(*orderedSectors.toTypedArray()))
+        }.toTypedArray())
+
+        plan.forEachApi(origin, ringRows) { ring ->
+            val scale = ref(item(ring, 0))
+            val xRadius = call(radii[0], "__mul__", scale)
+            val y = call(radii[1], "__mul__", ref(item(ring, 1)))
+            val zRadius = call(radii[2], "__mul__", scale)
+            plan.forEachApi(origin, item(ring, 2)) { sector ->
+                val x = call(xRadius, "__mul__", ref(item(sector, 0)))
+                val z = call(zRadius, "__mul__", ref(item(sector, 1)))
                 val point = call(centre, "__add__", ref(vector(ref(x), ref(y), ref(z))))
                 call(points, "append", ref(point))
             }

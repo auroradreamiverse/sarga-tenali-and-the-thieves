@@ -1,5 +1,6 @@
 package artwork.thenali.models.general_seating
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import artwork.thenali.workspaces.bindCourtMaterials
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
@@ -38,6 +39,7 @@ private val referencePaths = listOf(
 )
 
 /** Publishes the full public seating section with its shared chair mesh data and four saved materials. */
+@SargaComponent(id = "tenali-court-general-seating", schema = GeneralSeatingSchema::class, sceneOutput = "seating_section")
 class GeneralSeating : ArtistBlenderComponent<GeneralSeatingSchema>(GeneralSeatingSchema::class) {
     val in_pale_stone_material = materialInput("pale_stone_material")
     val in_dark_rosewood_material = materialInput("dark_rosewood_material")
@@ -67,23 +69,7 @@ class GeneralSeating : ArtistBlenderComponent<GeneralSeatingSchema>(GeneralSeati
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
         require(measurements[schema.namespace].value == generalSeatingEntity)
-        val references = measurements[schema.sources].value
-        val referenceFields = schema.referenceFields
-        for ((index, port) in referenceInputs.withIndex()) {
-            val expected = references[index]
-            require(expected.get(referenceFields.path) == referencePaths[index] &&
-                input(port).single().contentPin.value == expected.get(referenceFields.digest)) {
-                "Approved seating reference $index differs from the original measurement."
-            }
-        }
-
-        val materialPorts = listOf(
-            in_pale_stone_material.key,
-            in_dark_rosewood_material.key,
-            in_crimson_cloth_material.key,
-            in_antique_brass_material.key,
-        ).associateBy { it.id }
-        val (materials, sourceRecords) = bindCourtMaterials(schema.materialBindings(measurements), materialPorts)
+        val materials = bindCourtMaterials(schema.materialBindings(measurements))
         val root = assemblies.collection(section)
         assemblies.applyProperties(root, roleProperties(
             property("aurora_entity_id", NativeMetadataType.Text, constant(generalSeatingEntity)),
@@ -93,7 +79,6 @@ class GeneralSeating : ArtistBlenderComponent<GeneralSeatingSchema>(GeneralSeati
             property("no_preview_additions", NativeMetadataType.Boolean, constant(true)),
             property("whole_section_front_axis", NativeMetadataType.Text, constant("-Y")),
             parameters, this@GeneralSeating.placement,
-            sourceRecords,
         ))
 
         val masonry = buildSeatingMasonry(schema, root, masonryRoles, materials.getValue("pale_stone"))

@@ -17,6 +17,7 @@ import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.BoundaryRule
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ChannelLayout
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedColour
+import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.EncodedImageRecipe
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HomographyMethod
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.HomographySpec
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ImageColourSpace
@@ -82,7 +83,7 @@ internal class RoofBlueProjection(
         val roughness = values[schema.roughness].value.value.toFloat()
         val variation = values[schema.variation].value.value.toFloat()
         val raster = RasterSession(width, height, quads, float32 = true)
-        return pack("approved_blue_panel_rail", grid,
+        val channels = encode(
             scalarField(grid) { index ->
                 val green = raster.component(index, 1).toFloat()
                 val blue = raster.component(index, 2).toFloat()
@@ -91,13 +92,14 @@ internal class RoofBlueProjection(
             { mask -> ((roughness + (mask.toFloat() - 0.5f) * variation).coerceIn(0.0f, 1.0f)).toDouble() },
             raster,
         )
+        return pack("approved_blue_panel_rail", channels)
     }
 
     /**
      * Bakes the entire original painting at the authored pixel resolution for the selected
      * physical panel. The projection preserves Binary64 bilinear output and original crop rules.
      */
-    fun panel(name: String): Map<String, ImageRecipe> {
+    fun panel(): Map<String, EncodedImageRecipe> {
         val resolution = values[schema.resolution].value
         val width = Math.toIntExact(resolution[0L])
         val height = Math.toIntExact(resolution[1L])
@@ -111,7 +113,7 @@ internal class RoofBlueProjection(
         val variation = values[schema.variation].value.value
         require(span > 0.0)
 
-        return pack(name, grid,
+        return encode(
             scalarField(grid) { index ->
                 ((raster.component(index, 0) - raster.component(index, 2) - low) / span).coerceIn(0.0, 1.0)
             },
@@ -195,34 +197,38 @@ internal class RoofBlueProjection(
      * Encodes the four source channels with an opaque alpha channel and the original
      * unfiltered scanlines. The rail quantizer receives Float32, and the panel receives Float64.
      */
-    private fun pack(
-        prefix: String, grid: ImageGridSpec, mask: RasterField<FiniteScalar>, roughness: (Double) -> Double,
+    private fun encode(mask: RasterField<FiniteScalar>, roughness: (Double) -> Double,
         raster: RasterSession,
-    ): Map<String, ImageRecipe> {
+    ): Map<String, EncodedImageRecipe> {
         val outputGrid = grid(raster.width, raster.height, raster.float32)
         fun component(channel: Int) = scalarField(outputGrid) { raster.component(it, channel) }
         val finalMask = if (raster.float32) images.cast(mask, NumericPrecision.Binary32) else mask
-        fun packChannel(channel: String, field: RasterField<*>, rgb: Boolean): ImageRecipe {
-            val encoded = images.png(field, PngRasterPackingSpec(
-                if (rgb) PngRasterChannels.RGB else PngRasterChannels.ScalarRepeatRGB, PngRasterFilter.NoneEveryRow,
-            ))
-            return images.packedFile(PackedFileImageSpec(
-                encoded, grid.extent, PackedPngPath("packed/${prefix}_$channel.png"),
-                if (rgb) ImageColourSpace.DisplaySrgb else ImageColourSpace.NonColor,
+        fun png(field: RasterField<*>, channels: PngRasterChannels) =
+            images.png(field, PngRasterPackingSpec(channels, PngRasterFilter.NoneEveryRow))
+        val maskImage = png(finalMask, PngRasterChannels.ScalarRepeatRGB)
+
+        return linkedMapOf(
+            "base_color" to png(images.encodedColour(component(0), component(1), component(2)), PngRasterChannels.RGB),
+            "paint_mask" to maskImage,
+            "roughness" to png(scalarField(outputGrid) { index ->
+                val width = raster.width.toLong()
+                roughness(finalMask[index / width, index % width].value)
+            }, PngRasterChannels.ScalarRepeatRGB),
+            "height" to maskImage,
+        )
+    }
+
+    /** Retains each panel's original native path and colour space for the shared source pixels. */
+    fun pack(prefix: String, channels: Map<String, EncodedImageRecipe>): Map<String, ImageRecipe> =
+        channels.mapValues { (channel, encoded) ->
+            val extent = encoded.extent
+            images.packedFile(PackedFileImageSpec(
+                encoded, ArtistValues.pixelExtent(ArtistValues.literal(extent.width), ArtistValues.literal(extent.height)),
+                PackedPngPath("packed/${prefix}_$channel.png"),
+                if (channel == "base_color") ImageColourSpace.DisplaySrgb else ImageColourSpace.NonColor,
                 fakeUser = NativeFlagInput.Set(ArtistValues.literal(true)),
             ))
         }
-
-        return linkedMapOf(
-            "base_color" to packChannel("base_color", images.encodedColour(component(0), component(1), component(2)), true),
-            "paint_mask" to packChannel("paint_mask", finalMask, false),
-            "roughness" to packChannel("roughness", scalarField(outputGrid) { index ->
-                val width = raster.width.toLong()
-                roughness(finalMask[index / width, index % width].value)
-            }, false),
-            "height" to packChannel("height", finalMask, false),
-        )
-    }
 
     /** Samples an owned scalar field without an array allocation for the canvas. */
     private fun scalarField(grid: ImageGridSpec, read: (Long) -> Double) = images.fromScalarRows(grid,

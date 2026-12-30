@@ -1,0 +1,143 @@
+package artwork.thenali.preview
+
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.authoring.registerBlenderLibrary
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.BlenderCatalog
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.BlenderSchemas
+import aurora.dreamiverse.sarga.authoring.blender.core.evaluation.operation.BlenderValidator
+import aurora.dreamiverse.sarga.authoring.blender.core.rendering.authoring.registerBlenderRegisteredRenderControlProfile
+import aurora.dreamiverse.sarga.authoring.blender.core.scene.authoring.BlenderNativeSceneSchema
+import aurora.dreamiverse.sarga.contracts.core.artifact.model.Sha256
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.TypeRef
+import aurora.dreamiverse.sarga.contracts.core.identity.model.DefinitionId
+import aurora.dreamiverse.sarga.contracts.core.identity.model.InstanceId
+import aurora.dreamiverse.sarga.contracts.core.plan.model.CompiledPlanEmission
+import aurora.dreamiverse.sarga.contracts.core.plan.operation.PlanRequest
+import aurora.dreamiverse.sarga.contracts.core.resources.model.PortableRelativePath
+import aurora.dreamiverse.sarga.contracts.core.serialization.operation.CanonicalJson
+import aurora.dreamiverse.sarga.execution.blender.core.rendering.authoring.registerBlenderRenderRequests
+import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderRequestSchema
+import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.model.BlenderRenderToolSettings
+import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.operation.BlenderRenderFramesPlan
+import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.operation.BlenderRendering
+import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.operation.BlenderRenderingViews
+import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.operation.BlenderRenderSourceBinding
+import aurora.dreamiverse.sarga.execution.blender.presentation.rendering.operation.RenderExecutionAdmissions
+import aurora.dreamiverse.sarga.execution.core.invocation.model.ComponentProof
+import aurora.dreamiverse.sarga.execution.core.process.model.SettingsEvidence
+import aurora.dreamiverse.sarga.execution.core.process.model.SettingsSource
+import aurora.dreamiverse.sarga.kernel.core.project.service.operation.ValidationPackageEvidence
+import aurora.dreamiverse.sarga.libraries.components.definition.model.ComponentReference
+import aurora.dreamiverse.sarga.libraries.components.definition.operation.ComponentReferenceCodec
+import aurora.dreamiverse.sarga.libraries.components.inspection.model.ComponentBindingResult
+import aurora.dreamiverse.sarga.libraries.components.inspection.operation.Components
+import aurora.dreamiverse.sarga.libraries.components.inspection.operation.ComponentsValidator
+import aurora.dreamiverse.sarga.libraries.components.port.model.ComponentPortContractRef
+import aurora.dreamiverse.sarga.libraries.components.port.model.OutputSelection
+import aurora.dreamiverse.sarga.libraries.components.port.model.SchemaOutputRef
+import aurora.dreamiverse.sarga.libraries.components.schema.authoring.registerComponentBuiltins
+import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentCatalogContext
+import aurora.dreamiverse.sarga.libraries.components.schema.operation.ComponentCatalog
+import aurora.dreamiverse.sarga.libraries.core.references.model.DefinitionRef
+import aurora.dreamiverse.sarga.libraries.core.references.model.InstanceRef
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeContext
+import aurora.dreamiverse.sarga.libraries.foundation.model.CreativeModel
+import aurora.dreamiverse.sarga.libraries.foundation.plan.operation.CompiledPlanEntry
+import aurora.dreamiverse.sarga.libraries.foundation.plan.operation.PlanEntryContext
+import aurora.dreamiverse.sarga.libraries.foundation.registry.FoundationRegistry
+import aurora.dreamiverse.sarga.libraries.rendering.frames.inspection.model.RenderingValidationContext
+import aurora.dreamiverse.sarga.libraries.rendering.frames.inspection.operation.Rendering
+import aurora.dreamiverse.sarga.libraries.rendering.frames.inspection.operation.RenderingValidator
+import aurora.dreamiverse.sarga.libraries.rendering.frames.schema.operation.RenderingCatalog
+import aurora.dreamiverse.sarga.libraries.rendering.frames.schema.operation.RenderingValidationViews
+import aurora.dreamiverse.sarga.libraries.rendering.frames.source.authoring.registerRenderingSources
+
+/** Lowers the authored frame request. The named court input is bound by the YAML graph. */
+class RoyalCourtFramesPlan : CompiledPlanEntry {
+    override fun plan(context: PlanEntryContext): PlanRequest<*, *, CompiledPlanEmission> =
+        PlanRequest.single(context.buffers::checkActive, { frames(context) }) { plan ->
+            CompiledPlanEmission { target, fingerprint, destination ->
+                plan.frames.write(target, fingerprint, destination, plan.model.codecContext)
+            }
+        }
+
+    private fun frames(context: PlanEntryContext): RenderPlan {
+        val version = context.productVersion
+        val registry = FoundationRegistry.withBuiltins().apply {
+            registerComponentBuiltins()
+            registerBlenderLibrary(version)
+            registerBlenderRegisteredRenderControlProfile(version)
+            registerRenderingSources(version)
+            registerBlenderRenderRequests(version)
+        }.freeze()
+        val capabilities = listOf("creative-core", "sarga.components", "sarga.blender", "sarga.rendering",
+            "sarga.runtime.blender").associateWith { version }
+        val catalogContext = ComponentCatalogContext(capabilities, emptySet(), context.buffers.capacity.policy,
+            { context.buffers.checkActive(); false }, emptyMap(), registry.snapshotRegistrations())
+        val catalog = context.own(ComponentCatalog.prepare(registry, catalogContext))
+        val authoring = context.own(CreativeContext(registry, context.workspace, capacity = context.buffers.capacity.policy))
+        val model = RoyalCourtVideoModel().buildModel(authoring)
+
+        val componentResult = ComponentsValidator.validate(model, catalog, authoring)
+        val common = requireNotNull(componentResult.validated) { componentResult.diagnostics.toString() }
+        val blenderResult = BlenderValidator.validate(common, BlenderCatalog.prepare(catalog), authoring)
+        val blender = requireNotNull(blenderResult.validated) { blenderResult.diagnostics.toString() }
+        val renderingCatalog = RenderingCatalog.prepare(catalog)
+        val binding = requireNotNull(BlenderRenderingViews.binding(renderingCatalog, blender))
+        val views = requireNotNull(RenderingValidationViews.bind(common, renderingCatalog, listOf(binding)).views)
+        val renderResult = RenderingValidator.validate(common, renderingCatalog, views,
+            RenderingValidationContext(authoring, capabilities))
+        val rendering = requireNotNull(renderResult.validated) { renderResult.diagnostics.toString() }
+
+        val schema = BlenderRenderRequestSchema.registered(registry)
+        val render = InstanceRef(model.modelId, InstanceId("tour-render"), schema.definitionType)
+        val request = when (val bound = Components.bind(common, render, schema)) {
+            is ComponentBindingResult.Success -> bound.component
+            is ComponentBindingResult.Rejected -> error(bound.diagnostics.toString())
+        }
+        val sequence = Rendering.instance(rendering, request).sequences(schema.sequences).sequences.single()
+        val resolved = BlenderRendering.inspectRequest(request, blender, rendering)
+
+        val settingsType = BlenderRenderToolSettings.type
+        val settingsRef = DefinitionRef(model.modelId, DefinitionId("tour-render-tool"), settingsType)
+        val settings = model.definition(settingsRef)
+        val reference = ComponentReference.from(settingsRef)
+        val evidence = SettingsEvidence(SettingsSource.Definition(reference),
+            TypeRef(settingsType.id, settingsType.valueSchemaVersion),
+            Sha256(CanonicalJson.hash("sarga.execution.tool-settings.v1", mapOf(
+                "source" to mapOf("kind" to "definition", "definitionRef" to ComponentReferenceCodec.record(reference)),
+                "value" to mapOf("typeId" to settingsType.id, "valueSchemaVersion" to settingsType.valueSchemaVersion,
+                    "payload" to registry.registration(settingsType).codec.logicalPayload(settings, model.codecContext)),
+            ), context.buffers::checkActive)))
+
+        val modelEvidence = ValidationPackageEvidence.write(model, context.workspace, "court-render-model", context.buffers)
+        fun proof(ref: ComponentReference): ComponentProof {
+            val view = requireNotNull(Components.inspectBound(common, ref))
+            return ComponentProof(null, modelEvidence.root.sha256, modelEvidence.treeDigest, modelEvidence.logicalSnapshotId,
+                ref, view.configurationRef, Sha256(view.companionPin("sarga.execution.configuration-companion.v1").value),
+                view.definitionRef.reference, Sha256(view.definitionPin.value), null)
+        }
+
+        val sceneSchema = BlenderSchemas.authoring(registry, BlenderNativeSceneSchema::class.java)
+        val scene = InstanceRef(model.modelId, InstanceId("tour-scene"), sceneSchema.definitionType)
+        val sceneRef = ComponentReference.from(scene)
+        val sceneProducer = requireNotNull(Components.inspectBound(common, sceneRef)).instanceRef
+        val scenePort = sceneSchema.scene
+        val port = scenePort.contract
+        val sceneOutput = SchemaOutputRef(sceneProducer, scenePort.id,
+            ComponentPortContractRef(port.category, port.id, port.version), OutputSelection.Scalar)
+        val preview = BlenderRenderFramesPlan.Preview(sceneOutput, proof(sceneRef),
+            BlenderRenderFramesPlan.Preview.Workspace(emptyList(), null))
+        val tour = royalCourtTour()
+        val source = BlenderRenderSourceBinding("court", PortableRelativePath("complete_court_both_open.blend"),
+            BlenderRenderSourceBinding.NativeId(tour.sourceScene.value, null), null, tour.tour)
+        val frames = BlenderRenderFramesPlan(RenderExecutionAdmissions.previewWorkspaceOperation(version),
+            proof(resolved.request), resolved, sequence, tour, settings, listOf("court"), preview,
+            source = source, settingsEvidence = evidence)
+        return RenderPlan(model, frames)
+    }
+
+    private data class RenderPlan(
+        val model: CreativeModel,
+        val frames: BlenderRenderFramesPlan,
+    )
+}

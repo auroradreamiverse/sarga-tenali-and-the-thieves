@@ -1,6 +1,9 @@
 package artwork.thenali.models.wall_frieze_register
 
+import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.CapacityScope
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.operation.ArtworkPreparedMesh
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
 import aurora.dreamiverse.sarga.libraries.components.configuration.model.Presence
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
@@ -29,6 +32,30 @@ internal data class FriezePrototype(
     val smooth: Boolean,
     val geometry: () -> FriezeMesh,
 )
+
+/** Retain the native prototype and its original packed points for the next private copy. */
+internal class FriezePrototypeMeshes(private val capacity: CapacityScope) : AutoCloseable {
+    data class Source(val mesh: ArtworkPreparedMesh.MeshWrite, val objectView: ArtworkObject)
+
+    private val prototypes = HashMap<String, Source>()
+    private val memory = capacity.reserve("resident", 0)
+
+    fun get(name: String): Source? {
+        capacity.check()
+        return prototypes[name]
+    }
+
+    fun add(name: String, mesh: ArtworkPreparedMesh.MeshWrite, body: ArtworkObject) {
+        capacity.check()
+        memory.grow(512)
+        check(prototypes.putIfAbsent(name, Source(mesh, body)) == null)
+    }
+
+    override fun close() {
+        prototypes.clear()
+        memory.close()
+    }
+}
 
 private fun ConfigurationRecord.metre(field: SchemaField<Length>) = get(field).inMeters()
 private fun ConfigurationRecord.count(field: SchemaField<Long>) = Math.toIntExact(get(field))

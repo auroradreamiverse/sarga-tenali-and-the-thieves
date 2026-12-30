@@ -2,6 +2,7 @@ package artwork.thenali.stages
 
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
+import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
@@ -52,28 +53,49 @@ internal suspend fun BlenderArtwork.buildRoyalStageBaseCarvings(
     val standoff = measurements[schema.supportCarvingBaseSurfaceOffsetM].value.inMeters().toFloat().toDouble()
     val width = measurements[schema.supportCarvingBaseGlyphWidthM]
     val size = measurements[schema.supportCarvingGlyphMaskWidthHeightPx].value
-    val rows = measurements[schema.supportCarvingGlyphMaskRowRuns].value.mapValues { sample ->
-        MaskCellRunSpec(ArtistValues.literal(sample[0L]), ArtistValues.literal(sample[1L]), ArtistValues.literal(sample[2L]))
-    }
+    val measuredRuns = measurements[schema.supportCarvingGlyphMaskRowRuns].value
+    val storage = DescriptorRowAccess.storage(measurements)
     val physicalHeight = Length.meters(width.value.inMeters() * size[1L] / size[0L])
-    val mask = LiteralMaskReliefSpec(
-        ArtistValues.literal(size[0L]), ArtistValues.literal(size[1L]), rows, width,
-        ArtistValues.literal(physicalHeight, Types.length, registry, context),
-        measurements[schema.supportCarvingBaseGlyphDepthM], zero, ArtistValues.literal("column-base-carving"),
-    )
 
-    val vertical = Vec3(0.0, 0.0, 1.0)
-    for (number in 0L until carvingCount) {
-        val angle = number * 2.0 * PI / carvingCount
-        val tangent = rounded(Vec3(-sin(angle), cos(angle), 0.0))
-        val radial = rounded(Vec3(cos(angle), sin(angle), 0.0))
-        val up = rounded(SourceVectorMath.unit(rounded(rounded(radial * slope) + vertical)))
-        val normal = rounded(SourceVectorMath.unit(rounded(tangent.cross(up))))
-        val origin = rounded(rounded(rounded(Vec3(x, y, carvingZ)) + rounded(radial * baseRadius)) + rounded(normal * standoff))
-        val member = forms.literalMaskRelief(mask).use {
-            create(it.withMaterial(gilt), roles.carvings[post].at(measurements, number), collection)
+    // The full carving ring uses one authored raster. Capture its exact signed run coordinates
+    // while the measured rows are live so the later placements can reuse those numbers.
+    val coordinateCount = Math.toIntExact(Math.multiplyExact(measuredRuns.count, 3L))
+    storage.capacity.reserve("resident", coordinateCount.toLong() * Long.SIZE_BYTES + 32L).use {
+        val coordinates = LongArray(coordinateCount)
+        storage.withVerifiedBufferReads {
+            for (index in measuredRuns.indices) {
+                storage.checkLifetime()
+                val sample = measuredRuns[index]
+                val offset = Math.toIntExact(index * 3L)
+                coordinates[offset] = sample[0L]
+                coordinates[offset + 1] = sample[1L]
+                coordinates[offset + 2] = sample[2L]
+            }
         }
-        placeRoyalStageColumnDetail(member, origin, tangent, normal, up)
+        val rows = LargeSequence.borrowed(measuredRuns.count, storage::checkLifetime) { index ->
+            val offset = Math.toIntExact(index * 3L)
+            MaskCellRunSpec(ArtistValues.literal(coordinates[offset]), ArtistValues.literal(coordinates[offset + 1]),
+                ArtistValues.literal(coordinates[offset + 2]))
+        }
+        val mask = LiteralMaskReliefSpec(
+            ArtistValues.literal(size[0L]), ArtistValues.literal(size[1L]), rows, width,
+            ArtistValues.literal(physicalHeight, Types.length, registry, context),
+            measurements[schema.supportCarvingBaseGlyphDepthM], zero, ArtistValues.literal("column-base-carving"),
+        )
+
+        val vertical = Vec3(0.0, 0.0, 1.0)
+        for (number in 0L until carvingCount) {
+            val angle = number * 2.0 * PI / carvingCount
+            val tangent = rounded(Vec3(-sin(angle), cos(angle), 0.0))
+            val radial = rounded(Vec3(cos(angle), sin(angle), 0.0))
+            val up = rounded(SourceVectorMath.unit(rounded(rounded(radial * slope) + vertical)))
+            val normal = rounded(SourceVectorMath.unit(rounded(tangent.cross(up))))
+            val origin = rounded(rounded(rounded(Vec3(x, y, carvingZ)) + rounded(radial * baseRadius)) + rounded(normal * standoff))
+            val member = forms.literalMaskRelief(mask).use {
+                create(it.withMaterial(gilt), roles.carvings[post].at(measurements, number), collection)
+            }
+            placeRoyalStageColumnDetail(member, origin, tangent, normal, up)
+        }
     }
 }
 

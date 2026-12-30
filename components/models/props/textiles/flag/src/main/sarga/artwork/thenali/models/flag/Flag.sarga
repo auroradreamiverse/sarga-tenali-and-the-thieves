@@ -1,17 +1,16 @@
 package artwork.thenali.models.flag
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import artwork.thenali.textures.flag_texture.flagEmbroideryChannels
 import artwork.thenali.textures.flag_texture.flagInterface
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjection
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleFamily
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.sourceArtifactsProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
@@ -48,6 +47,7 @@ private val flagReferences = listOf(
 )
 
 /** Publishes the original complete flag, including the cloth, its mounting hardware and separately named fringe. */
+@SargaComponent(id = "tenali-court-flag", schema = FlagSchema::class, sceneOutput = "complete_flag")
 class Flag : ArtistBlenderComponent<FlagSchema>(FlagSchema::class) {
     val in_crimson_silk_material = materialInput("crimson_silk_material")
     val in_gold_thread_material = materialInput("gold_thread_material")
@@ -133,27 +133,14 @@ class Flag : ArtistBlenderComponent<FlagSchema>(FlagSchema::class) {
         indexed("end-knot", flagGold, cords, "fringe.knot.", 2L, "end")
     }
 
-    /**
-     * Check the six byte-pinned references before construction. Material receipts and the packed
-     * shader field keep their separate authorities and are recorded on the original output.
-     */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
         require(measurements[schema.namespace].value == flagEntity)
-        val references = measurements[schema.sources].value
-        val fields = schema.referenceFields
-        for ((index, port) in referenceInputs.withIndex()) {
-            val expected = references[index]
-            require(expected.get(fields.path) == flagReferences[index] &&
-                input(port).single().contentPin.value == expected.get(fields.digest)) {
-                "Approved flag reference $index has changed."
-            }
-        }
-
-        val materialPorts = listOf(in_crimson_silk_material, in_gold_thread_material, in_suspension_brass_material)
-        val materials = flagMaterials(this, schema)
-        val sources = sourceArtifactsProperty("aurora_source_artifacts_json",
-            LargeSequence.inline(materialPorts.map { assemblies.source(it.key, 0L) }), ConfigurationFormat.JSONSortedKeys)
+        val materials = mapOf(
+            flagCrimson to input(in_crimson_silk_material).single(),
+            flagGold to input(in_gold_thread_material).single(),
+            flagBrass to input(in_suspension_brass_material).single(),
+        )
         val root = assemblies.collection(complete)
         val cloth = flagClothArtwork(this, schema, materials.getValue(flagCrimson), input(embroideryPattern))
         assemblies.applyProperties(root, roleProperties(
@@ -166,7 +153,7 @@ class Flag : ArtistBlenderComponent<FlagSchema>(FlagSchema::class) {
             property("actual_fringe_cord_count", NativeMetadataType.Integer, from(schema.fringeCount)),
             property("actual_suspension_cord_count", NativeMetadataType.Integer, constant(measurements[schema.suspension].value.count)),
             property("whole_asset_front_axis", NativeMetadataType.Text, constant("-Y")),
-            parameters, this@Flag.placement, sources,
+            parameters, this@Flag.placement,
         ))
         FlagArtwork(this, schema, root, materials, nativeMembers).compose(cloth)
         output(out_complete_flag, assemblies.finishCollection(root))

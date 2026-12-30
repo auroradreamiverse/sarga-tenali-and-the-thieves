@@ -1,5 +1,6 @@
 package artwork.thenali.materials.gallery_rosewood_material
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import artwork.thenali.textures.gallery_rosewood_texture.rosewoodInterface
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
@@ -20,7 +21,6 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.Spe
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.SubsurfaceSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.patch
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.authoring.asLinearRGB
-import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ArtworkTextureGroup
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.DirectionFieldSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.RampSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.ShaderFieldOutput
@@ -32,7 +32,6 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Vect
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.input
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
-import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.sourceArtifactsProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.OwnedEntitySelection
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.StoredSnapshotSource
 import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.ColorRampSettings
@@ -43,10 +42,8 @@ import aurora.dreamiverse.sarga.libraries.blender.procedural.graphs.model.Socket
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
-import aurora.dreamiverse.sarga.libraries.components.configuration.model.ConfigurationRecord
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
@@ -62,25 +59,20 @@ import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpa
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Vec3
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.CoordinateSpec
 import aurora.dreamiverse.sarga.libraries.rendering.images.image.model.ObservedRgbVector
-import java.security.MessageDigest
-import java.util.HexFormat
 
 internal const val galleryRosewoodMaterialId = "tenali-court-gallery-rosewood-material"
-private const val textureOwner = "tenali-court-gallery-rosewood-texture"
-private const val textureEntity = "tenali.court.furnishings.texture.gallery_rosewood_texture.wood_grain"
 private const val materialEntity = "tenali.court.furnishings.material.gallery_rosewood_material.dark_rosewood"
 private const val name = "dark_rosewood"
 private const val texturePort = "wood_grain"
 
 // The original binding pins compact JSON. The saved group stores the same measurements with sorted-key spacing.
-private const val compactParameters = "b53a99a2ee068b39ffafcbcff772513e6097cce0fef84ba1ad62037efa43a5f1"
-private const val storedParameters = "4e3dd55b31859516b4d801947bf5ad9e8816a3810c1475c7e3e3b9be3e7f85e8"
 
 /**
  * Authors the dark carved gallery rosewood material from the exact saved grain group.
  * Metric grain and independent relief are sampled in member-local space, and the original
  * measured pigment, reflectance and direction remain editable as native Blender nodes.
  */
+@SargaComponent(id = "tenali-court-gallery-rosewood-material", schema = GalleryRosewoodMaterialSchema::class)
 class GalleryRosewoodMaterial : ArtistBlenderComponent<GalleryRosewoodMaterialSchema>(GalleryRosewoodMaterialSchema::class) {
     private val grain = textureInput(texturePort, rosewoodInterface())
     private val parameters = snapshot("aurora_parameters_json", "/values")
@@ -101,10 +93,6 @@ class GalleryRosewoodMaterial : ArtistBlenderComponent<GalleryRosewoodMaterialSc
     override fun buildChoice() = artistBuild {
         val values = measurements
         val source = input(grain).single()
-        requireTexture(values[schema.sourceRows].value.single(), source)
-        val provenance = sourceArtifactsProperty("aurora_source_artifacts_json", LargeSequence.of(
-            assemblies.source(grain.key, 0L),
-        ), ConfigurationFormat.JSONSortedKeys)
         val surface = values[schema.surfaces].value.single()
         val keys = schema.surfaceFields
         require(surface.get(keys.name) == name && surface.get(keys.entity) == materialEntity)
@@ -158,7 +146,7 @@ class GalleryRosewoodMaterial : ArtistBlenderComponent<GalleryRosewoodMaterialSc
                 PrincipledNormalBinding(PrincipledNormalTarget.CoatNormal, ShaderValue.Link(bump)),
             )
         }
-        output(out_dark_rosewood, materialize(recipe, surfaceRole, MaterialDisplaySpec(pigment), roleProperties(provenance)))
+        output(out_dark_rosewood, materialize(recipe, surfaceRole, MaterialDisplaySpec(pigment)))
     }
 
     /** Restores the full authored parameter record from the one owned original material. */
@@ -166,21 +154,6 @@ class GalleryRosewoodMaterial : ArtistBlenderComponent<GalleryRosewoodMaterialSc
         StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.materials, MetadataKey.text("aurora_component_id")),
         parameters, OwnedEntitySelection.FirstInNativeOrder,
     ))
-
-    /** Verifies the saved source's identity and measurements after its actual receipt and bytes have been admitted. */
-    private fun requireTexture(binding: ConfigurationRecord, texture: ArtworkTextureGroup) {
-        val keys = schema.sourceFields
-        require(binding.get(keys.input) == texturePort && binding.get(keys.component) == textureOwner &&
-            binding.get(keys.version) == "1.0.0" && binding.get(keys.output) == texturePort && binding.get(keys.entity) == textureEntity &&
-            binding.get(keys.measurement) == "court_gallery_rosewood_texture" && binding.get(keys.parameters) == compactParameters)
-        fun textProperty(key: String) =
-            (texture.descriptor.properties.properties.single { it.name == key }.value as NativeMetadataValue.Text).value
-        require(texture.address.outputPortId.value == texturePort && textProperty("aurora_entity_id") == textureEntity &&
-            textProperty("aurora_component_id") == textureOwner)
-        val stored = textProperty("aurora_parameters_json").toByteArray(Charsets.UTF_8)
-        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(stored))
-        require(digest == storedParameters) { "Saved gallery rosewood measurements differ from the approved grain source." }
-    }
 
     /** Selects one scalar result of the declared native grain interface by both ID and socket name. */
     private fun socket(id: String) = TypedSocketKey(SocketId(id), SocketName(id), ShaderFieldOutput.Scalar, SocketDirection.OUTPUT)

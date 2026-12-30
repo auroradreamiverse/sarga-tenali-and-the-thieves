@@ -32,8 +32,12 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
         call(read(context, "view_layer"), "update")
     }
 
-    fun frontRay(head: BlenderScriptRef<*>, x: Double, z: Double, distance: Double = 4.0) = with(native) {
-        val from = vector(Vec3(x, 2.0, z))
+    fun frontRay(head: BlenderScriptRef<*>, x: Double, z: Double, distance: Double = 4.0): BlenderScriptRef<*> =
+        with(native) { frontRay(head, number(x), number(z), distance) }
+
+    private fun frontRay(head: BlenderScriptRef<*>, x: BlenderScriptApiValue, z: BlenderScriptApiValue,
+        distance: Double = 4.0): BlenderScriptRef<*> = with(native) {
+        val from = vector(x, number(2.0), z)
         val direction = vector(Vec3(0.0, -1.0, 0.0))
         call(head, "ray_cast", ref(from), ref(direction), keywords = mapOf("distance" to number(distance)))
     }
@@ -111,17 +115,33 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
     fun beforeCut(head: BlenderScriptRef<*>, cutter: BlenderScriptRef<*>, x: Double, z: Double, radii: Vec3,
         sampleX: List<Double>, sampleZ: List<Double>, margin: Double) = with(native) {
         updateView()
-        val before = orientSolid(head)
+        // Between consecutive cuts only the new cutter and other parts can change.
+        // Reuse a positive signed volume only when the previous scan did not rewrite the head.
+        val work = state(head)
+        val previous = call(work, "get", text(unchangedCutVolumeKey), number(0.0))
+        set(work, text(unchangedCutVolumeKey), number(0.0))
+        val before = list(ref(previous))
+        plan.whenApi(origin, call(previous, "__le__", number(0.0))) {
+            set(before, integer(0L), ref(orientSolid(head)))
+        }
         val tool = orientSolid(cutter)
-        val saved = list(ref(before), ref(tool))
-        for (u in sampleX) for (v in sampleZ) {
-            val a = (u - x) / (radii.x + margin)
-            val b = (v - z) / (radii.z + margin)
-            if (a * a + b * b <= 1.0) continue
+        val saved = list(ref(item(before, 0)), ref(tool))
+        // Keep the original station filter in the authoring calculation. Pass its ordered results to one ray loop.
+        val stations = buildList {
+            for (u in sampleX) for (v in sampleZ) {
+                val a = (u - x) / (radii.x + margin)
+                val b = (v - z) / (radii.z + margin)
+                if (a * a + b * b <= 1.0) continue
+                add(tuple(number(u), number(v)))
+            }
+        }
+        plan.forEachApi(origin, list(*stations.toTypedArray())) { station ->
+            val u = ref(item(station, 0))
+            val v = ref(item(station, 1))
             val hit = frontRay(head, u, v)
-            plan.whenApi(origin, item(hit, 0)) {
-                call(saved, "append", number(u))
-                call(saved, "append", number(v))
+            whenApi(origin, item(hit, 0)) {
+                call(saved, "append", u)
+                call(saved, "append", v)
                 call(saved, "append", ref(item(item(hit, 1), 1)))
             }
         }
@@ -156,6 +176,8 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
         val rays = call(remaining, "__floordiv__", integer(3L))
         increment(head, "actual_closed_cutter_count", integer(1L))
         increment(head, "actual_independent_csg_front_retention_ray_count", ref(rays))
+        val signed = item(head, text("actual_input_signed_volume_before_orientation_m3"))
+        set(state(head), text(unchangedCutVolumeKey), ref(signed))
     }
 
     fun beforeUnion(head: BlenderScriptRef<*>, part: BlenderScriptRef<*>) = with(native) {
@@ -170,7 +192,7 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
         val first = item(saved, 0)
         val second = item(saved, 1)
         val minimum = call(builtin(BlenderScriptApiBuiltin.Max, ref(first), ref(second)), "__sub__", number(lossLimit))
-        val resultingVolume = orientSolid(head)
+        val resultingVolume = physicalSolidVolume(head)
         plan.requireApi(origin, call(resultingVolume, "__ge__", ref(minimum)), "Anatomical union lost real solid volume")
         val total = call(first, "__add__", ref(second))
         val overlap = call(total, "__sub__", ref(resultingVolume))
@@ -261,5 +283,6 @@ internal class ThroneFaceNative(private val native: ThroneNativeApi) {
     private companion object {
         const val workKey = "tenali_throne_face_work"
         const val csgKey = "before_csg"
+        const val unchangedCutVolumeKey = "unchanged_volume_after_cut"
     }
 }

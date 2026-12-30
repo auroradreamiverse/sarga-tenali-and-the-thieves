@@ -1,9 +1,8 @@
 package artwork.thenali.textures.gold_scratch_texture
 
-import aurora.dreamiverse.sarga.authoring.blender.core.artist.operation.providedBlenderArtistProfile
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.ArtistBlenderComponent
 import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.captures
-import aurora.dreamiverse.sarga.authoring.blender.core.component.authoring.registerComponentAuthor
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.fields.fields
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBuild
@@ -39,28 +38,21 @@ import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.Store
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
-import aurora.dreamiverse.sarga.libraries.components.component.model.ComponentAuthorDefaults
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
-import aurora.dreamiverse.sarga.libraries.components.component.model.PublicationPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
 import aurora.dreamiverse.sarga.libraries.components.configuration.operation.Measurements
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.authoring.element
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.constant
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.from
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ComponentOwner
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
-import aurora.dreamiverse.sarga.libraries.core.registry.CreativeExtension
-import aurora.dreamiverse.sarga.libraries.core.registry.CreativeRegistry
-import aurora.dreamiverse.sarga.libraries.core.registry.RegistryBuilder
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.AngleVector3
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AnglePerLength
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.AngleUnit
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.InverseLength
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.LengthUnit
-import aurora.dreamiverse.sarga.libraries.foundation.registry.Types
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.Axis
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.CoordinateSpaceId
 import aurora.dreamiverse.sarga.libraries.foundation.spatial.model.ScalarVector3
@@ -81,7 +73,8 @@ internal const val goldScratchExtension = "artwork.thenali.gold-scratch-texture"
  * shares its 4D fibre noise between position warp and the scratch weight, then drives
  * physical depression and signed roughness from the same rounded groove mask.
  */
-class GoldScratchTexture(private val foundation: CreativeRegistry) :
+@SargaComponent(id = "tenali-gold-scratch-texture", schema = GoldScratchTextureSchema::class)
+class GoldScratchTexture :
     ArtistBlenderComponent<GoldScratchTextureSchema>(GoldScratchTextureSchema::class) {
     private val ownerKey = MetadataKey.text("aurora_component_id")
     private val snapshot = snapshotProperty(MetadataPolicy.DeclaredSnapshot(
@@ -131,7 +124,7 @@ class GoldScratchTexture(private val foundation: CreativeRegistry) :
         val angles = ArtistValues.literal(AngleVector3(
             ScalarVector3(measuredAngles[0].inRadians(), measuredAngles[1].inRadians(), measuredAngles[2].inRadians()),
             AngleUnit.RADIAN,
-        ), Types.angleVector3, foundation)
+        ))
         val origin = ArtistValues.point3(space,
             measurements.value(element(controls.origin, 0L)), measurements.value(element(controls.origin, 1L)),
             measurements.value(element(controls.origin, 2L)))
@@ -144,10 +137,9 @@ class GoldScratchTexture(private val foundation: CreativeRegistry) :
         val pitch = measurements.value(controls.pitch).value.inMeters()
         val longitudinalRepeat = measurements.value(controls.longitudinalScale).value.inMeters()
         val scalar = ArtistValues::scalar
-        val noiseScale = ArtistValues.literal(InverseLength.perMeter(1.0), Types.inverseLength, foundation)
+        val noiseScale = ArtistValues.literal(InverseLength.perMeter(1.0))
         val rate = ArtistValues.literal(
             AnglePerLength.fromUnits(2.0 * Math.PI / pitch, AngleUnit.RADIAN, LengthUnit.METRE),
-            Types.anglePerLength, foundation,
         )
         val weight = measurements.value(controls.minimumWeight)
         val depth = scalar(-measurements.value(controls.bump).value.inMeters())
@@ -198,17 +190,4 @@ class GoldScratchTexture(private val foundation: CreativeRegistry) :
         StoredSnapshotSource.CurrentOwner(BlenderSnapshotResourceKinds.nodeGroups, ownerKey),
         snapshot, OwnedEntitySelection.FirstInNativeOrder,
     ))
-}
-
-/** Registers the source-backed gold scratch author with the installed Blender profile. */
-class GoldScratchLibrary : CreativeExtension {
-    override fun register(registry: RegistryBuilder) {
-        val foundation = registry.freeze()
-        val profile = foundation.providedBlenderArtistProfile()
-        registry.registerComponentAuthor(
-            { GoldScratchTexture(foundation) }, GoldScratchTextureSchema::class,
-            ComponentOwner.ProjectLocal(goldScratchExtension, goldScratchVersion), goldScratchId, 1,
-            ComponentAuthorDefaults(profile.reference, PublicationPolicy.Contribution(MetadataPolicy.None)),
-        )
-    }
 }

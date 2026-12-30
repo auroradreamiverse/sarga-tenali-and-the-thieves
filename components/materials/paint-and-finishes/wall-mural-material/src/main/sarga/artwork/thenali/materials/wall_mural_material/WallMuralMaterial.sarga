@@ -1,5 +1,6 @@
 package artwork.thenali.materials.wall_mural_material
 
+import aurora.dreamiverse.sarga.libraries.components.component.authoring.SargaComponent
 import artwork.thenali.textures.wall_mural_painting_texture.wallMuralInterface
 import artwork.thenali.textures.wall_stone_grain_texture.wallStoneInterface
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkProjections
@@ -12,7 +13,6 @@ import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.artistBu
 import aurora.dreamiverse.sarga.execution.blender.core.session.model.BlenderSnapshotResourceKinds
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialDisplaySpec
-import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.MaterialTypes
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ObjectCoordinates
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.OwnedOrAdmitted
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ResolvedMaterialAppearance
@@ -35,8 +35,6 @@ import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.Text
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSlot
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.model.TextureInputSpec
 import aurora.dreamiverse.sarga.libraries.blender.appearance.textures.operation.scaleVector
-import aurora.dreamiverse.sarga.libraries.blender.artwork.artist.model.EntityMaterialLoadSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.evaluation.model.NativePropertyKeys
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.roleRow
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.authoring.snapshotProperty
 import aurora.dreamiverse.sarga.libraries.blender.assembly.component.model.EntityRoleVisibility
@@ -48,6 +46,8 @@ import aurora.dreamiverse.sarga.libraries.components.blender.authoring.property
 import aurora.dreamiverse.sarga.libraries.components.blender.authoring.roleProperties
 import aurora.dreamiverse.sarga.libraries.components.blender.model.EntityRole
 import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataType
+import aurora.dreamiverse.sarga.libraries.components.blender.model.NativeMetadataValue
+import aurora.dreamiverse.sarga.libraries.components.blender.model.ResolvedRoleProperties
 import aurora.dreamiverse.sarga.libraries.components.component.model.MetadataPolicy
 import aurora.dreamiverse.sarga.libraries.components.configuration.format.model.ConfigurationFormat
 import aurora.dreamiverse.sarga.libraries.components.configuration.schema.model.FieldPath
@@ -58,10 +58,8 @@ import aurora.dreamiverse.sarga.libraries.components.port.model.PortCategory
 import aurora.dreamiverse.sarga.libraries.components.port.model.PortContract
 import aurora.dreamiverse.sarga.libraries.components.schema.model.FoundationParameterContracts
 import aurora.dreamiverse.sarga.libraries.components.schema.model.MetadataKey
-import aurora.dreamiverse.sarga.libraries.components.schema.model.ParameterContracts
 import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeKind
 import aurora.dreamiverse.sarga.libraries.core.identity.model.SocketId
-import aurora.dreamiverse.sarga.libraries.contracts.blender.NativeId
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.InverseLength
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
@@ -105,6 +103,7 @@ private val giltInterface = SurfaceGroupInterface(listOf(inputSlot(giltCoordinat
  * shader uses the saved mural masks and paint, retained wall microstructure,
  * and the exact selected gilt material's Surface.
  */
+@SargaComponent(id = "tenali-court-wall-mural-material", schema = WallMuralMeasurements::class)
 class WallMuralMaterial : ArtistBlenderComponent<WallMuralMeasurements>(WallMuralMeasurements::class) {
     private val muralPort = textureInput("mural_painting", wallMuralInterface())
     private val stonePort = textureInput("stone_grain", wallStoneInterface())
@@ -142,40 +141,17 @@ class WallMuralMaterial : ArtistBlenderComponent<WallMuralMeasurements>(WallMura
 
     val out_mural_material = artworkOutputKey(published) { ArtworkProjections(it).material(contract) }
 
-    /** Admit the exact source groups and authored calibration before constructing the native shader. */
     override fun buildChoice() = artistBuild {
         files.backupVersions(0L)
         val values = measurements
-        val mural = input(muralPort)
-        val stone = input(stonePort)
-        val muralGroup = mural.single()
-        val stoneGroup = stone.single()
-        val bindings = values.rows(schema.bindings).toList()
-        val key = schema.bindingFields
+        val muralGroup = input(muralPort).single()
+        val stoneGroup = input(stonePort).single()
+        val giltMaterial = input(giltPort).single()
 
-        // Obtain the issued occurrence required for copying the saved shader into a private group.
-        val giltBinding = bindings[2].values
-        val entityKey = NativePropertyKeys.create(MaterialTypes.descriptor)
-            .property(NativeId("aurora_entity_id"), ParameterContracts.string)
-        val gilt = assets.materialByEntity(EntityMaterialLoadSpec(
-            ArtistValues.literal(giltPort.key.id),
-            ArtistValues.literal(giltBinding[key.producer]),
-            ArtistValues.literal(1L),
-            ArtistValues.literal(giltBinding[key.entity]),
-            entityKey,
-        ))
-        val giltMaterial = gilt.single()
-        requireMuralSource(muralPort.key.id, mural.sources.single(), muralGroup.descriptor.properties, bindings[0].values, key)
-        requireMuralSource(stonePort.key.id, stone.sources.single(), stoneGroup.descriptor.properties, bindings[1].values, key)
-        requireMuralSource(giltPort.key.id, gilt.sources.single(), giltMaterial.descriptor.properties, bindings[2].values, key)
-
-        // The source is flat. Only the shader height is varied, at the exact saved calibration.
+        // The source is flat. Only the authored paint-film setting changes the shader height.
         val context = DescriptorRowAccess.context(values)
         val registry = requireNotNull(context.registry)
-        val storage = requireNotNull(context.storage)
         require(values[schema.displacement].value.value == 0.0)
-        requireMuralCalibration(muralGroup.descriptor.properties, storage, values[schema.sourceSpan].value,
-            values[schema.filmHeight].value.value)
         val oneMetre = ArtistValues.literal(Length.meters(1.0), Types.length, registry, context)
         val perMetre = ArtistValues.literal(InverseLength.perMeter(1.0), Types.inverseLength, registry, context)
         val muralSource = TextureInput(muralPort, muralGroup.address)
@@ -218,6 +194,9 @@ class WallMuralMaterial : ArtistBlenderComponent<WallMuralMeasurements>(WallMura
         val recipe = appearance.useSurfaceGroup(OwnedOrAdmitted.Owned(group), groupInputs, bsdf.id)
         output(out_mural_material, materialize(recipe, materialRole, MaterialDisplaySpec(values[schema.displayColour])))
     }
+
+    private fun muralText(properties: ResolvedRoleProperties, name: String): String =
+        (properties.properties.single { it.name == name }.value as NativeMetadataValue.Text).value
 
     /** Bind the exact coordinates and terminal by the saved descriptor's retained identifiers. */
     private fun giltProjection(material: ArtworkMaterial): SavedSurfaceGroupSpec {

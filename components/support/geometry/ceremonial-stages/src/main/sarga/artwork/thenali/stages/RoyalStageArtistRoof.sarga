@@ -1,20 +1,20 @@
 package artwork.thenali.stages
 
 import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.ArtworkObject
-import aurora.dreamiverse.sarga.authoring.blender.core.artist.model.withMaterial
 import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
 import aurora.dreamiverse.sarga.execution.blender.artwork.artist.model.OwnedCollectionRef
 import aurora.dreamiverse.sarga.execution.blender.core.artist.operation.BlenderArtwork
 import aurora.dreamiverse.sarga.libraries.blender.appearance.materials.model.ArtworkMaterial
-import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubePointSpec
-import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.CurveTubeSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.curves.model.NativeTubeSpline
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.EllipticProjectionDirection
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.EllipticSurfaceFitSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.EvaluatedWorldSurfaceSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FittedLeafSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FittedMaskSpec
+import aurora.dreamiverse.sarga.execution.blender.artwork.artist.operation.FittedTextileTubeSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FittedScallopSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.ProjectedSurfaceTubeSpec
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.SurfaceProjectionGuide
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.SurfaceProjectionSpec
 import aurora.dreamiverse.sarga.libraries.blender.artwork.solids.model.SculpturalLeafSpec
 import aurora.dreamiverse.sarga.libraries.components.blender.model.CollectionFamilyRole
@@ -22,7 +22,6 @@ import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authorin
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.authoring.nativeIntegerBindingFromLong
 import aurora.dreamiverse.sarga.libraries.components.configuration.spec.model.DescriptorRowAccess
 import aurora.dreamiverse.sarga.libraries.foundation.artist.model.ArtistValue
-import aurora.dreamiverse.sarga.libraries.foundation.artist.model.LengthInput
 import aurora.dreamiverse.sarga.libraries.foundation.artist.operation.ArtistValues
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Angle
 import aurora.dreamiverse.sarga.libraries.foundation.quantities.model.Length
@@ -99,7 +98,11 @@ private class RoyalStageRoofFittings(
                 values[schema.underDomeValanceResolutionU], values[schema.underDomeValanceResolutionV],
             )
             val fitted = art.textiles.fittedScallop(hip, cloth, roles.valance.at(values, index), root, silk)
-            tube(fitted.hem.points, values[schema.underDomeValanceGoldHemRadiusM], roles.valanceHem.at(values, index))
+            art.textiles.fittedTube(
+                FittedTextileTubeSpec(fitted.hem, values[schema.underDomeValanceGoldHemRadiusM],
+                    curveResolution, NativeTubeSpline.Poly),
+                roles.valanceHem.at(values, index), root, gilt,
+            )
 
             if (includePendants) {
                 val role = requireNotNull(roles.valancePendant)
@@ -163,10 +166,10 @@ private class RoyalStageRoofFittings(
      * ordered points can share its existing evaluated surface before the final apex is created.
      */
     private suspend fun vines(dome: ArtworkObject, profile: LargeSequence<LargeSequence<Length>>, ratio: Double) {
-        val surface = art.surfaces.evaluate(dome, EvaluatedWorldSurfaceSpec())
+        val surface = art.surfaces.evaluateNative(dome, EvaluatedWorldSurfaceSpec())
         val branchCount = values[schema.domeVineGeometryBranchCount].value
         val phase = values[schema.domeVineGeometryThetaPhaseFraction].value.value
-        val standoff = values[schema.domeVineGeometrySurfaceStandoffM].value.inMeters().toFloat()
+        val standoff = values[schema.domeVineGeometrySurfaceStandoffM]
         val radius = values[schema.domeVineGeometryStemRadiusM]
         val distance = values[schema.domeVineGeometryProjectionDistanceM]
         val ray = SurfaceProjectionSpec(distance)
@@ -193,7 +196,7 @@ private class RoyalStageRoofFittings(
             return DomeSection(a * (1.0 - fraction) + b * fraction, z0 * (1.0 - fraction) + z1 * fraction, b - a, z1 - z0)
         }
 
-        suspend fun onDome(t: Double, theta: Double): Point3 {
+        fun guideOnDome(t: Double, theta: Double): SurfaceProjectionGuide {
             val station = section(t)
             val sinTheta = sin(theta)
             val cosTheta = cos(theta)
@@ -205,20 +208,23 @@ private class RoyalStageRoofFittings(
                 world, (station.radius * cosTheta).toFloat().toDouble(),
                 (canopyY + ratio * station.radius * sinTheta).toFloat().toDouble(), station.z.toFloat().toDouble(),
             )
-            val hit = art.surfaces.project(surface, point(guide), direction(outward), ray)
-            val p = hit.hitPoint
-            val normal = hit.normal
-            val n = DomeVector(normal.x, normal.y, normal.z).normalized()
-            val offset = DomeVector(p.x.inMeters(), p.y.inMeters(), p.z.inMeters()) + n * standoff
-            return Point3.meters(world, offset.x.toDouble(), offset.y.toDouble(), offset.z.toDouble())
+            return SurfaceProjectionGuide(point(guide), direction(outward))
+        }
+
+        // Blender casts the ordered rays against the same snapshot and applies the authored standoff.
+        suspend fun tube(guides: List<SurfaceProjectionGuide>, role: CollectionFamilyRole) {
+            val spec = ProjectedSurfaceTubeSpec(
+                LargeSequence.inline(guides), ray, standoff, radius, curveResolution, NativeTubeSpline.Poly,
+            )
+            art.surfaces.projectTube(surface, spec, role, root, gilt)
         }
 
         for (branch in 0L until branchCount) {
             val theta = (branch + phase) * 2.0 * PI / branchCount
             val stem = (0L until stemSamples).map { k ->
-                onDome(lo + (hi - lo) * k / (stemSamples - 1L), theta)
+                guideOnDome(lo + (hi - lo) * k / (stemSamples - 1L), theta)
             }
-            tube(LargeSequence.inline(stem), radius, roles.vineStem.at(values, branch))
+            tube(stem, roles.vineStem.at(values, branch))
 
             for (row in 0L until branchStations.count) {
                 val t = branchStations[row].value
@@ -227,9 +233,9 @@ private class RoyalStageRoofFittings(
                     val twig = (0L until twigSamples).map { k ->
                         val v = t + tip * k / (twigSamples - 1L)
                         val a = theta + sign * span * sin(PI / 2.0 * k / (twigSamples - 1L))
-                        onDome(v, a)
+                        guideOnDome(v, a)
                     }
-                    tube(LargeSequence.inline(twig), radius, roles.vineTwigs.getValue(sign)[ordinal].at(values, branch))
+                    tube(twig, roles.vineTwigs.getValue(sign)[ordinal].at(values, branch))
 
                     val leafSection = section(t + tip)
                     val leaf = SculpturalLeafSpec(
@@ -251,14 +257,6 @@ private class RoyalStageRoofFittings(
         }
     }
 
-    private suspend fun tube(points: LargeSequence<Point3>, radius: LengthInput, role: CollectionFamilyRole) {
-        val tube = CurveTubeSpec(
-            points.mapValues { CurveTubePointSpec(point(it)) }, radius, ArtistValues.literal(false),
-            curveResolution, ArtistValues.literal(NativeTubeSpline.Poly),
-        )
-        art.forms.curveTube(tube).use { art.create(it.withMaterial(gilt), role, root) }
-    }
-
     private fun projection(source: String): ArtistValue<EllipticProjectionDirection> =
         ArtistValues.literal(EllipticProjectionDirection.entries.single { it.sourceName == source })
 
@@ -277,7 +275,6 @@ private data class DomeSection(val radius: Double, val z: Double, val dr: Double
 private data class DomeVector(val x: Float, val y: Float, val z: Float) {
     constructor(x: Double, y: Double, z: Double) : this(x.toFloat(), y.toFloat(), z.toFloat())
 
-    operator fun plus(v: DomeVector) = DomeVector(x + v.x, y + v.y, z + v.z)
     operator fun minus(v: DomeVector) = DomeVector(x - v.x, y - v.y, z - v.z)
     operator fun times(scale: Float) = DomeVector(x * scale, y * scale, z * scale)
     fun dot(v: DomeVector) = (x * v.x + y * v.y) + z * v.z

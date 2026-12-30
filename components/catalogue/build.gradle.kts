@@ -1,4 +1,3 @@
-import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
 
@@ -52,20 +51,11 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:materials:timber:wood-material", "components"))
         val doorLeaf = GradleLibraries.project(":components:models:architecture:entries:door-leaf", "components")
         apiLibraries.add(doorLeaf)
-        extensions.add(GradleExtensions.library(
-            doorLeaf, "artwork.thenali.entries.DoorLeafLibrary", "artwork.thenali.entry-door-leaf", "1.0.0",
-        ))
         val doorHardware = GradleLibraries.project(":components:models:architecture:entries:door-hardware", "components")
         apiLibraries.add(doorHardware)
-        extensions.add(GradleExtensions.library(
-            doorHardware, "artwork.thenali.entries.DoorHardwareLibrary", "artwork.thenali.entry-door-hardware", "1.0.0",
-        ))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-portal-frame", "components"))
         val entryWallShell = GradleLibraries.project(":components:models:architecture:entries:entry-wall-shell", "components")
         apiLibraries.add(entryWallShell)
-        extensions.add(GradleExtensions.library(
-            entryWallShell, "artwork.thenali.models.entry_wall_shell.EntryWallShellLibrary", "artwork.thenali.entry-wall-shell", "1.0.0",
-        ))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-wall-trim", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:floors:floor-body", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:floors:floor-inlay-network", "components"))
@@ -77,9 +67,6 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-shaft-bead-ring", "components"))
         val pillarShaftCore = GradleLibraries.project(":components:models:architecture:pillars:pillar-shaft-core", "components")
         apiLibraries.add(pillarShaftCore)
-        extensions.add(GradleExtensions.library(
-            pillarShaftCore, "artwork.thenali.models.pillar_shaft_core.PillarShaftCoreLibrary", "artwork.thenali.pillar-shaft-core", "1.0.0",
-        ))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-stone-body", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-top-rim", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-upper-elephant-tile", "components"))
@@ -95,9 +82,6 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-window-screen", "components"))
         val stageArtwork = GradleLibraries.project(":components:support:geometry:ceremonial-stages", "stage-components")
         apiLibraries.add(stageArtwork)
-        extensions.add(GradleExtensions.library(stageArtwork,
-            "artwork.thenali.stages.CeremonialStageArtworkLibrary", "artwork.thenali.ceremonial-stage-artwork", "1.0.0",
-        ))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:ceremonial-stages:king-stage", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:ceremonial-stages:priest-stage", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:ceremonial-stages:queen-stage", "components"))
@@ -113,15 +97,8 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:textures:metals:furnishing-metal-texture", "components"))
         val goldScratch = GradleLibraries.project(":components:textures:metals:gold-scratch-texture", "components")
         apiLibraries.add(goldScratch)
-        extensions.add(GradleExtensions.library(
-            goldScratch, "artwork.thenali.textures.gold_scratch_texture.GoldScratchLibrary", "artwork.thenali.gold-scratch-texture", "1.0.0",
-        ))
         val roofGiltTexture = GradleLibraries.project(":components:textures:metals:roof-gilt-microfinish-texture", "components")
         apiLibraries.add(roofGiltTexture)
-        extensions.add(GradleExtensions.library(
-            roofGiltTexture, "artwork.thenali.textures.roof_gilt_microfinish_texture.RoofGiltMicrofinishLibrary",
-            "artwork.thenali.roof-gilt-microfinish-texture", "1.0.0",
-        ))
         apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-beam-floral-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-blue-painting-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:paint:roof-red-painting-texture", "components"))
@@ -133,9 +110,6 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:textures:stone-and-minerals:gallery-stone-texture", "components"))
         val stoneGrain = GradleLibraries.project(":components:textures:stone-and-minerals:stone-grain-texture", "components")
         apiLibraries.add(stoneGrain)
-        extensions.add(GradleExtensions.library(
-            stoneGrain, "artwork.thenali.textures.stone_grain_texture.StoneGrainLibrary", "artwork.thenali.stone-grain-texture", "1.0.0",
-        ))
         apiLibraries.add(GradleLibraries.project(":components:textures:stone-and-minerals:stone-vein-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:stone-and-minerals:wall-stone-grain-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:textiles:carpet-texture", "components"))
@@ -147,6 +121,5 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:textures:timber:roof-timber-grain-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:textures:timber:wood-grain-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:utilities:preview", "components"))
-        extensions.add(GradleExtensions.project("artwork.thenali.ThenaliLibrary", "artwork.thenali", "1"))
     }
 }

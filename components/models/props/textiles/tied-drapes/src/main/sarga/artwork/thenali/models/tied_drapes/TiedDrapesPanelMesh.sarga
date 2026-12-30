@@ -1,11 +1,12 @@
 package artwork.thenali.models.tied_drapes
 
-import aurora.dreamiverse.sarga.contracts.core.buffers.model.LargeSequence
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.MeshAttributeBuffers
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.captureUVCoordinates
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.authoring.meshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeDomain
-import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.AttributeValues
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.Face
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.FaceShade
+import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.MeshData
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.TypedAttribute
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UV2
 import aurora.dreamiverse.sarga.libraries.blender.artwork.geometry.model.UVMap
@@ -85,8 +86,9 @@ internal class TiedDrapesPanelMesh(
         return if (front) local else local + points
     }
 
-    fun capture(values: Measurements, binding: ConfigurationRecord, keys: TiedDrapesRegionBinding) =
-        meshData(DescriptorRowAccess.storage(values), tiedDrapesSpace) {
+    fun capture(values: Measurements, binding: ConfigurationRecord, keys: TiedDrapesRegionBinding): MeshData {
+        val storage = DescriptorRowAccess.storage(values)
+        return meshData(storage, tiedDrapesSpace) {
             val (u, v) = chart ?: grid.uvRows()
             fun border(index: Int): Double {
                 val rowEnd = (index / columns + 1) * columns - 1
@@ -102,12 +104,12 @@ internal class TiedDrapesPanelMesh(
                 Point3.meters(tiedDrapesSpace, point.x, point.y, point.z)
             }
             edges(0L) { error("The SDK derives each cloth edge from its authored polygons.") }
-            faces(polygons.toLong()) { face ->
+            val cornerCount = Math.multiplyExact(polygons.toLong(), 4L)
+            faces(polygons.toLong(), cornerCount) { face ->
                 Face(List(4) { slot -> corner(Math.toIntExact(face), slot) }, 0, FaceShade.Smooth)
             }
             uvMaps(2L) { layer ->
-                val coordinates = LargeSequence.borrowed(Math.multiplyExact(polygons.toLong(), 4L),
-                    { DescriptorRowAccess.check(values) }) { loop ->
+                val coordinates = captureUVCoordinates(storage, cornerCount) { loop ->
                     val i = corner(Math.toIntExact(loop / 4L), (loop % 4L).toInt()) % points
                     UV2(if (layer == 0L) u[i] else border(i), v[i])
                 }
@@ -120,14 +122,15 @@ internal class TiedDrapesPanelMesh(
                     1L -> binding.get(keys.embroidery)
                     else -> binding.get(keys.raisedGeometry)
                 }
-                val scalars = LargeSequence.borrowed(count, { DescriptorRowAccess.check(values) }) { point ->
+                val scalars = MeshAttributeBuffers.scalars(storage, count) { point ->
                     when {
                         channel == 0L && point >= points -> 1.0
                         channel == 1L && point < points && border(Math.toIntExact(point)) in 0.0..(borderWidth + 1e-8) -> 1.0
                         else -> 0.0
                     }
                 }
-                TypedAttribute(NativeName(name), AttributeDomain.POINT, AttributeValues.Scalars(scalars))
+                TypedAttribute(NativeName(name), AttributeDomain.POINT, scalars)
             }
         }
+    }
 }
