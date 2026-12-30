@@ -1,4 +1,3 @@
-import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
@@ -21,7 +20,5 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:seating:general-seating", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:seating:throne", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:furniture:seating:royal-side-chair", "components"))
-        extensions.add(GradleExtensions.project("artwork.thenali.assemblies.furnishings.CourtFurnishingsLibrary",
-            "artwork.thenali.court-furnishings", "1.0.0"))
     }
 }

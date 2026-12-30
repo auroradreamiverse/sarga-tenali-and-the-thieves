@@ -1,4 +1,3 @@
-import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
@@ -17,7 +16,5 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:roofs:roof-transverse-beam", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:roofs:roof-red-panel", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:roofs:roof-blue-panel", "components"))
-        extensions.add(GradleExtensions.project("artwork.thenali.assemblies.roof_framed_bay.RoofFramedBayLibrary",
-            "artwork.thenali.court-roof-framed-bay", "1.0.0"))
     }
 }

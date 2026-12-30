@@ -1,4 +1,3 @@
-import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
@@ -17,7 +16,5 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-top-rim", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-bottom-rim", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-lower-elephant-tile", "components"))
-        extensions.add(GradleExtensions.project("artwork.thenali.assemblies.pillar_lower_stone.PillarLowerStoneLibrary",
-            "artwork.thenali.court-pillar-lower-stone", "1.0.0"))
     }
 }

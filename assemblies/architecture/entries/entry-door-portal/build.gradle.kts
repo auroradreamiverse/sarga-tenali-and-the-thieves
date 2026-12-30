@@ -1,4 +1,3 @@
-import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
@@ -16,7 +15,5 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-portal-frame", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:door-leaf", "components"))
         apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:door-hardware", "components"))
-        extensions.add(GradleExtensions.project("artwork.thenali.assemblies.entry_door_portal.EntryDoorPortalLibrary",
-            "artwork.thenali.court-entry-door-portal", "1.0.0"))
     }
 }

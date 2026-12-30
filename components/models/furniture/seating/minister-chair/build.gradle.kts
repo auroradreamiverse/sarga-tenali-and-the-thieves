@@ -1,4 +1,3 @@
-import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
@@ -17,8 +16,5 @@ sarga {
         apiLibraries.add(GradleLibraries.project(":components:materials:metals:furnishing-metal-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:textiles:seating-upholstery-material", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:stone-and-minerals:seating-gem-material", "components"))
-        extensions.add(GradleExtensions.project(
-            "artwork.thenali.models.minister_chair.MinisterChairLibrary", "artwork.thenali.court-minister-chair", "1.0.0",
-        ))
     }
 }

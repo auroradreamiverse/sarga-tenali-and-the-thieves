@@ -1,4 +1,3 @@
-import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
@@ -15,8 +14,5 @@ sarga {
         providerClass.set("artwork.thenali.materials.stage_surfaces_material.StageSurfacesMaterialProvider")
         apiLibraries.add(GradleLibraries.project(":components:textures:textiles:stage-brocade-texture", "components"))
         apiLibraries.add(GradleLibraries.project(":components:materials:stone-and-minerals:floor-stone-material", "components"))
-        extensions.add(GradleExtensions.project(
-            "artwork.thenali.materials.stage_surfaces_material.StageSurfacesMaterialLibrary", "artwork.thenali.court-stage-surfaces", "1.0.0",
-        ))
     }
 }

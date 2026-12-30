@@ -1,4 +1,3 @@
-import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleExtensions
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
 import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
@@ -14,8 +13,5 @@ sarga {
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-wall-shell", "1.0.0"))
         providerClass.set("artwork.thenali.models.wall_shell.WallShellProvider")
         apiLibraries.add(GradleLibraries.project(":components:materials:stone-and-minerals:wall-stone-material", "components"))
-        extensions.add(GradleExtensions.project(
-            "artwork.thenali.models.wall_shell.WallShellLibrary", "artwork.thenali.court-wall-shell", "1.0.0",
-        ))
     }
 }
