@@ -12,8 +12,8 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-floor", "1.0.0"))
         providerClass.set("artwork.thenali.assemblies.floor.FloorCompleteProvider")
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:floors:floor-body", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:floors:floor-panel-field", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:floors:floor-inlay-network", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:floors:floor-body", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:floors:floor-panel-field", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:floors:floor-inlay-network", "components"))
     }
 }

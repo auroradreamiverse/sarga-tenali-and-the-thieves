@@ -1,0 +1,17 @@
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
+
+plugins { id("aurora.dreamiverse.sarga") }
+
+sarga {
+    targets.register("components") {
+        kind.set(TargetKind.LIBRARY)
+        libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-pillar-upper-elephant-tile", "1.0.0"))
+        providerClass.set("artwork.thenali.models.pillar_upper_elephant_tile.UpperElephantReliefProvider")
+        val reliefGeometry = GradleLibraries.project(":shared:geometry:pillar-reliefs", "components")
+        apiLibraries.add(reliefGeometry)
+        apiLibraries.add(GradleLibraries.project(":components:materials:stone-and-minerals:stone-material", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:materials:metals:gold-material", "components"))
+    }
+}

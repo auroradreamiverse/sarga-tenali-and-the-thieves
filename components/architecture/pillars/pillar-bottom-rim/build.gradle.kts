@@ -1,0 +1,17 @@
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleLibraries
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.GradleModuleCoordinate
+import aurora.dreamiverse.sarga.gradle.plugin.dsl.TargetKind
+
+plugins { id("aurora.dreamiverse.sarga") }
+
+sarga {
+    targets.register("components") {
+        kind.set(TargetKind.LIBRARY)
+        libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-pillar-bottom-rim", "1.0.0"))
+        providerClass.set("artwork.thenali.models.pillar_bottom_rim.PillarBottomBandProvider")
+        val rimGeometry = GradleLibraries.project(":shared:geometry:pillar-rims", "components")
+        apiLibraries.add(rimGeometry)
+        apiLibraries.add(GradleLibraries.project(":components:materials:stone-and-minerals:stone-material", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:materials:metals:gold-material", "components"))
+    }
+}

@@ -13,6 +13,6 @@ sarga {
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-seating-gem-material", "1.0.0"))
         providerClass.set("artwork.thenali.materials.seating_gem_material.SeatingGemMaterialProvider")
         apiLibraries.add(GradleLibraries.project(":components:materials:paint-and-finishes:stage-surfaces-material", "components"))
-        implementationLibraries.add(GradleLibraries.project(":components:support:saved-assemblies", "components"))
+        implementationLibraries.add(GradleLibraries.project(":shared:saved-assemblies", "components"))
     }
 }

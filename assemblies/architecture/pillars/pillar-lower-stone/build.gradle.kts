@@ -12,9 +12,9 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-pillar-lower-stone", "1.0.0"))
         providerClass.set("artwork.thenali.assemblies.pillar_lower_stone.PillarLowerStoneProvider")
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-stone-body", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-top-rim", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-bottom-rim", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-lower-elephant-tile", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:pillars:pillar-stone-body", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:pillars:pillar-top-rim", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:pillars:pillar-bottom-rim", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:pillars:pillar-lower-elephant-tile", "components"))
     }
 }

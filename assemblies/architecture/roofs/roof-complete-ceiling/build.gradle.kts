@@ -13,6 +13,6 @@ sarga {
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-roof-complete-ceiling", "1.0.0"))
         providerClass.set("artwork.thenali.assemblies.roof_complete_ceiling.RoofCompleteCeilingProvider")
         apiLibraries.add(GradleLibraries.project(":assemblies:architecture:roofs:roof-framed-bay", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:roofs:roof-transverse-beam", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:roofs:roof-transverse-beam", "components"))
     }
 }

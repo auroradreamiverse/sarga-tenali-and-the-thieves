@@ -12,8 +12,8 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-pillar-wooden-shaft", "1.0.0"))
         providerClass.set("artwork.thenali.assemblies.pillar_wooden_shaft.PillarWoodenShaftProvider")
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-shaft-core", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-wood-pattern-sleeve", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:pillars:pillar-shaft-bead-ring", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:pillars:pillar-shaft-core", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:pillars:pillar-wood-pattern-sleeve", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:pillars:pillar-shaft-bead-ring", "components"))
     }
 }

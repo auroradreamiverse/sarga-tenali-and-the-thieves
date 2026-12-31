@@ -12,7 +12,7 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-stages-in-court", "1.0.0"))
         providerClass.set("artwork.thenali.assemblies.stages_in_court.CourtStagesInCourtProvider")
-        apiLibraries.add(GradleLibraries.project(":assemblies:furniture:ceremonial-stages:royal-stage-group", "components"))
+        apiLibraries.add(GradleLibraries.project(":assemblies:furniture:royal-stage-group", "components"))
         apiLibraries.add(GradleLibraries.project(":scenes:royal-court:complete-assembly", "components"))
     }
 }

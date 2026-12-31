@@ -12,9 +12,9 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-roof-framed-bay", "1.0.0"))
         providerClass.set("artwork.thenali.assemblies.roof_framed_bay.RoofFramedBayProvider")
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:roofs:roof-longitudinal-beam", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:roofs:roof-transverse-beam", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:roofs:roof-red-panel", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:roofs:roof-blue-panel", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:roofs:roof-longitudinal-beam", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:roofs:roof-transverse-beam", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:roofs:roof-red-panel", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:roofs:roof-blue-panel", "components"))
     }
 }

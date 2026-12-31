@@ -12,8 +12,8 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-entry-door-portal", "1.0.0"))
         providerClass.set("artwork.thenali.assemblies.entry_door_portal.EntryDoorPortalProvider")
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-portal-frame", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:door-leaf", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:door-hardware", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:entries:entry-portal-frame", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:entries:door-leaf", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:entries:door-hardware", "components"))
     }
 }

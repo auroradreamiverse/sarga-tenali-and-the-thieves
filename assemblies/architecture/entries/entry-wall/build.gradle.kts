@@ -12,11 +12,11 @@ sarga {
         kind.set(TargetKind.LIBRARY)
         libraryCoordinate.set(GradleModuleCoordinate("artwork.thenali.components", "court-entry-wall", "1.0.0"))
         providerClass.set("artwork.thenali.assemblies.entry_wall.EntryWallProvider")
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-wall-shell", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:entries:entry-wall-trim", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:entries:entry-wall-shell", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:entries:entry-wall-trim", "components"))
         apiLibraries.add(GradleLibraries.project(":assemblies:architecture:entries:entry-door-portal", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-window-screen", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-mural-panel", "components"))
-        apiLibraries.add(GradleLibraries.project(":components:models:architecture:walls:wall-frieze-register", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:walls:wall-window-screen", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:walls:wall-mural-panel", "components"))
+        apiLibraries.add(GradleLibraries.project(":components:architecture:walls:wall-frieze-register", "components"))
     }
 }
