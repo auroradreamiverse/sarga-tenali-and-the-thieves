@@ -1,4 +1,4 @@
-// The root hosts the standalone storyboard files. Component leaves own their native declarations.
+// Authored leaves own their Sarga declarations and storyboard catalogues.
 plugins {
     base
     id("aurora.dreamiverse.sarga")
