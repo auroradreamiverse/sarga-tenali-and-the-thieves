@@ -1,23 +1,23 @@
-# Thenali and the Thieves
+# Tenali Raman and the Thieves
 
-This standalone Sarga project carries the Royal Court components and production workflows, plus the complete authored storyboard library. The Aurora/Blender source snapshot is at `/Volumes/Mac-SSD/Source-bpy-projects/Thenali_and_the_thieves`.
+`story/` keeps the film treatment. The cast lives in `characters/`, Hampi and the Royal Court in `places/`, and objects such as the royal reward and wooden bait box in `props/`. The 24 scene plans follow the Scene Treatment in `film/sequences/`. Scenes, acting profiles, and proposed shots can exist as authored planning alongside the existing Royal Court Sarga project.
 
-## Project layout
+Each owner keeps its own storyboard catalogue, versioned media, and measurement sets. Existing board IDs and versions stay intact. The approved scene order is recorded in `film/edit/scene-order.yaml`. The storyboard, shot, performance, and lighting plans in the film are planning documents.
 
-- `components/` contains the model, material, texture, and support libraries, with authored source, local measurements, and resource bindings. The original 118 component presets match the SSD source copy byte for byte. Eight preview settings and defaults complete the 126 JSON/YAML pairs. Each of the 207 recorded image bindings resolves to the expected asset digest.
-- `assemblies/` contains the architecture and furnishing libraries. Floor, colonnade, ceiling, enclosure, royal stages, and furnishings each have a pipeline with a retained Blender output.
-- `scenes/royal-court/` contains the structural, staged, and furnished court modules. The furnished court pipeline uses the declared component producers in its graph and retains the both-open scene. Its graph and preview references preserve the original builder inputs.
-- `rendering/royal-court-interior/` owns the camera tour and the pipeline that renders the saved scene. It retains the frame bundle.
-- `video/royal-court-interior/` imports the retained frame bundle and composes and encodes the MP4 using the shared media model.
-- `src/main/storyboards/` contains the standalone Presentation catalogue and 510 board versions in 217 logical modules. Each version has a `storyboard.yaml` and its own `media/` folder. AVIF image samples were verified against the original PNGs. Authored covers, panel order, groups, cross-board references and exact local attachments stay with the selection. Twelve boards retain their authored timed holds.
-- `PHASE2-NOTES.md` and `PHASE2-STATUS.json` record the original design-example history.
+## Run the Royal Court walkthrough
 
-Run `sarga run -pipeline :tenali-court-interior-video` from the project root to build the court, render the frames, and publish `video/preview-tenali-component-util.mp4`. Sarga follows the declared producer pipelines and reuses their current cached outputs. For a cold timing, use `time sarga --refresh run -pipeline :tenali-court-interior-video`.
+Use the installed Sarga SDK from a workspace outside the source checkout. Start with a separate copy of the source tree. Reuse that workspace and its cache for repeat runs. Source images and storyboard media use Git LFS.
 
-## Verification status
+```sh
+workspace="$HOME/sarga-workspaces/tenali"
+mkdir -p "$workspace"
+rsync -a --exclude=.git/ --exclude=.gradle/ --exclude=build/ --exclude=out/ ./ "$workspace/"
+cd "$workspace"
+sarga run -pipeline :tenali-court-interior-video
+```
 
-One installed Presentation viewer session opened all 510 versions and verified 3,870 ordered panels, 3,578 groups, their covers and all 12 authored timelines. A seek across an authored hold selected the expected panel. A reviewed 24-frame animatic reopened from its receipt. All 4,022 AVIF files retain the exact decoded RGBA8 samples of the original media. Two references to the Hampi boulder-scree frame request an older SHA-256 than the retained source.
+The existing walkthrough writes its MP4 under `video/` in that workspace. Full film delivery will use the separate scene, edit, and sound work defined under `film/`.
 
-The component source was reconciled where the current API provides equivalent spelling for optional fields, bounded lists, exact Int64 values and finite rounded Binary64. The reference still has unresolved component source-envelope and author identity/default bindings. Retain the original schema constraints until an equivalent implementation is available.
+## Review owner storyboards
 
-Runtime work requires the verified M1 local Sarga distribution and a runnable Aurora/Blender reference. It includes initializing the target with that distribution's pinned Gradle support, compiling and binding the component catalogue, and running the selected Royal Court pipelines in dependency order. Open the project root in the installed Sarga Presentation viewer. The viewer reads authored YAML and media directly from the workspace. Compare Sarga and Aurora native Blender objects, dimensions, transforms, materials, saved output inventory and render results against the same source measurements and tool versions.
+Open the owning domain module to review its catalogue at `src/main/storyboards/library.yaml`. The catalogue resolves its documents and media relative to that directory. Scene plans link to the owner’s board or to a Scene Treatment section.
