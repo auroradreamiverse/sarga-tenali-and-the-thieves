@@ -7,12 +7,16 @@ This standalone Sarga project carries the Royal Court components and production 
 - `components/` contains the model, material, texture, and support libraries, with authored source, local measurements, and resource bindings. The original 118 component presets match the SSD source copy byte for byte. Eight preview settings and defaults complete the 126 JSON/YAML pairs. Each of the 207 recorded image bindings resolves to the expected asset digest.
 - `assemblies/` contains the architecture and furnishing libraries. Floor, colonnade, ceiling, enclosure, royal stages, and furnishings each have a pipeline with a retained Blender output.
 - `scenes/royal-court/` contains the structural, staged, and furnished court modules. The furnished court pipeline uses the declared component producers in its graph and retains the both-open scene. Its graph and preview references preserve the original builder inputs.
-- `rendering/royal-court-interior/` owns the camera tour and the pipeline that renders the saved scene. It retains the frame bundle.
-- `video/royal-court-interior/` imports the retained frame bundle and composes and encodes the MP4 using the shared media model.
-- `src/main/storyboards/` contains the standalone Presentation catalogue and 510 board versions in 217 logical modules. Each version has a `storyboard.yaml` and its own `media/` folder. AVIF image samples were verified against the original PNGs. Authored covers, panel order, groups, cross-board references and exact local attachments stay with the selection. Twelve boards retain their authored timed holds.
+- `scenes/royal-court/interior-tour/rendering/` owns the camera tour and the pipeline that renders the saved scene. It retains the frame bundle.
+- `scenes/royal-court/interior-tour/video/` imports the retained frame bundle and composes and encodes the MP4 using the shared media model.
+- `shared/support/` holds reusable geometry and references. `tools/preview/` owns the preview utility.
+- Components, assemblies, and scenes keep their boards and panel media in owner-local `storyboards/` directories.
+- The workspace Presentation catalogue describes the same 510 board versions in 217 logical groups. The SDK opens `src/main/storyboards/library.yaml` through the workspace alias to `library.yaml`, where board paths are relative to the repository root.
 - `PHASE2-NOTES.md` and `PHASE2-STATUS.json` record the original design-example history.
 
-Run `sarga run -pipeline :tenali-court-interior-video` from the project root to build the court, render the frames, and publish `video/preview-tenali-component-util.mp4`. Sarga follows the declared producer pipelines and reuses their current cached outputs. For a cold timing, use `time sarga --refresh run -pipeline :tenali-court-interior-video`.
+Use a Git LFS checkout for the source images and storyboard media. If the checkout contains LFS pointers, run `git lfs pull` with Git LFS enabled.
+
+Create the frame output parent with `mkdir -p build/royal-court` in a fresh checkout. Run `sarga run -pipeline :tenali-court-interior-video` from the project root to build the court, render the frames, and publish `video/preview-tenali-component-util.mp4`. Sarga follows the declared producer pipelines and reuses their current cached outputs. For a cold timing, use `time sarga --refresh run -pipeline :tenali-court-interior-video`.
 
 ## Verification status
 
